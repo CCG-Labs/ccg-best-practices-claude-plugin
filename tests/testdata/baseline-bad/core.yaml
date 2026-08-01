@@ -1,0 +1,31 @@
+version: 1
+rules:
+  - id: bad.category
+    category: nonsense
+    severity: required
+    check: {type: file_exists, path: X}
+    rationale: "has a bad category"
+  - id: bad.severity
+    category: docs
+    severity: whenever
+    check: {type: file_exists, path: X}
+    rationale: "has a bad severity"
+  - id: bad.checktype
+    category: docs
+    severity: required
+    check: {type: telepathy}
+    rationale: "has a bad check type"
+  - id: bad.norationale
+    category: docs
+    severity: required
+    check: {type: file_exists, path: X}
+  - id: bad.duplicate
+    category: docs
+    severity: required
+    check: {type: file_exists, path: X}
+    rationale: "first"
+  - id: bad.duplicate
+    category: docs
+    severity: required
+    check: {type: file_exists, path: X}
+    rationale: "second"

@@ -1,0 +1,26 @@
+# CCG Labs baseline — stack-independent rules.
+# Expanded in plan 2. These two exist so the engine has something real to run.
+version: 1
+rules:
+  - id: docs.readme
+    category: docs
+    severity: required
+    check:
+      type: file_exists
+      path: README.md
+    remedy:
+      type: copy_asset
+      src: core/README.md
+      dest: README.md
+    rationale: "A repo with no README is undocumented by definition."
+
+  - id: docs.license
+    category: docs
+    severity: recommended
+    check:
+      type: file_exists
+      path: LICENSE
+    remedy:
+      type: manual
+      text: "Add a LICENSE file. MIT unless the client contract says otherwise."
+    rationale: "Unlicensed code is legally unusable by anyone who finds it."
