@@ -29,3 +29,100 @@ rules:
     severity: required
     check: {type: file_exists, path: X}
     rationale: "second"
+
+  # Per-check-type required fields. Each of these used to validate cleanly
+  # and then produce a plausible pass/fail at run time instead of an error.
+  - id: bad.emptypath
+    category: docs
+    severity: required
+    # Scored "pass" with detail " exists", because "$repo/" always exists.
+    check: {type: file_exists, path: ""}
+    rationale: "file_exists with an empty path"
+  - id: bad.nopath
+    category: docs
+    severity: required
+    # Scored "fail" with detail "null is missing".
+    check: {type: file_exists}
+    rationale: "file_exists with no path at all"
+  - id: bad.nomatchpath
+    category: docs
+    severity: required
+    check: {type: file_matches, pattern: "x"}
+    rationale: "file_matches with no path"
+  - id: bad.nocmd
+    category: docs
+    severity: required
+    # Ran `bash -c "null"` and scored the result.
+    check: {type: command}
+    rationale: "command check with no cmd"
+  - id: bad.noghpath
+    category: docs
+    severity: required
+    check: {type: gh_api, expect: "true"}
+    rationale: "gh_api with no path"
+
+  # Unknown keys. A typo'd key is silently ignored today, so the rule keeps
+  # whatever default the engine falls back to and still scores green.
+  - id: bad.checkkey
+    category: docs
+    severity: required
+    check: {type: file_exists, path: X, paht: Y}
+    rationale: "check with a typo'd key"
+  - id: bad.remedykey
+    category: docs
+    severity: required
+    check: {type: file_exists, path: X}
+    remedy: {type: manual, text: "do it", txt: "typo"}
+    rationale: "remedy with a typo'd key"
+  - id: bad.appllieskey
+    category: docs
+    severity: required
+    applies_when: {remotes: github}
+    check: {type: file_exists, path: X}
+    rationale: "applies_when with a typo'd key"
+  - id: bad.rulekey
+    category: docs
+    severity: required
+    check: {type: file_exists, path: X}
+    remedies: {type: manual, text: "typo'd remedy key: rule looks remedy-less"}
+    rationale: "rule with a typo'd top-level key"
+  - id: bad.remote
+    category: docs
+    severity: required
+    # Silently ignored: ccg-audit only ever compares remote to "github".
+    applies_when: {remote: gitlab}
+    check: {type: file_exists, path: X}
+    rationale: "applies_when.remote the engine cannot honor"
+
+  # Per-remedy-type required fields.
+  - id: bad.nodest
+    category: docs
+    severity: required
+    check: {type: file_exists, path: X}
+    # Created a file literally named "null" and returned 0.
+    remedy: {type: copy_asset, src: core/README.md}
+    rationale: "copy_asset with no dest"
+  - id: bad.nosrc
+    category: docs
+    severity: required
+    check: {type: file_exists, path: X}
+    remedy: {type: merge_asset, dest: X}
+    rationale: "merge_asset with no src"
+  - id: bad.nomanualtext
+    category: docs
+    severity: required
+    check: {type: file_exists, path: X}
+    remedy: {type: manual}
+    rationale: "manual remedy with no text"
+  - id: bad.strategy
+    category: docs
+    severity: required
+    check: {type: file_exists, path: X}
+    remedy: {type: merge_asset, src: a.yaml, dest: b.yaml, strategy: shove}
+    rationale: "merge_asset with an unknown strategy"
+  - id: bad.appendnopath
+    category: docs
+    severity: required
+    check: {type: file_exists, path: X}
+    remedy: {type: merge_asset, src: a.yaml, dest: b.yaml, strategy: append_unique}
+    rationale: "append_unique with no path"
