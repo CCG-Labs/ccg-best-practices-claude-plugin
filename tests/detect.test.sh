@@ -20,6 +20,10 @@ assert_eq "shell script detects bash" "bash" "$(detect_stacks "$DATA/bash")"
 assert_eq "template detects cloudformation" "cloudformation" "$(detect_stacks "$DATA/cfn")"
 assert_eq "mixed repo detects both, sorted" "bash
 typescript" "$(detect_stacks "$DATA/mixed")"
-assert_eq "node_modules contents are ignored" "" "$(detect_stacks "$DATA/noisy")"
+# noisy repo has shell scripts in pruned dirs: node_modules, vendor, .venv, dist, build
+# (.git is omitted to avoid confusing git tooling)
+assert_eq "all vendored/generated dirs are ignored" "" "$(detect_stacks "$DATA/noisy")"
+assert_eq "cloudformation/ directory detects cloudformation" "cloudformation" "$(detect_stacks "$DATA/cfn-dir-cf")"
+assert_eq "infrastructure/ directory detects cloudformation" "cloudformation" "$(detect_stacks "$DATA/cfn-dir-infra")"
 
 finish_tests
