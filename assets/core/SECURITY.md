@@ -21,10 +21,3 @@ Send details to [brian@ccglabs.net](mailto:brian@ccglabs.net).
 - **Resolution target:** within 90 days for confirmed vulnerabilities
 
 We follow coordinated disclosure — please give us 90 days to ship a fix before publishing details publicly.
-
-<!--
-NOTE: replace REPO_NAME in the advisories URL above with this repo's actual
-name once this file is scaffolded — copy_asset cannot interpolate it. An
-unedited REPO_NAME is a manual follow-up, not something this rule's
-file_exists check can catch.
--->

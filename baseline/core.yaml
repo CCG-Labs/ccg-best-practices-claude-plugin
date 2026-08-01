@@ -19,12 +19,25 @@ rules:
   # against a freshly scaffolded repo (or never pass against an edited one).
   # file_matches has no negation, so "still the untouched template" has to be
   # expressed as a command check instead.
+  #
+  # Gated on applies_when.path_exists: without it, a missing README.md makes
+  # `grep -qF` exit non-zero (file not found), which the leading `!` inverts
+  # to a pass — a repo with NO README would score this rule green, exactly
+  # the silently-green-rule failure mode SCHEMA.md warns file_matches has no
+  # negation to protect against either. docs.readme already reports the
+  # missing-file finding; this rule only has something to say once a README
+  # exists at all.
   - id: docs.readme-not-placeholder
     category: docs
     severity: recommended
+    applies_when: {path_exists: README.md}
     check:
       type: command
-      cmd: '! grep -qF "TODO: describe this project" README.md'
+      cmd: |
+        if grep -qF "TODO: describe this project" README.md; then
+          echo "README.md is still the scaffolded template — replace the placeholder description."
+          exit 1
+        fi
     rationale: >-
       A scaffolded README that still says TODO is worse than none: it looks
       documented to anyone scanning the repo list and answers nothing.
@@ -69,6 +82,30 @@ rules:
       With no SECURITY.md, a researcher who finds a real vulnerability has
       no private channel to report it and defaults to a public issue —
       the worst possible disclosure for both the client and CCG Labs.
+
+  # docs.security-policy only checks the file exists, so a repo can be green
+  # on its most security-relevant required rule while still shipping the
+  # unedited REPO_NAME placeholder in assets/core/SECURITY.md's advisories
+  # link — copy_asset cannot interpolate the real repo name at scaffold time.
+  # Same failure class docs.readme-not-placeholder exists to catch, one rule
+  # earlier in this file.
+  - id: docs.security-policy-configured
+    category: docs
+    severity: recommended
+    applies_when: {path_exists: SECURITY.md}
+    check:
+      type: command
+      cmd: |
+        if grep -qF "REPO_NAME" SECURITY.md; then
+          echo "SECURITY.md still has REPO_NAME in the advisories link — replace it with this repo's actual name."
+          exit 1
+        fi
+    rationale: >-
+      A vulnerability reporter who follows a dead REPO_NAME link either
+      gives up or discloses publicly instead — the exact outcome a
+      security policy exists to prevent, and it happens at the worst
+      possible moment: while someone is already trying to do the right
+      thing.
 
   - id: docs.pr-template
     category: docs

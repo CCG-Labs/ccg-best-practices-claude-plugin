@@ -31,28 +31,48 @@ status_of() {
 
 echo "Testing core baseline — docs"
 
-for id in docs.readme docs.security-policy docs.contributing \
-  docs.pr-template docs.issue-template; do
+# The docs.* rules whose check is a plain file_exists with a copy_asset
+# remedy. Tasks 3 and 4 extend this same loop shape, so it is hoisted to one
+# array rather than repeated per-loop.
+readonly FILE_RULE_IDS=(
+  docs.readme docs.security-policy docs.contributing
+  docs.pr-template docs.issue-template
+)
+
+for id in "${FILE_RULE_IDS[@]}"; do
   assert_eq "$id fails on a bare repo" "fail" "$(status_of "$DATA/bare" "$id")"
   assert_eq "$id passes on the compliant fixture" "pass" \
     "$(status_of "$DATA/compliant" "$id")"
 done
 
+# Neither placeholder-detection rule has anything to check on a bare repo —
+# there is no README.md or SECURITY.md yet for their command check to
+# inspect — so applies_when.path_exists must skip them rather than report a
+# vacuous pass (grep failing on a missing file is not the same claim as "not
+# a placeholder").
+assert_eq "docs.readme-not-placeholder skips on a bare repo" "skip" \
+  "$(status_of "$DATA/bare" docs.readme-not-placeholder)"
+assert_eq "docs.security-policy-configured skips on a bare repo" "skip" \
+  "$(status_of "$DATA/bare" docs.security-policy-configured)"
+
 # ccg-apply must take a bare repo to green on every file-based docs rule.
 cp -r "$DATA/bare" "$WORK/applied"
 "$APPLY" --repo "$WORK/applied" --baseline "$BASELINE" --assets "$ASSETS" --offline >/dev/null || true
-for id in docs.readme docs.security-policy docs.contributing \
-  docs.pr-template docs.issue-template; do
+for id in "${FILE_RULE_IDS[@]}"; do
   assert_eq "$id passes after ccg-apply" "pass" "$(status_of "$WORK/applied" "$id")"
 done
 
-# The scaffolded README is deliberately a placeholder, so the
-# not-placeholder rule must fail immediately after apply. This is the rule
-# telling the user to finish the job, and it is the assertion proving the
-# template and the rule's grep string are still in sync.
+# The scaffolded README and SECURITY.md are deliberately placeholders, so
+# both placeholder-detection rules must fail immediately after apply. This
+# is the rule telling the user to finish the job, and it is the assertion
+# proving each template and its rule's grep string are still in sync.
 assert_eq "the scaffolded README is flagged as a placeholder" "fail" \
   "$(status_of "$WORK/applied" docs.readme-not-placeholder)"
+assert_eq "the scaffolded SECURITY.md is flagged as unconfigured" "fail" \
+  "$(status_of "$WORK/applied" docs.security-policy-configured)"
 assert_eq "a real README is not flagged" "pass" \
   "$(status_of "$DATA/compliant" docs.readme-not-placeholder)"
+assert_eq "a real SECURITY.md is not flagged" "pass" \
+  "$(status_of "$DATA/compliant" docs.security-policy-configured)"
 
 finish_tests
