@@ -8,6 +8,10 @@ readonly SCRIPT_DIR
 readonly AUDIT="$SCRIPT_DIR/../bin/ccg-audit"
 readonly BASELINE="$SCRIPT_DIR/../baseline"
 readonly DATA="$SCRIPT_DIR/testdata/audit"
+# A manifest frozen at 2 required + 2 recommended rules, used only for the
+# score.* assertions below so they never again need recomputing as
+# baseline/core.yaml's real rule count grows. See its own header comment.
+readonly SCORE_BASELINE="$SCRIPT_DIR/testdata/baseline-score"
 # shellcheck source=tests/helpers.sh
 source "$SCRIPT_DIR/helpers.sh"
 
@@ -35,32 +39,40 @@ run_audit() {
   "$AUDIT" --repo "$1" --baseline "$BASELINE" --offline --format json
 }
 
+run_score_audit() {
+  "$AUDIT" --repo "$1" --baseline "$SCORE_BASELINE" --offline --format json
+}
+
 echo "Testing ccg-audit"
 
-ok="$(run_audit "$DATA/compliant")"
+# `|| true` guards this assignment (and the score ones below) against
+# set -e: without it, a required-rule failure makes ccg-audit exit non-zero,
+# which aborts the whole script right here with no assertion ever printed —
+# fixture drift must surface as a named failing assert_eq, not a silent
+# abort of everything after this line.
+ok="$(run_audit "$DATA/compliant" || true)"
 assert_eq "schema version is 1" "1" "$(jq -r .schema <<<"$ok")"
 assert_eq "compliant repo has no required failures" "0" \
   "$(jq -r .score.required.fail <<<"$ok")"
-# The docs category has grown since these two counts were written (baseline
-# core.yaml plan 2): 2 required rules and 5 recommended rules now exist, and
-# the compliant fixture carries every file needed to pass all of them.
-assert_eq "compliant repo passes every required rule" "2" \
-  "$(jq -r .score.required.pass <<<"$ok")"
-assert_eq "compliant repo passes every recommended rule" "5" \
-  "$(jq -r .score.recommended.pass <<<"$ok")"
 assert_eq "no github remote reports null repo" "null" "$(jq -r .repo <<<"$ok")"
 assert_exit_code "compliant repo exits 0" 0 \
   "$AUDIT" --repo "$DATA/compliant" --baseline "$BASELINE" --offline
 
+# Score aggregation, pinned against the frozen 2-required/2-recommended
+# fixture manifest rather than the real baseline — see SCORE_BASELINE above.
+score_ok="$(run_score_audit "$DATA/compliant" || true)"
+assert_eq "compliant repo passes every required rule (frozen scoring fixture)" "2" \
+  "$(jq -r .score.required.pass <<<"$score_ok")"
+assert_eq "compliant repo passes every recommended rule (frozen scoring fixture)" "2" \
+  "$(jq -r .score.recommended.pass <<<"$score_ok")"
+
+score_bad="$(run_score_audit "$DATA/broken" || true)"
+assert_eq "broken repo fails every required rule (frozen scoring fixture)" "2" \
+  "$(jq -r .score.required.fail <<<"$score_bad")"
+assert_eq "broken repo fails every recommended rule (frozen scoring fixture)" "2" \
+  "$(jq -r .score.recommended.fail <<<"$score_bad")"
+
 bad="$(run_audit "$DATA/broken" || true)"
-# Same growth as above: the broken fixture (just a bash script, no docs at
-# all) now fails both required docs rules and four of the five recommended
-# ones — docs.readme-not-placeholder passes vacuously since its check only
-# runs `grep` against a README.md that does not exist here.
-assert_eq "broken repo fails every required rule" "2" \
-  "$(jq -r .score.required.fail <<<"$bad")"
-assert_eq "broken repo fails four recommended rules" "4" \
-  "$(jq -r .score.recommended.fail <<<"$bad")"
 assert_eq "broken repo detects the bash stack" "bash" \
   "$(jq -r '.stacks[0]' <<<"$bad")"
 assert_eq "failing result carries its rationale" \

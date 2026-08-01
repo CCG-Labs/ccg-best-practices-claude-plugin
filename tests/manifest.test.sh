@@ -16,9 +16,15 @@ source "$SCRIPT_DIR/../bin/lib/manifest.sh"
 echo "Testing load_rules and validate_rules"
 
 rules="$(load_rules "$BASELINE")"
-# Was 2 when core.yaml held only docs.readme and docs.license; baseline core
-# plan 2 filled out the rest of the docs category to 7 rules total.
-assert_eq "core.yaml loads seven rules" "7" "$(jq 'length' <<<"$rules")"
+# Compared against core.yaml's own declared rule count rather than a
+# hardcoded literal: the literal drifted stale once already (2, then 7, now
+# 8) as the baseline grew, and a fixed number here would need editing again
+# on every future rule addition. Deriving it from the manifest is strictly
+# stronger than either choice — it still catches a rule the loader silently
+# drops, regardless of how many rules core.yaml declares in total.
+core_rule_count="$(yq '.rules | length' "$BASELINE/core.yaml")"
+assert_eq "core.yaml loads every rule it declares" "$core_rule_count" \
+  "$(jq 'length' <<<"$rules")"
 assert_eq "core rules are tagged core" "core" "$(jq -r '.[0].stack' <<<"$rules")"
 assert_eq "first rule id" "docs.readme" "$(jq -r '.[0].id' <<<"$rules")"
 
