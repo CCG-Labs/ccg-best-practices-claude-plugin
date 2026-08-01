@@ -61,6 +61,20 @@ assert_eq "failing result carries its rationale" \
   "$(jq -r '.results[] | select(.id == "docs.readme") | .rationale' <<<"$bad")"
 assert_eq "failing result advertises an available remedy" "true" \
   "$(jq -r '.results[] | select(.id == "docs.readme") | .remedy_available' <<<"$bad")"
+
+# The remedy descriptor. /ccg:fix-repo must confirm before any merge_asset
+# into a file it did not author, and every command is meant to consume this
+# JSON and nothing else — a bare remedy_available boolean would force the
+# command to re-parse the YAML manifest to learn what it is about to do.
+assert_eq "result carries the remedy type" "copy_asset" \
+  "$(jq -r '.results[] | select(.id == "docs.readme") | .remedy.type' <<<"$bad")"
+assert_eq "result carries the remedy dest" "README.md" \
+  "$(jq -r '.results[] | select(.id == "docs.readme") | .remedy.dest' <<<"$bad")"
+assert_eq "a manual remedy reports its type and a null dest" "manual null" \
+  "$(jq -r '.results[] | select(.id == "docs.license")
+            | "\(.remedy.type) \(.remedy.dest)"' <<<"$bad")"
+assert_eq "a manual remedy is still not an available remedy" "false" \
+  "$(jq -r '.results[] | select(.id == "docs.license") | .remedy_available' <<<"$bad")"
 assert_exit_code "broken repo exits 1" 1 \
   "$AUDIT" --repo "$DATA/broken" --baseline "$BASELINE" --offline
 
@@ -102,6 +116,83 @@ assert_eq "check execution error surfaces the offending rule id" \
   "$(jq -r '.results[] | select(.status == "error") | .id' <<<"$err_report")"
 assert_exit_code "check execution error exits 2" 2 \
   "$AUDIT" --repo "$DATA/compliant" --baseline "$error_baseline" --offline --format json
+
+# End to end, the case that motivated the per-check-type required-field
+# table: a file_exists with an empty path used to resolve to the repo
+# directory itself and score {"status":"pass","detail":" exists"}, so the
+# whole audit exited 0 and the rule was silently green. It must now be
+# rejected as a manifest error, with nothing scored at all.
+empty_path_baseline="$(mktemp -d)"
+TMP_DIRS+=("$empty_path_baseline")
+cat >"$empty_path_baseline/core.yaml" <<'EOF'
+version: 1
+rules:
+  - id: bad.emptypath
+    category: docs
+    severity: required
+    check:
+      type: file_exists
+      path: ""
+    rationale: "scratch fixture: file_exists with an empty path"
+EOF
+
+empty_path_out="$("$AUDIT" --repo "$DATA/compliant" --baseline "$empty_path_baseline" \
+  --offline --format json 2>/dev/null || true)"
+assert_eq "an empty check.path scores nothing at all" "" "$empty_path_out"
+assert_exit_code "an empty check.path exits 2 rather than passing" 2 \
+  "$AUDIT" --repo "$DATA/compliant" --baseline "$empty_path_baseline" --offline
+
+# A rule with no remedy at all must report remedy: null, not an object with
+# null fields — consumers branch on the whole descriptor being absent.
+no_remedy_baseline="$(mktemp -d)"
+TMP_DIRS+=("$no_remedy_baseline")
+cat >"$no_remedy_baseline/core.yaml" <<'EOF'
+version: 1
+rules:
+  - id: docs.noremedy
+    category: docs
+    severity: recommended
+    check:
+      type: file_exists
+      path: NOPE.md
+    rationale: "scratch fixture: a rule with no remedy block"
+EOF
+
+no_remedy_report="$("$AUDIT" --repo "$DATA/compliant" --baseline "$no_remedy_baseline" \
+  --offline --format json)"
+assert_eq "a rule with no remedy reports a null remedy" "null" \
+  "$(jq -c '.results[0].remedy' <<<"$no_remedy_report")"
+assert_eq "a rule with no remedy has no available remedy" "false" \
+  "$(jq -r '.results[0].remedy_available' <<<"$no_remedy_report")"
+
+# --offline only skips gh_api checks; a command check still runs and can
+# still reach the network. CCG_OFFLINE=1 in the command environment is the
+# documented contract that lets a rule author opt out, so pin that it is
+# actually exported — and that it is absent without --offline, or the
+# convention would be indistinguishable from a hardcoded 1.
+offline_baseline="$(mktemp -d)"
+TMP_DIRS+=("$offline_baseline")
+cat >"$offline_baseline/core.yaml" <<'EOF'
+version: 1
+rules:
+  - id: quality.sees-offline
+    category: quality
+    severity: recommended
+    check:
+      type: command
+      cmd: 'echo "${CCG_OFFLINE:-unset}"'
+      expect: "1"
+    rationale: "scratch fixture: does a command check see CCG_OFFLINE?"
+EOF
+
+offline_report="$("$AUDIT" --repo "$DATA/compliant" --baseline "$offline_baseline" \
+  --offline --format json)"
+assert_eq "--offline exports CCG_OFFLINE=1 into command checks" "pass" \
+  "$(jq -r '.results[0].status' <<<"$offline_report")"
+online_report="$("$AUDIT" --repo "$DATA/compliant" --baseline "$offline_baseline" \
+  --format json || true)"
+assert_contains "without --offline the variable is unset" \
+  "$(jq -r '.results[0].detail' <<<"$online_report")" "unset"
 
 # _ccg_repo_slug parsing: exercised end-to-end via git-init'ed temp repos with
 # each remote form it needs to handle, since it is a private function inside

@@ -134,6 +134,15 @@ for ((i = 0; i < total; i++)); do
     stack: $rule.stack,
     detail: $out.detail,
     rationale: $rule.rationale,
+    # A descriptor, not just a boolean: /ccg:fix-repo has to confirm before
+    # merging into a file it did not author, and every command is meant to
+    # consume this JSON alone. Deliberately minimal — the manifest stays
+    # the source of truth for src, strategy, and the rest.
+    remedy: (if ($rule.remedy // null) == null then null
+             else {type: $rule.remedy.type, dest: ($rule.remedy.dest // null)}
+             end),
+    # Kept alongside .remedy for compatibility: true only when the remedy
+    # is one ccg-apply can actually carry out unattended.
     remedy_available: (($rule.remedy // null) != null
                        and $rule.remedy.type != "manual")
   }')"
