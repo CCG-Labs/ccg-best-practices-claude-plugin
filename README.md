@@ -23,9 +23,34 @@ bin/ccg-apply --repo path/to/repo --dry-run
 ```
 
 `ccg-audit` exits 1 when any `required` rule fails, so it works as a CI gate.
+It exits 2 on a usage error or an invalid manifest.
+
+`--format json` emits the contract every `/ccg:*` command consumes: a score
+plus one result per rule carrying `status`, `severity`, `category`, `stack`,
+`detail`, `rationale`, a `remedy` descriptor (`{type, dest}`, or `null` when
+the rule has no remedy), and the `remedy_available` boolean.
 
 Requires `bash` 4+, `git`, `jq`, `yq` (mikefarah v4), and `gh` for GitHub checks.
-Pass `--offline` to skip everything that needs the network.
+Supported platform is Linux with GNU coreutils; the remedy path uses GNU-only
+`realpath -m` and `stat -Lc`, which fail closed elsewhere.
+
+`--offline` skips `gh_api` checks. It does not make the run network-free on
+its own: a `command` check that shells out to `gh`, `npx`, or `npm audit`
+still reaches the network. `--offline` exports `CCG_OFFLINE=1` into every
+`command` check so rule authors can honor it, and rules that touch the
+network are expected to.
+
+A repo-root `.ccgignore` — newline-separated path prefixes, `#` comments
+ignored — keeps fixture data out of stack detection.
+
+## Writing rules
+
+[`baseline/SCHEMA.md`](baseline/SCHEMA.md) is the normative reference for the
+manifest schema and the JSON contract: every `check.type` and `remedy.type`
+with its required and optional fields, the `applies_when` keys, the
+`{owner_repo}` placeholder, and the `merge_asset` strategies. `validate_rules`
+enforces it, so a rule that violates it fails the audit outright rather than
+scoring green.
 
 ## Development
 

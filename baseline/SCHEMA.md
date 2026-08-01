@@ -1,0 +1,317 @@
+# Baseline rule schema
+
+Normative reference for the YAML the engine reads and the JSON it emits.
+Where this file and `docs/superpowers/specs/2026-07-31-ccg-plugin-design.md`
+disagree, this file wins: the spec records the original design, this records
+what `bin/lib/manifest.sh`, `bin/lib/checks.sh`, and `bin/lib/remedies.sh`
+actually implement.
+
+Every constraint below is enforced by `validate_rules`. A manifest that
+violates any of them makes `ccg-audit` exit `2` with the offending rule ids on
+stderr before a single check runs. There is no lenient mode: an unrecognized
+key is a typo, and a typo that is merely ignored produces a silently green
+rule.
+
+## Files
+
+```
+baseline/
+  core.yaml              stack-independent rules
+  stacks/<stack>.yaml    rules loaded only when <stack> is detected
+```
+
+`<stack>` is one of `typescript`, `python`, `bash`, `cloudformation` — the
+names `detect_stacks` emits. Each file is:
+
+```yaml
+version: 1
+rules:
+  - id: ...
+```
+
+A stack file that exists for an undetected stack is simply not loaded.
+
+## Rule
+
+| Key | Required | Value |
+|---|---|---|
+| `id` | yes | Unique across every loaded file. Dotted, e.g. `gh.branch-protection.enforce-admins`. |
+| `category` | yes | `github` \| `quality` \| `agent` \| `docs` |
+| `severity` | yes | `required` \| `recommended`. A failing `required` rule makes `ccg-audit` exit 1. |
+| `rationale` | yes | Non-empty prose. Why the rule exists, not what it checks. |
+| `check` | yes | Mapping; see below. |
+| `applies_when` | no | Mapping of preconditions; see below. |
+| `remedy` | no | Mapping; see below. Omit it entirely if there is nothing to apply. |
+
+No other top-level key is accepted. `stack` appears on every rule in the
+emitted JSON but is added by the loader — never author it.
+
+## `applies_when`
+
+All listed preconditions must hold or the rule reports `status: skip` with
+detail `preconditions not met`. It is not scored either way.
+
+| Key | Value |
+|---|---|
+| `remote` | Only `github`. Skips the rule unless `origin` is a GitHub remote. |
+| `path_exists` | Repo-relative path. Skips the rule unless the path exists. |
+| `path_absent` | Repo-relative path. Skips the rule unless the path is absent. |
+
+```yaml
+applies_when: {remote: github}
+```
+
+## `check` types
+
+`check.type` is a closed set. Required fields must be present **and
+non-empty** — `path: ""` is rejected, not treated as "the repo root".
+
+### `file_exists`
+
+| Field | Required | Notes |
+|---|---|---|
+| `path` | yes | Repo-relative. Directories count. |
+
+```yaml
+check: {type: file_exists, path: .github/workflows/ci.yml}
+```
+
+### `file_matches`
+
+| Field | Required | Notes |
+|---|---|---|
+| `path` | yes | Repo-relative. A missing file is a `fail`, not an error. |
+| `pattern` | one of | Extended regex, matched with `grep -Eq`. Wins if both are given. |
+| `query` | one of | `jq` expression for a `*.json` path, `yq` expression otherwise. |
+| `expect` | no | Compared against the query's output. Defaults to `""`. |
+
+Supplying neither `pattern` nor `query` is the one schema violation caught at
+run time rather than at load time: it reports `status: error` and `ccg-audit`
+exits 2.
+
+`expect` defaults to the empty string, so a `query` rule that omits it asserts
+"this query produces nothing". That is rarely what an author means — write
+`expect` explicitly.
+
+```yaml
+check: {type: file_matches, path: .github/workflows/ci.yml, pattern: 'permissions:'}
+check: {type: file_matches, path: package.json, query: .private, expect: "true"}
+```
+
+### `command`
+
+| Field | Required | Notes |
+|---|---|---|
+| `cmd` | yes | Run with `bash -c` from the repo root. stdout and stderr are merged. |
+| `expect_exit` | no | Exit status that counts as a pass. Defaults to `0`. |
+| `expect` | no | Exact match against combined output. Omit to compare exit status only. |
+
+```yaml
+check: {type: command, cmd: "git config --get core.hooksPath", expect: ".githooks"}
+```
+
+`--offline` exports `CCG_OFFLINE=1` into the environment of every `command`
+check. It does **not** stop a `command` check from reaching the network — the
+engine only skips `gh_api` checks on its own. A `command` check that shells out
+to `gh`, `npx`, or `npm audit` must honor the variable itself:
+
+```yaml
+check:
+  type: command
+  cmd: '[ "${CCG_OFFLINE:-0}" = 1 ] || npm audit --audit-level=high'
+```
+
+### `gh_api`
+
+| Field | Required | Notes |
+|---|---|---|
+| `path` | yes | API path passed to `gh api`. `{owner_repo}` is replaced with `owner/name` from the `origin` remote. |
+| `jq` | no | Passed as `gh api --jq`. Defaults to `.`. |
+| `expect` | no | Compared against the output. Defaults to `""`. |
+
+Skipped with `status: skip` when `--offline` is set or `origin` is not a GitHub
+remote. A non-zero `gh` exit is a `fail`, not an error, so a rule pointed at a
+path that does not exist looks like a legitimate finding — get the path right.
+
+`{owner_repo}` is the only placeholder, and it expands to the whole
+`owner/name` slug. There is no separate `{owner}` or `{repo}`.
+
+```yaml
+applies_when: {remote: github}
+check:
+  type: gh_api
+  path: repos/{owner_repo}/branches/main/protection
+  jq: .enforce_admins.enabled
+  expect: "true"
+```
+
+### `manual`
+
+| Field | Required | Notes |
+|---|---|---|
+| `reference` | no | Pointer shown as the detail. Defaults to `see references/`. |
+
+Always reports `status: manual`. Never scored as pass or fail.
+
+```yaml
+check: {type: manual, reference: "references/github.md#secret-scanning"}
+```
+
+## `remedy` types
+
+Omit `remedy` when there is nothing to apply. `remedy.type` is a closed set.
+
+### `copy_asset`
+
+| Field | Required | Notes |
+|---|---|---|
+| `src` | yes | Path under `assets/`. |
+| `dest` | yes | Repo-relative destination. |
+
+Never overwrites an existing file unless `ccg-apply --force` is passed, and
+refuses outright to write through a symlink or to any path that resolves
+outside the repo.
+
+```yaml
+remedy: {type: copy_asset, src: core/gitignore, dest: .gitignore}
+```
+
+### `merge_asset`
+
+| Field | Required | Notes |
+|---|---|---|
+| `src` | yes | Path under `assets/`. |
+| `dest` | yes | Repo-relative destination. If absent it is created from `src` verbatim. |
+| `strategy` | no | `deep_merge` (default) \| `append_unique` |
+| `path` | with `append_unique` | Dot-path to the array, e.g. `.repos`. Matches `^\.[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)*$`. |
+| `key` | no | Field that identifies an `append_unique` element. |
+
+The destination's suffix picks the engine: `*.json` is merged with `jq`,
+everything else with `yq`, so YAML comments and anchors survive. The target's
+file mode is preserved and the write is atomic.
+
+**`deep_merge`** recursively overlays the fragment onto the target. Fragment
+values win on conflict; unrelated keys are untouched.
+
+```yaml
+remedy:
+  type: merge_asset
+  src: core/settings-fragment.json
+  dest: .claude/settings.json
+  strategy: deep_merge
+```
+
+**`append_unique`** appends the fragment's array elements at `path` that are
+not already present.
+
+With `key`, elements are objects and two elements are the same when their
+`key` fields match. Every element already in the target array must be a
+mapping; if any is a scalar the remedy fails rather than reporting a merge it
+did not perform.
+
+```yaml
+remedy:
+  type: merge_asset
+  src: core/precommit-fragment.yaml
+  dest: .pre-commit-config.yaml
+  strategy: append_unique
+  path: .repos
+  key: repo
+```
+
+Without `key`, elements are compared by their own value — use this for arrays
+of scalars.
+
+```yaml
+remedy:
+  type: merge_asset
+  src: core/topics-fragment.yaml
+  dest: .github/settings.yml
+  strategy: append_unique
+  path: .topics
+```
+
+### `command`
+
+| Field | Required | Notes |
+|---|---|---|
+| `cmd` | yes | Run with `bash -c` from the repo root. A non-zero exit fails the remedy. |
+
+```yaml
+remedy: {type: command, cmd: "gh repo edit --enable-issues"}
+```
+
+### `manual`
+
+| Field | Required | Notes |
+|---|---|---|
+| `text` | yes | Instruction printed for a human. |
+
+Applies nothing. `remedy_available` is `false` for a `manual` remedy.
+
+```yaml
+remedy: {type: manual, text: "Add a LICENSE file. MIT unless the contract says otherwise."}
+```
+
+## JSON contract
+
+`ccg-audit --format json` writes one document to stdout. Every `/ccg:*`
+command consumes this and nothing else.
+
+```json
+{
+  "schema": 1,
+  "repo": "CCG-Labs/foo",
+  "stacks": ["bash", "typescript"],
+  "score": {
+    "required":    {"pass": 18, "fail": 3},
+    "recommended": {"pass": 5,  "fail": 4}
+  },
+  "results": [
+    {
+      "id": "docs.readme",
+      "status": "fail",
+      "severity": "required",
+      "category": "docs",
+      "stack": "core",
+      "detail": "README.md is missing",
+      "rationale": "A repo with no README is undocumented by definition.",
+      "remedy": {"type": "copy_asset", "dest": "README.md"},
+      "remedy_available": true
+    }
+  ]
+}
+```
+
+| Field | Notes |
+|---|---|
+| `repo` | `owner/name`, or `null` when there is no GitHub `origin`. |
+| `stacks` | Detected stacks, sorted. Honors the repo's `.ccgignore`. |
+| `score` | Counts `pass` and `fail` only. `skip` and `manual` are in neither. |
+| `results[].status` | `pass` \| `fail` \| `skip` \| `manual` \| `error` |
+| `results[].stack` | `core`, or the stack file the rule came from. |
+| `results[].remedy` | `{type, dest}`, or `null` when the rule has no remedy. `dest` is `null` for `command` and `manual` remedies. |
+| `results[].remedy_available` | `true` only when `ccg-apply` can carry the remedy out unattended — i.e. any type but `manual`. |
+
+`remedy` is the descriptor to branch on. `/ccg:fix-repo` must confirm before
+any `merge_asset` into a file it did not author, and `remedy.type` plus
+`remedy.dest` is what tells it that without re-parsing the manifest.
+
+Exit status: `0` when no `required` rule failed, `1` when one did, `2` for a
+usage error, an invalid manifest, or any `status: error` result.
+
+## `.ccgignore`
+
+A repo-root `.ccgignore` lists repo-relative path prefixes that must not drive
+stack detection — newline-separated, `#` comments and blank lines ignored,
+trailing slashes optional. Entries are pruned on top of the always-pruned
+`node_modules`, `vendor`, `.git`, `.venv`, `dist`, and `build`.
+
+Use it for fixture data. A repo with sample CloudFormation templates under
+`tests/` is not a CloudFormation repo, and nothing else in the tree says so.
+
+```
+# not production source
+tests/testdata
+examples/
+```

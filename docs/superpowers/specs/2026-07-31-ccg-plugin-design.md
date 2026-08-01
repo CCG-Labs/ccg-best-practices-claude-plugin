@@ -73,6 +73,14 @@ mechanical settings become `baseline/core.yaml` rules, rationale prose becomes
 
 ## Rule schema
 
+> **Superseded by [`baseline/SCHEMA.md`](../../../baseline/SCHEMA.md).** This
+> section records the design as written and is kept unedited for history. The
+> implementation diverged from it in ways that matter to anyone authoring
+> rules — most visibly, a `gh_api` check takes `check.path` plus `check.jq`
+> with an `{owner_repo}` placeholder, not the single `check.cmd` with
+> `{owner}`/`{repo}` shown below. Write rules against `baseline/SCHEMA.md`;
+> `validate_rules` enforces that file, not this one.
+
 ```yaml
 # baseline/core.yaml
 version: 1
@@ -109,6 +117,10 @@ rules:
 | `manual` | Emit instruction text; no automated action |
 
 ## Checker contract
+
+> **Superseded by [`baseline/SCHEMA.md`](../../../baseline/SCHEMA.md).** The
+> shipped contract also carries `stack`, `rationale`, and a `remedy`
+> descriptor on each result, and `status` has a fifth value, `error`.
 
 `bin/ccg-audit` emits a single JSON document on stdout:
 
