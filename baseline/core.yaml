@@ -216,9 +216,39 @@ rules:
   # CI-less repo as having CI because a README happened to sit in the
   # directory. Restricting to real workflow files at the top level fixes
   # all three false positives at once.
+  #
+  # `recommended`, not `required`, and that is a deliberate demotion made
+  # while proving the baseline's headline claim: an empty directory plus one
+  # `ccg-apply` must leave zero required failures. This rule was the single
+  # thing standing between the baseline and that claim — `required` with a
+  # `manual` remedy is a rule the tool it ships with can never satisfy, so
+  # every repo scaffolded by this baseline would have exited 1 from the
+  # moment it was created.
+  #
+  # The alternative was to invent an `assets/core/` workflow and keep the
+  # rule required. That was rejected: the only CI a *stack-independent*
+  # manifest can honestly write is one that runs the scaffolded pre-commit
+  # hooks, which is not what this rule's rationale is about. Scaffolding it
+  # would have made a required rule permanently green on repos whose tests
+  # never run in CI — a silently-green required rule, the worst outcome
+  # available and the exact failure mode the rest of this file is written to
+  # avoid.
+  #
+  # Demoting costs less than it looks like it does. `required` means "exit 1,
+  # so this works as a CI gate" (see README.md), and this is the one rule for
+  # which that is close to circular: on a repo with no workflows there is no
+  # CI gate for a non-zero exit to block, and on a repo that has one the rule
+  # passes anyway. The finding is still reported, still carries its
+  # rationale, and still reaches /ccg:fix-repo. What is lost is only the
+  # non-zero exit on a hand-run audit of a CI-less repo.
+  #
+  # The required version of this rule belongs in the per-stack manifests
+  # (baseline/stacks/<stack>.yaml, plan 3), which know what the tests are and
+  # can ship a ci.yml that runs them — a required rule with a working
+  # copy_asset remedy, which is what this one cannot be.
   - id: quality.ci-workflow
     category: quality
-    severity: required
+    severity: recommended
     check:
       type: command
       cmd: >-

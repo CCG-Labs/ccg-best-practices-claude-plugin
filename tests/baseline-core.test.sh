@@ -94,9 +94,13 @@ assert_eq "a real SECURITY.md is not flagged" "pass" \
 
 echo "Testing core baseline — quality"
 
-# quality.ci-workflow notices the absence of any workflow at all, so unlike
-# the file-based rules above it has no copy_asset remedy and is asserted on
-# its own rather than folded into FILE_RULE_IDS's apply loop.
+# quality.ci-workflow notices the absence of any workflow at all. Its remedy
+# is `manual` — there is no stack-independent workflow this baseline could
+# honestly scaffold — so it is asserted on its own rather than folded into
+# FILE_RULE_IDS's apply loop, which asserts that applying does fix the rule.
+# It is also the reason this rule is `recommended`; see the severity note
+# above it in baseline/core.yaml and the end-to-end section at the bottom of
+# this file.
 assert_eq "quality.ci-workflow fails on a bare repo" "fail" \
   "$(status_of "$DATA/bare" quality.ci-workflow)"
 assert_eq "quality.ci-workflow passes on the compliant fixture" "pass" \
@@ -318,5 +322,106 @@ unpinned="$(yq -r '[.rules[] | select(.category == "github")
   | select(.remedy.cmd | test("remote get-url origin") | not)
   | .id] | join(",")' "$BASELINE/core.yaml")"
 assert_eq "every github command remedy pins its target to origin" "" "$unpinned"
+
+echo "Testing core baseline — end to end"
+
+# The headline claim of the whole project: an empty repo, one apply, zero
+# required failures. Nothing here may touch the network — the repo below has
+# no remote at all, so every gh.* rule is turned back by applies_when.remote
+# before --offline even matters.
+#
+# This is the assertion that keeps the manifest and assets honest as a set.
+# Any rule that is `required` and cannot be carried out by ccg-apply shows up
+# here as a scaffolded repo that fails its own baseline on the day it is
+# created. When it goes red, the manifest or the asset is wrong, not this.
+fresh="$WORK/fresh"
+mkdir -p "$fresh"
+git -C "$fresh" init -q
+
+# Asserting the exit code is how the apply gets run — no bare `|| true`. A
+# ccg-apply that cannot take an empty repo to green exits 1 from its own
+# closing re-audit, and that is a failure worth naming rather than swallowing.
+assert_exit_code "ccg-apply takes an empty git repo to a clean audit" 0 \
+  "$APPLY" --repo "$fresh" --baseline "$BASELINE" --assets "$ASSETS" --offline
+
+# `|| true` for the same reason the gh_ids assignment above needs it: this is
+# an assignment, so under `set -e` with `pipefail` a non-zero ccg-audit would
+# abort the whole file here, silently, before any of the assertions that exist
+# to explain why it exited non-zero ever run.
+report="$("$AUDIT" --repo "$fresh" --baseline "$BASELINE" --offline --format json)" || true
+
+assert_eq "a scaffolded repo has no required failures" "0" \
+  "$(jq -r .score.required.fail <<<"$report")"
+assert_exit_code "a scaffolded repo audits clean" 0 \
+  "$AUDIT" --repo "$fresh" --baseline "$BASELINE" --offline
+
+# Every remaining finding must be one a machine genuinely cannot fix. The id
+# list goes in the description rather than being asserted on, so a red here
+# names both the rule that is unexpectedly auto-fixable and the company it
+# was keeping.
+unfixed="$(jq -r '[.results[] | select(.status == "fail") | .id] | join(", ")' <<<"$report")"
+assert_eq "every remaining failure has no automatic remedy (remaining: ${unfixed:-none})" "" \
+  "$(jq -r '[.results[] | select(.status == "fail" and .remedy_available == true) | .id] | join(", ")' <<<"$report")"
+
+# A status of "error" is only reachable through a manifest bug that
+# validate_rules failed to reject, and it is invisible to the score
+# assertions above because `error` is scored as neither pass nor fail.
+assert_eq "no rule errors on a scaffolded repo" "" \
+  "$(jq -r '[.results[] | select(.status == "error") | .id] | join(", ")' <<<"$report")"
+
+# Three rules fail on a freshly scaffolded repo by design, and every one of
+# them stays out of the exit gate only because it is `recommended`. Asserting
+# the severity, not just the status, is the point: promoting any of these to
+# `required` would break the claim above, and the failure message should say
+# which rule did it rather than leaving a bare "expected 0, got 1".
+#
+#   docs.readme-not-placeholder    assets/core/README.md ships the TODO line
+#   docs.security-policy-configured  assets/core/SECURITY.md ships REPO_NAME
+#   quality.ci-workflow            no stack-independent workflow to scaffold
+#
+# The first two are the templates telling the user to finish the job;
+# copy_asset cannot interpolate a project description or a repo name. The
+# third is a demotion this end-to-end proof forced — see the severity note
+# above the rule in baseline/core.yaml for why scaffolding a workflow to keep
+# it `required` would have been worse.
+for id in docs.readme-not-placeholder docs.security-policy-configured quality.ci-workflow; do
+  assert_eq "$id fails on a freshly scaffolded repo, by design" "fail" \
+    "$(jq -r --arg id "$id" '.results[] | select(.id == $id) | .status' <<<"$report")"
+  assert_eq "$id is recommended, so failing by design cannot break the exit gate" "recommended" \
+    "$(jq -r --arg id "$id" '.results[] | select(.id == $id) | .severity' <<<"$report")"
+done
+
+# Hashes every file in the tree, .git excluded, as one sorted list.
+#
+# -print0/sort -z/xargs -0 rather than the newline-delimited form: a path
+# containing a space would otherwise be split into two arguments and
+# sha256sum would report two missing files instead of hashing one.
+#
+# `xargs -r` is the load-bearing flag. Without it an empty file list still
+# runs sha256sum once, with no operands, and sha256sum with no operands reads
+# *stdin* — which it inherits from this script. Run from a terminal that
+# blocks the suite indefinitely; run under CI with stdin on /dev/null or a
+# pipe it is worse than a hang, because both snapshots quietly become the
+# same digest of the same empty stream (`e3b0c442...  -`) and the idempotence
+# assertion below passes having hashed nothing at all.
+#
+# `sort` at all because find walks directories in readdir order, which is not
+# a guarantee of anything; LC_ALL=C so the ordering is byte-wise and does not
+# depend on the caller's locale.
+snapshot_tree() {
+  (cd "$1" && find . -path ./.git -prune -o -type f -print0 |
+    LC_ALL=C sort -z | xargs -0r sha256sum)
+}
+
+# Applying twice must not change anything the first apply produced. Every
+# copy_asset remedy already refuses to overwrite without --force, so the real
+# subject here is the rules that are not copy_asset: a `command` or
+# `merge_asset` remedy that re-runs on an already-compliant repo, or a rule
+# whose check does not recognise the state its own remedy just produced.
+tree_before="$(snapshot_tree "$fresh")"
+assert_exit_code "a second ccg-apply on a compliant repo still exits clean" 0 \
+  "$APPLY" --repo "$fresh" --baseline "$BASELINE" --assets "$ASSETS" --offline
+tree_after="$(snapshot_tree "$fresh")"
+assert_eq "ccg-apply is idempotent" "$tree_before" "$tree_after"
 
 finish_tests
