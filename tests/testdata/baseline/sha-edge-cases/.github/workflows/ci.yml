@@ -1,0 +1,18 @@
+name: CI
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    steps:
+      # Digit-leading SHA, unquoted — this exact ref is what falsely
+      # tripped an earlier version of quality.actions-sha-pinned.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # Letter-leading SHA, unquoted.
+      - uses: actions/setup-node@f384b315da5c4ca94655547bda2f4380de603992 # v4.0.0
+      # Digit-leading SHA, double-quoted — valid YAML, common in real workflows.
+      - uses: "actions/cache@11d5960a326750d5838078e36cf38b85af677262"
+      # Letter-leading SHA, single-quoted.
+      - uses: 'actions/upload-artifact@f384b315da5c4ca94655547bda2f4380de603992'

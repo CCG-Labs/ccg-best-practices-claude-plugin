@@ -156,3 +156,18 @@ rules:
     check: {type: file_exists, path: X}
     remedy: {type: merge_asset, src: a.yaml, dest: b.yaml, strategy: append_unique}
     rationale: "append_unique with no path"
+  # applies_when.online has exactly one useful value. `online: false` reads as
+  # "only run this offline", which nothing means, and the YAML string "true"
+  # is not the boolean the loader produces — both are author errors.
+  - id: bad.onlinefalse
+    category: docs
+    severity: required
+    applies_when: {online: false}
+    check: {type: file_exists, path: X}
+    rationale: "applies_when.online must be true"
+  - id: bad.onlinestring
+    category: docs
+    severity: required
+    applies_when: {online: "true"}
+    check: {type: file_exists, path: X}
+    rationale: "applies_when.online must be a boolean"

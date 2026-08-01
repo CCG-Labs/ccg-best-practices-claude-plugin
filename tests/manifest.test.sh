@@ -16,7 +16,15 @@ source "$SCRIPT_DIR/../bin/lib/manifest.sh"
 echo "Testing load_rules and validate_rules"
 
 rules="$(load_rules "$BASELINE")"
-assert_eq "core.yaml loads two rules" "2" "$(jq 'length' <<<"$rules")"
+# Compared against core.yaml's own declared rule count rather than a
+# hardcoded literal: the literal drifted stale once already (2, then 7, now
+# 8) as the baseline grew, and a fixed number here would need editing again
+# on every future rule addition. Deriving it from the manifest is strictly
+# stronger than either choice — it still catches a rule the loader silently
+# drops, regardless of how many rules core.yaml declares in total.
+core_rule_count="$(yq '.rules | length' "$BASELINE/core.yaml")"
+assert_eq "core.yaml loads every rule it declares" "$core_rule_count" \
+  "$(jq 'length' <<<"$rules")"
 assert_eq "core rules are tagged core" "core" "$(jq -r '.[0].stack' <<<"$rules")"
 assert_eq "first rule id" "docs.readme" "$(jq -r '.[0].id' <<<"$rules")"
 
@@ -74,6 +82,34 @@ assert_contains "unknown top-level rule key reported" "$errors" \
   "bad.rulekey: unknown rule key remedies"
 assert_contains "unhonorable applies_when.remote reported" "$errors" \
   "bad.remote: invalid applies_when.remote gitlab"
+assert_contains "applies_when.online: false reported" "$errors" \
+  "bad.onlinefalse: applies_when.online must be true, not false"
+assert_contains "a quoted applies_when.online reported" "$errors" \
+  "bad.onlinestring: applies_when.online must be true"
+
+# applies_when.visibility gates public-only rules (secret scanning push
+# protection, private vulnerability reporting, CodeQL) that are free on
+# public repos and unavailable or licence-gated on private ones.
+#
+# NOTE: uses vis_rules rather than the brief's suggested `rules`, which would
+# clobber the top-level $rules variable the "real baseline still validates
+# cleanly" assertion below reads.
+vis_rules='[{"id":"v.ok","category":"github","severity":"recommended",
+  "applies_when":{"visibility":"public"},
+  "check":{"type":"file_exists","path":"X"},"rationale":"r"}]'
+assert_exit_code "applies_when.visibility validates" 0 validate_rules "$vis_rules"
+
+online_rules='[{"id":"o.ok","category":"github","severity":"required",
+  "applies_when":{"remote":"github","online":true},
+  "check":{"type":"command","cmd":"gh api repos/x"},"rationale":"r"}]'
+assert_exit_code "applies_when.online: true validates" 0 validate_rules "$online_rules"
+
+vis_rules='[{"id":"v.bad","category":"github","severity":"recommended",
+  "applies_when":{"visibility":"invisible"},
+  "check":{"type":"file_exists","path":"X"},"rationale":"r"}]'
+errors="$(validate_rules "$vis_rules" 2>&1 || true)"
+assert_contains "invalid visibility value reported" "$errors" "v.bad"
+assert_exit_code "invalid visibility rejected" 2 validate_rules "$vis_rules"
 
 # The valid manifest must survive all of the above unscathed: a required-
 # field table that rejects everything would pass every assertion here.

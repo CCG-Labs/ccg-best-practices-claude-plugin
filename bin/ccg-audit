@@ -97,15 +97,47 @@ _ccg_repo_slug() {
   printf '%s\n' "${url%.git}"
 }
 
-# Returns 0 if the rule's applies_when preconditions hold.
+# Repo visibility. Prints "public", "private", or nothing when it cannot be
+# determined (offline, no remote, gh failure). Called exactly once per run,
+# below, and the result is threaded through _ccg_rule_applies as a
+# parameter rather than re-fetched per rule: gh api is a network round
+# trip, and a second call mid-run could disagree with the first (rate
+# limit, transient failure), gating some rules on a real answer and others
+# on a failed lookup within the same report.
+_ccg_repo_visibility() {
+  local slug="$1" result=""
+  if [ "${CCG_OFFLINE:-0}" != "1" ] && [ -n "$slug" ]; then
+    result="$(gh api "repos/$slug" --jq .visibility 2>/dev/null || true)"
+  fi
+  printf '%s\n' "$result"
+}
+
+# Returns 0 if the rule's applies_when preconditions hold. visibility is the
+# repo's GitHub visibility, resolved once by the caller — see
+# _ccg_repo_visibility.
 _ccg_rule_applies() {
-  local rule="$1" repo="$2" slug="$3" want path
+  local rule="$1" repo="$2" slug="$3" visibility="$4" want path
   want="$(jq -r '.applies_when.remote // ""' <<<"$rule")"
   if [ "$want" = "github" ] && [ -z "$slug" ]; then return 1; fi
   path="$(jq -r '.applies_when.path_exists // ""' <<<"$rule")"
   if [ -n "$path" ] && [ ! -e "$repo/$path" ]; then return 1; fi
   path="$(jq -r '.applies_when.path_absent // ""' <<<"$rule")"
   if [ -n "$path" ] && [ -e "$repo/$path" ]; then return 1; fi
+  want="$(jq -r '.applies_when.visibility // ""' <<<"$rule")"
+  if [ -n "$want" ] && [ "$visibility" != "$want" ]; then return 1; fi
+  # `online: true` is what a `command` check needs in order to behave the way
+  # a `gh_api` check gets for free. _ccg_check_gh_api returns skip under
+  # --offline before it reads anything; a `command` check has no such exit —
+  # it can only pass or fail — so a rule that shells out to `gh` would score a
+  # vacuous *pass* offline. On a `required` rule that is a silently green
+  # rule, the failure mode the rest of this baseline is written to avoid. The
+  # three branch rules need it because no single GitHub endpoint reports both
+  # classic branch protection and ruleset-derived protection; see
+  # references/github.md.
+  if [ "$(jq -r '.applies_when.online // false' <<<"$rule")" = "true" ] &&
+    [ "${CCG_OFFLINE:-0}" = "1" ]; then
+    return 1
+  fi
   return 0
 }
 
@@ -115,12 +147,22 @@ mapfile -t stacks < <(detect_stacks "$repo_dir")
 rules="$(load_rules "$baseline_dir" "${stacks[@]+"${stacks[@]}"}")"
 validate_rules "$rules"
 
+# The visibility lookup is a network round trip, so it must not fire unless
+# a loaded rule actually needs it. Resolved once, after the manifest is
+# known, rather than unconditionally alongside slug above — a baseline with
+# zero applies_when.visibility rules must cost nothing and must not require
+# gh to be on PATH at all.
+visibility=""
+if jq -e 'any(.[]; .applies_when.visibility != null)' <<<"$rules" >/dev/null; then
+  visibility="$(_ccg_repo_visibility "$slug")"
+fi
+
 results='[]'
 total="$(jq 'length' <<<"$rules")"
 for ((i = 0; i < total; i++)); do
   rule="$(jq -c ".[$i]" <<<"$rules")"
 
-  if _ccg_rule_applies "$rule" "$repo_dir" "$slug"; then
+  if _ccg_rule_applies "$rule" "$repo_dir" "$slug" "$visibility"; then
     outcome="$(run_check "$rule" "$repo_dir" "$slug")"
   else
     outcome="$(_ccg_emit skip "preconditions not met")"

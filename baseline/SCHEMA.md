@@ -56,10 +56,36 @@ detail `preconditions not met`. It is not scored either way.
 | `remote` | Only `github`. Skips the rule unless `origin` is a GitHub remote. |
 | `path_exists` | Repo-relative path. Skips the rule unless the path exists. |
 | `path_absent` | Repo-relative path. Skips the rule unless the path is absent. |
+| `visibility` | `public` \| `private`. Skips the rule unless the repo's GitHub visibility matches. Always skips under `--offline`, with no remote, or when the lookup fails — an unknown visibility never matches. Resolved once, before any rule runs, so every visibility-gated rule in a run sees the same answer at the cost of a single `gh api` call. |
+| `online` | `true`, and no other value. Skips the rule under `--offline`. |
 
 ```yaml
 applies_when: {remote: github}
 ```
+
+```yaml
+applies_when: {visibility: public}
+```
+
+`online: true` exists for `command` checks that reach the network. A `gh_api`
+check gets offline handling for free — `_ccg_check_gh_api` returns `skip`
+before it reads `path` or `jq`. A `command` check has no such exit: it can
+only pass or fail, so one that shells out to `gh` scores a **vacuous pass**
+under `--offline`, and on a `required` rule that is a silently green rule.
+Gate it instead:
+
+```yaml
+applies_when: {remote: github, online: true}
+check:
+  type: command
+  cmd: 'gh api ...'
+```
+
+Prefer `gh_api` whenever one endpoint and one `jq` expression can answer the
+question. `online: true` is for the cases where they cannot — the three
+branch rules in `baseline/core.yaml` need it because no single GitHub
+endpoint reports both classic branch protection and ruleset-derived
+protection, so the check has to call two and decide between them.
 
 ## `check` types
 
@@ -268,6 +294,127 @@ Applies nothing. `remedy_available` is `false` for a `manual` remedy.
 ```yaml
 remedy: {type: manual, text: "Add a LICENSE file. MIT unless the contract says otherwise."}
 ```
+
+## Authoring notes
+
+Three constraints that are not visible in the tables above, each one learned
+by writing `baseline/core.yaml` and each one capable of producing a rule that
+scores green while asserting nothing.
+
+### Negative assertions on plain text need a `command` check
+
+**A structured target does not need one.** `query` + `expect` compares the
+query's output against a literal, so the negative assertion is just the other
+literal — no shell, no inversion. Verified against `{"private": false}` and
+`{"private": true}`:
+
+```yaml
+check: {type: file_matches, path: package.json, query: .private, expect: "false"}
+```
+
+passes on the first and fails on the second, with the honest detail
+`package.json: .private is true, want false`. **This is the preferred shape
+for any `*.json` or YAML target** — reach for it before writing shell. The
+same works for "this key must be absent" (`query: '.scripts.postinstall //
+empty', expect: ""`) and for anything else `jq`/`yq` can reduce to a string.
+
+The gap is `pattern`, which only ever says "this regex is present": there is
+no `not` key and no `expect: false` for it (`expect` alongside `pattern` is a
+load-time error, because the run time never reads it). So a "must not
+contain" rule **against a plain-text target** is a `command` check whose
+`cmd` does the negation in the shell:
+
+```yaml
+check:
+  type: command
+  cmd: |
+    if grep -qF "TODO: describe this project" README.md; then
+      echo "README.md is still the scaffolded template."
+      exit 1
+    fi
+```
+
+Prefer this explicit `if`/`exit 1` form over a bare `! grep -q ...` when the
+rule has something to say. A bare `!` inverts the exit status and prints
+nothing, so the operator gets `detail: "exit 1, want 0: "` — technically
+non-empty, and useless: it names neither the file nor the reason. The `if`
+form prints the finding, and stdout is what lands in `results[].detail`.
+Every `command` check in `baseline/core.yaml` follows this; the CI rules in
+particular loop over the workflow files and name the offending one, because
+they are the rules most likely to be the thing blocking someone's build.
+
+The same applies to "no file under this glob contains X", which cannot be a
+`file_matches` at all — it is a `command` that iterates.
+
+### Make a rule vacuous with `applies_when.path_exists`, not a shell guard
+
+A `command` check whose target is missing does not fail cleanly. `grep`
+against a nonexistent file exits `2`; `git check-ignore` outside a repository
+exits `128`. Under a leading `!` — the shape every negative assertion
+naturally takes — both invert to `0`, and the rule reports **`pass` on the
+repo that is furthest from compliant**. `! grep -qF "REPO_NAME" SECURITY.md`
+is green on a repo with no `SECURITY.md` at all.
+
+Gate the rule instead:
+
+```yaml
+applies_when: {path_exists: SECURITY.md}
+```
+
+Now the answer is `skip: preconditions not met`, which is scored as neither
+pass nor fail and reads honestly. Let a separate `file_exists` rule report the
+missing file — that is the finding, and one rule should not report two.
+
+Do not write the guard into the `cmd` (`[ -f SECURITY.md ] || exit 0`). It
+works, but the precondition then lives in a shell string nothing validates,
+it is invisible in the emitted JSON, and it turns "not applicable" into
+`pass`, inflating the score with rules that examined nothing.
+
+Note the asymmetry: `file_matches` needs no such gate. Its run time answers
+`fail` for a missing target before the pattern is ever tested. Only `command`
+inverts.
+
+### `gh_api` rules are structurally validated only
+
+`validate_rules` checks that a `gh_api` rule has a non-empty `path` and no
+unknown keys. Nothing checks that the path exists, that the `jq` expression
+matches the response shape, or that `expect` matches the value's JSON
+rendering — and no test in this repository can, because the suite always runs
+`--offline`, where every `gh_api` check reports `skip` by construction.
+
+A wrong path or a wrong `jq` therefore surfaces only at run time, against a
+real repository, as a `fail` that is indistinguishable from a legitimate
+finding. `gh` exits non-zero on a 404 and the engine reports that as `fail`,
+not `error`.
+
+The same is true, for the same reason, of a `command` check gated on
+`applies_when: {online: true}` — it is skipped offline, so the suite never
+runs it either. Both kinds are verified by hand and the outputs recorded.
+
+So verify by hand at authoring time, against the live REST documentation, and
+record the doc URL beside the rule in `references/github.md`. Two specifics
+worth knowing before writing one:
+
+- **Quote `expect`.** The loader is `yq -o=json`, so an unquoted YAML
+  `expect: false` reaches the run time as a JSON boolean, and the run time
+  reads it with `jq -r '.check.expect // ""'` — where `//` treats `false` as
+  absent. `expect: false` therefore becomes `expect: ""` in silence, and the
+  rule then passes only when the field is empty — which for a boolean field
+  is never. Measured, an unquoted `expect: false` rule **fails on every
+  repository, including a fully compliant one**: against `{"private":
+  false}` it reports `.private is false, want ` and against `{"private":
+  true}` it reports `.private is true, want `. It does not silently miss a
+  misconfiguration; it fails closed, permanently, with a detail whose `want`
+  is blank — and on a `required` rule that is a CI gate nobody can ever get
+  past, with the only clue being the empty half of one line of output.
+  `expect: "false"` is the assertion you mean. (`expect: true` survives
+  unquoted, because `//` only discards `false` and `null`. That asymmetry is
+  the trap: half your boolean rules tolerate the missing quotes and half are
+  bricked by them, so the habit of omitting them is reinforced right up until
+  it is not.)
+- `expect` defaults to `""`, and `validate_rules` does not require it here
+  the way it does for a `file_matches` `query`. Omitting it produces a rule
+  that passes only when the field is empty. Write it on every rule.
 
 ## JSON contract
 

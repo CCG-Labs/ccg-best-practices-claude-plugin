@@ -1,0 +1,38 @@
+# Frozen scoring fixture for tests/audit.test.sh's score.* assertions.
+#
+# This is NOT the product baseline — it exists only to pin ccg-audit's score
+# aggregation (required/recommended pass/fail counts) against a manifest that
+# never changes, so that growing baseline/core.yaml's real rule count (task 2
+# went 2 -> 8; tasks 3-5 add more) never again forces someone to recompute
+# hardcoded totals in an unrelated engine test. Per-rule content assertions
+# against the real baseline belong in tests/baseline-core.test.sh instead.
+#
+# Two required, two recommended. Each checks for a file that exists in
+# tests/testdata/audit/compliant and does not exist in
+# tests/testdata/audit/broken (which holds only script.sh), so every rule
+# here passes on compliant and fails on broken.
+version: 1
+rules:
+  - id: score.required-a
+    category: docs
+    severity: required
+    check: {type: file_exists, path: README.md}
+    rationale: "scoring fixture: a required rule the compliant fixture must pass"
+
+  - id: score.required-b
+    category: docs
+    severity: required
+    check: {type: file_exists, path: LICENSE}
+    rationale: "scoring fixture: a required rule the compliant fixture must pass"
+
+  - id: score.recommended-a
+    category: docs
+    severity: recommended
+    check: {type: file_exists, path: CONTRIBUTING.md}
+    rationale: "scoring fixture: a recommended rule the compliant fixture must pass"
+
+  - id: score.recommended-b
+    category: docs
+    severity: recommended
+    check: {type: file_exists, path: SECURITY.md}
+    rationale: "scoring fixture: a recommended rule the compliant fixture must pass"

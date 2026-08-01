@@ -1,0 +1,10 @@
+name: CI
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: 'actions/checkout@v4'
