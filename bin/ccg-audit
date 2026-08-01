@@ -125,6 +125,19 @@ _ccg_rule_applies() {
   if [ -n "$path" ] && [ -e "$repo/$path" ]; then return 1; fi
   want="$(jq -r '.applies_when.visibility // ""' <<<"$rule")"
   if [ -n "$want" ] && [ "$visibility" != "$want" ]; then return 1; fi
+  # `online: true` is what a `command` check needs in order to behave the way
+  # a `gh_api` check gets for free. _ccg_check_gh_api returns skip under
+  # --offline before it reads anything; a `command` check has no such exit —
+  # it can only pass or fail — so a rule that shells out to `gh` would score a
+  # vacuous *pass* offline. On a `required` rule that is a silently green
+  # rule, the failure mode the rest of this baseline is written to avoid. The
+  # three branch rules need it because no single GitHub endpoint reports both
+  # classic branch protection and ruleset-derived protection; see
+  # references/github.md.
+  if [ "$(jq -r '.applies_when.online // false' <<<"$rule")" = "true" ] &&
+    [ "${CCG_OFFLINE:-0}" = "1" ]; then
+    return 1
+  fi
   return 0
 }
 

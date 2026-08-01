@@ -82,6 +82,10 @@ assert_contains "unknown top-level rule key reported" "$errors" \
   "bad.rulekey: unknown rule key remedies"
 assert_contains "unhonorable applies_when.remote reported" "$errors" \
   "bad.remote: invalid applies_when.remote gitlab"
+assert_contains "applies_when.online: false reported" "$errors" \
+  "bad.onlinefalse: applies_when.online must be true, not false"
+assert_contains "a quoted applies_when.online reported" "$errors" \
+  "bad.onlinestring: applies_when.online must be true"
 
 # applies_when.visibility gates public-only rules (secret scanning push
 # protection, private vulnerability reporting, CodeQL) that are free on
@@ -94,6 +98,11 @@ vis_rules='[{"id":"v.ok","category":"github","severity":"recommended",
   "applies_when":{"visibility":"public"},
   "check":{"type":"file_exists","path":"X"},"rationale":"r"}]'
 assert_exit_code "applies_when.visibility validates" 0 validate_rules "$vis_rules"
+
+online_rules='[{"id":"o.ok","category":"github","severity":"required",
+  "applies_when":{"remote":"github","online":true},
+  "check":{"type":"command","cmd":"gh api repos/x"},"rationale":"r"}]'
+assert_exit_code "applies_when.online: true validates" 0 validate_rules "$online_rules"
 
 vis_rules='[{"id":"v.bad","category":"github","severity":"recommended",
   "applies_when":{"visibility":"invisible"},

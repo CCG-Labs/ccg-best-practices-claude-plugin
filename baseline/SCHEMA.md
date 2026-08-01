@@ -57,6 +57,7 @@ detail `preconditions not met`. It is not scored either way.
 | `path_exists` | Repo-relative path. Skips the rule unless the path exists. |
 | `path_absent` | Repo-relative path. Skips the rule unless the path is absent. |
 | `visibility` | `public` \| `private`. Skips the rule unless the repo's GitHub visibility matches. Always skips under `--offline`, with no remote, or when the lookup fails — an unknown visibility never matches. Resolved once, before any rule runs, so every visibility-gated rule in a run sees the same answer at the cost of a single `gh api` call. |
+| `online` | `true`, and no other value. Skips the rule under `--offline`. |
 
 ```yaml
 applies_when: {remote: github}
@@ -65,6 +66,26 @@ applies_when: {remote: github}
 ```yaml
 applies_when: {visibility: public}
 ```
+
+`online: true` exists for `command` checks that reach the network. A `gh_api`
+check gets offline handling for free — `_ccg_check_gh_api` returns `skip`
+before it reads `path` or `jq`. A `command` check has no such exit: it can
+only pass or fail, so one that shells out to `gh` scores a **vacuous pass**
+under `--offline`, and on a `required` rule that is a silently green rule.
+Gate it instead:
+
+```yaml
+applies_when: {remote: github, online: true}
+check:
+  type: command
+  cmd: 'gh api ...'
+```
+
+Prefer `gh_api` whenever one endpoint and one `jq` expression can answer the
+question. `online: true` is for the cases where they cannot — the three
+branch rules in `baseline/core.yaml` need it because no single GitHub
+endpoint reports both classic branch protection and ruleset-derived
+protection, so the check has to call two and decide between them.
 
 ## `check` types
 
@@ -345,6 +366,10 @@ A wrong path or a wrong `jq` therefore surfaces only at run time, against a
 real repository, as a `fail` that is indistinguishable from a legitimate
 finding. `gh` exits non-zero on a 404 and the engine reports that as `fail`,
 not `error`.
+
+The same is true, for the same reason, of a `command` check gated on
+`applies_when: {online: true}` — it is skipped offline, so the suite never
+runs it either. Both kinds are verified by hand and the outputs recorded.
 
 So verify by hand at authoring time, against the live REST documentation, and
 record the doc URL beside the rule in `references/github.md`. Two specifics

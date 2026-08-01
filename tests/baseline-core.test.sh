@@ -343,11 +343,35 @@ assert_eq "no github rule reaches a verdict offline, even with a github remote" 
     jq '[.results[] | select(.category == "github")
            | select(.status == "pass" or .status == "fail")] | length')"
 
-# And that it is the offline gate doing it, not a precondition. Without this
-# the assertion above could be satisfied by a rule skipping for any reason.
-assert_eq "the offline gate itself is what stops them, not a precondition" "true" \
+# And that it is an offline gate doing it, not an unrelated precondition.
+# Without this the assertion above could be satisfied by a rule skipping for
+# any reason at all.
+#
+# There are two offline gates now, and both have to be checked, because a
+# rule that fell out of one and into neither would still look like a skip.
+# The gh_api rules are turned back inside _ccg_check_gh_api and report
+# "offline mode"; the three branch rules are `command` checks turned back by
+# applies_when.online and report "preconditions not met". The second group is
+# the dangerous one: a `command` check has no skip of its own, so a branch
+# rule that lost its `online: true` would run `gh` for real from a suite that
+# must never touch the network — and would score a vacuous pass in CI, where
+# there are no credentials for it to fail with.
+assert_eq "the offline gate itself is what stops the gh_api rules" "true" \
   "$("$AUDIT" --repo "$ghremote" --baseline "$BASELINE" --offline --format json |
     jq '[.results[] | select(.category == "github")] | any(.detail == "offline mode")')"
+
+online_ids="$(yq -r '[.rules[] | select(.applies_when.online == true) | .id] | join(" ")' \
+  "$BASELINE/core.yaml")"
+assert_eq "the three branch rules are the ones gated on online: true" \
+  "gh.branch-protection gh.linear-history gh.no-force-push" "$online_ids"
+for id in $online_ids; do
+  assert_eq "$id skips offline even with a github remote present" "skip" \
+    "$(status_of "$ghremote" "$id")"
+done
+assert_eq "every online-gated rule is a command check that shells out to gh" "" \
+  "$(yq -r '[.rules[] | select(.applies_when.online == true)
+    | select(.check.type != "command" or (.check.cmd | test("gh api") | not))
+    | .id] | join(",")' "$BASELINE/core.yaml")"
 
 # Regression guard for the remedy-targeting bug. The engine derives its slug
 # strictly from `origin`; gh resolves `upstream` ahead of `origin` and a

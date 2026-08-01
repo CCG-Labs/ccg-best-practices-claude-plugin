@@ -542,29 +542,35 @@ rules:
       it is the kind that survives review because nobody opens it. This
       checks the repo's own ignore rules, not any auditor's personal global
       excludesfile, so a pass here travels with a clone instead of being an
-      artifact of whoever happened to run the audit. It cannot see
-      protection coming from .git/info/exclude, which works for this
-      checkout but is untracked and invisible to the next person who clones
-      the repo — a known limit of git check-ignore itself.
+      artifact of whoever happened to run the audit. One limit remains:
+      .git/info/exclude also satisfies git check-ignore, and this rule cannot
+      tell that apart from a committed .gitignore — so a repo protected only
+      that way passes here while the next person to clone it is unprotected.
 
   # --- github ---
   #
-  # Every rule below is a gh_api check, and no test in this repo exercises a
-  # single one of them: the suite always runs --offline, where gh_api reports
-  # skip by construction. That means nothing downstream catches a wrong
-  # `path` or a wrong `jq` — a mistake surfaces at run time as a `fail` that
-  # reads exactly like a legitimate finding about the user's repository. Each
-  # rule's API path and response shape was therefore verified against the
-  # live GitHub REST documentation while it was written, and the doc URL is
-  # recorded beside it in references/github.md. Re-verify there before
-  # editing any path or jq expression here.
+  # Every rule below reaches the GitHub API, and no test in this repo
+  # exercises a single one of them: the suite always runs --offline, where a
+  # gh_api check reports skip by construction and the three branch rules are
+  # turned back by applies_when.online. That means nothing downstream catches
+  # a wrong `path` or a wrong `jq` — a mistake surfaces at run time as a
+  # `fail` that reads exactly like a legitimate finding about the user's
+  # repository. Each rule's API path and response shape was therefore
+  # verified against the live GitHub REST documentation AND read-only against
+  # real repositories while it was written, and the doc URL is recorded
+  # beside it in references/github.md. Re-verify there before editing any
+  # path or jq expression here.
   #
-  # `expect` is written out on every one. validate_rules does not require it
-  # for gh_api (unlike file_matches + query), and omitting it silently
-  # compares the API's answer against "" — a rule that passes only when the
-  # field is empty, which is never the assertion anyone means.
+  # Thirteen of the sixteen are gh_api checks. The three branch rules are
+  # `command` checks because no single endpoint answers their question; see
+  # the block above them.
   #
-  # All sixteen carry applies_when: {remote: github}, because gh_api against
+  # `expect` is written out on every gh_api rule. validate_rules does not
+  # require it for gh_api (unlike file_matches + query), and omitting it
+  # silently compares the API's answer against "" — a rule that passes only
+  # when the field is empty, which is never the assertion anyone means.
+  #
+  # All sixteen carry applies_when: {remote: github}, because a check against
   # a repo with no GitHub origin has nothing to ask. The three secret- and
   # vulnerability-related rules at the bottom additionally carry
   # visibility: public — the precondition that exists specifically so they do
@@ -823,13 +829,42 @@ rules:
       that touches billing" across an org. Without them the only discovery
       mechanism left is remembering the repository's name.
 
-  # These three all read GET /repos/{owner}/{repo}/branches/main/protection,
-  # which returns 404 when main is not protected at all. gh exits non-zero on
-  # a 404 and the engine reports that as `fail` — the right verdict, but the
-  # detail reads "gh api ... failed (exit 1)" rather than "main is
-  # unprotected", so all three fail together with a message about the API
-  # call instead of about the branch. That is expected; see
-  # references/github.md before debugging it as a broken rule.
+  # These three are the only rules in this category that are NOT `gh_api`
+  # checks, and the reason is measured, not stylistic.
+  #
+  # They used to read GET /repos/{owner}/{repo}/branches/main/protection and
+  # nothing else. That endpoint reports **classic branch protection only**.
+  # GitHub's newer mechanism — repository and organization rulesets — is
+  # invisible there, and a repo protected only by a ruleset gets
+  # `404 Branch not protected` from it. Measured read-only across all
+  # sixteen CCG-Labs repositories: thirteen are ruleset-protected and return
+  # that 404, and twelve of those carry an active `non_fast_forward` rule on
+  # main. So gh.no-force-push was failing, as `required`, on repositories
+  # that literally cannot be force-pushed. Two more repos are the reverse
+  # case (classic protection, no ruleset), and one carries both.
+  #
+  # The obvious swap — point them at GET /repos/{owner}/{repo}/rules/branches/
+  # {branch} instead — is not a fix either. That endpoint returns 200 with
+  # `[]` rather than a 404, which is nicer, but it enumerates **ruleset rules
+  # only**: measured, CCG-Labs/ccglabs-site-reviewer has full classic
+  # protection (enforce_admins, required_linear_history, force pushes
+  # blocked) and the rules endpoint returns exactly `[]` for it. Swapping
+  # would trade a false failure on the thirteen for a false failure on the
+  # two, which is the same bug wearing different clothes.
+  #
+  # No single endpoint answers the question, so these three consult both and
+  # pass when either mechanism supplies the protection. That needs two API
+  # calls and a decision between them, which `gh_api` cannot express — hence
+  # `command`, and hence `applies_when.online: true`, which is what makes a
+  # `command` check skip under --offline the way a `gh_api` check does for
+  # free. Without it a required rule that shells out to `gh` would score a
+  # vacuous pass in the offline suite. See baseline/SCHEMA.md.
+  #
+  # These three are the only checks in the baseline that reach the network
+  # outside `gh_api`, and no test exercises them, for the same reason no test
+  # exercises the thirteen `gh_api` rules above. The verification is by hand
+  # and read-only, against real repositories in both configurations, and the
+  # outputs are recorded in references/github.md.
   #
   # None of the three gets a command remedy, and that is a deliberate
   # widening of the plan's instruction for gh.branch-protection alone.
@@ -842,41 +877,108 @@ rules:
   # belongs behind a human-confirmed step after CI has proven itself on the
   # default branch; a manual remedy keeps remedy_available false so
   # /ccg:fix-repo never applies any of them unattended.
+  # Rulesets express "admins cannot bypass this" as an empty `bypass_actors`
+  # list on the ruleset itself, which is a second call per ruleset
+  # (GET /repos/{owner}/{repo}/rulesets/{id}) and, unlike the two rules below
+  # it, is not readable by every caller who can read the repository. This one
+  # is therefore `recommended`, not `required`: the assertion is correct for
+  # both mechanisms (verified against all sixteen CCG-Labs repos — see
+  # references/github.md), but a caller without permission to read a ruleset
+  # gets a fail that is a permissions artifact rather than a finding, and
+  # that is not something to block a CI gate on. Promote it once the engine
+  # can distinguish "cannot see" from "not configured".
   - id: gh.branch-protection
     category: github
-    severity: required
-    applies_when: {remote: github}
+    severity: recommended
+    applies_when: {remote: github, online: true}
     check:
-      type: gh_api
-      path: repos/{owner_repo}/branches/main/protection
-      jq: .enforce_admins.enabled
-      expect: "true"
+      type: command
+      cmd: |
+        slug="$(git remote get-url origin \
+          | sed -e 's|^git@github.com:||' -e 's|^https://github.com/||' -e 's|\.git$||')"
+        classic="$(gh api "repos/$slug/branches/main/protection" 2>/dev/null)" || classic=""
+        if [ -n "$classic" ] \
+          && [ "$(jq -r '.enforce_admins.enabled' <<<"$classic")" = "true" ]; then
+          exit 0
+        fi
+        rules="$(gh api "repos/$slug/rules/branches/main" 2>/dev/null)" || rules=""
+        if [ -z "$rules" ]; then
+          if [ -n "$classic" ]; then
+            echo "main has classic branch protection but enforce_admins is off, so admins bypass every rule on it."
+            exit 1
+          fi
+          echo "could not read repos/$slug/rules/branches/main — check gh auth, and that the default branch is named main."
+          exit 1
+        fi
+        ids="$(jq -r '[.[] | select(.type | IN("pull_request", "non_fast_forward",
+          "deletion", "required_linear_history", "required_status_checks",
+          "required_signatures", "update", "creation")) | .ruleset_id] | unique | .[]' <<<"$rules")"
+        if [ -z "$ids" ]; then
+          if [ -n "$classic" ]; then
+            echo "main has classic branch protection but enforce_admins is off, so admins bypass every rule on it."
+          else
+            echo "main is unprotected: no classic branch protection, and no active ruleset restricting pushes to it."
+          fi
+          exit 1
+        fi
+        bypassed=""
+        for id in $ids; do
+          ruleset="$(gh api "repos/$slug/rulesets/$id" 2>/dev/null)" || {
+            echo "ruleset $id applies to main but could not be read, so admin bypass is unverified — re-run as a repo admin."
+            exit 1
+          }
+          if [ "$(jq -r '.bypass_actors | length' <<<"$ruleset")" != "0" ]; then
+            bypassed="$bypassed $(jq -r '.name' <<<"$ruleset")"
+          fi
+        done
+        if [ -n "$bypassed" ]; then
+          echo "ruleset(s) protecting main allow bypass actors, so the rules are advisory for them:$bypassed"
+          exit 1
+        fi
     remedy:
       type: manual
       text: >-
-        Protect main and tick "Do not allow bypassing the above settings"
-        (enforce_admins). See references/github.md for the full ruleset and
-        for why this one is applied by hand.
+        Protect main. With classic protection, tick "Do not allow bypassing
+        the above settings" (enforce_admins); with a ruleset, leave the
+        bypass list empty. See references/github.md.
     rationale: >-
-      Without enforce_admins every other branch rule is advisory: admins
-      bypass required reviews and required status checks by default, so the
-      CI gate is theater for exactly the accounts most able to break main at
-      2am. It also means a rule can go unenforced for years without anyone
-      noticing, because the settings page still shows it as on.
+      Branch protection that anyone can bypass is advisory: admins skip
+      required reviews and required status checks, so the CI gate is theater
+      for exactly the accounts most able to break main at 2am, and the
+      settings page still shows every rule as on. Classic protection spells
+      this as enforce_admins; a ruleset spells it as an empty bypass list.
 
   - id: gh.linear-history
     category: github
     severity: required
-    applies_when: {remote: github}
+    applies_when: {remote: github, online: true}
     check:
-      type: gh_api
-      path: repos/{owner_repo}/branches/main/protection
-      jq: .required_linear_history.enabled
-      expect: "true"
+      type: command
+      cmd: |
+        slug="$(git remote get-url origin \
+          | sed -e 's|^git@github.com:||' -e 's|^https://github.com/||' -e 's|\.git$||')"
+        rules="$(gh api "repos/$slug/rules/branches/main" 2>/dev/null)" || rules=""
+        if [ -n "$rules" ] \
+          && jq -e 'any(.[]; .type == "required_linear_history")' <<<"$rules" >/dev/null; then
+          exit 0
+        fi
+        classic="$(gh api "repos/$slug/branches/main/protection" 2>/dev/null)" || classic=""
+        if [ -n "$classic" ] \
+          && [ "$(jq -r '.required_linear_history.enabled' <<<"$classic")" = "true" ]; then
+          exit 0
+        fi
+        if [ -z "$rules" ]; then
+          echo "could not read repos/$slug/rules/branches/main — check gh auth, and that the default branch is named main."
+          exit 1
+        fi
+        echo "main does not require linear history: no required_linear_history ruleset rule, and classic protection does not require it either."
+        exit 1
     remedy:
       type: manual
       text: >-
-        Enable "Require linear history" on the main branch protection rule.
+        Require linear history on main — "Require linear history" on a
+        classic protection rule, or a `required_linear_history` rule in the
+        ruleset that targets main.
     rationale: >-
       Disabling merge commits in the repository settings is a preference a
       contributor can route around; requiring linear history on the branch is
@@ -887,16 +989,34 @@ rules:
   - id: gh.no-force-push
     category: github
     severity: required
-    applies_when: {remote: github}
+    applies_when: {remote: github, online: true}
     check:
-      type: gh_api
-      path: repos/{owner_repo}/branches/main/protection
-      jq: .allow_force_pushes.enabled
-      expect: "false"
+      type: command
+      cmd: |
+        slug="$(git remote get-url origin \
+          | sed -e 's|^git@github.com:||' -e 's|^https://github.com/||' -e 's|\.git$||')"
+        rules="$(gh api "repos/$slug/rules/branches/main" 2>/dev/null)" || rules=""
+        if [ -n "$rules" ] \
+          && jq -e 'any(.[]; .type == "non_fast_forward")' <<<"$rules" >/dev/null; then
+          exit 0
+        fi
+        classic="$(gh api "repos/$slug/branches/main/protection" 2>/dev/null)" || classic=""
+        if [ -n "$classic" ] \
+          && [ "$(jq -r '.allow_force_pushes.enabled' <<<"$classic")" = "false" ]; then
+          exit 0
+        fi
+        if [ -z "$rules" ]; then
+          echo "could not read repos/$slug/rules/branches/main — check gh auth, and that the default branch is named main."
+          exit 1
+        fi
+        echo "main allows force pushes: no non_fast_forward ruleset rule, and classic protection does not block them either."
+        exit 1
     remedy:
       type: manual
       text: >-
-        Turn off "Allow force pushes" on the main branch protection rule.
+        Block force pushes to main — untick "Allow force pushes" on a classic
+        protection rule, or add a `non_fast_forward` rule to the ruleset that
+        targets main.
     rationale: >-
       A force push to main destroys commits that other clones already have
       and that no PR records — the one class of git mistake that is not

@@ -6,13 +6,15 @@ reference; this file is prose, not spec.
 
 ## Why this file matters more than the other reference files
 
-Every `gh.*` rule is a `gh_api` check, and **not one of them is exercised by a
-test**. `tests/baseline-core.test.sh` always runs `--offline`, where
-`_ccg_check_gh_api` returns `skip` before it reads `path` or `jq` at all, and
-the suite is forbidden from needing network or credentials. The three
-assertions the suite does make about this category say only that it is
-populated, that every rule in it skips offline, and that no rule in it is
-scored while skipped. None of them touches an API path or a `jq` expression.
+Every `gh.*` rule reaches the GitHub API, and **not one of them is exercised
+by a test**. Thirteen are `gh_api` checks, where `_ccg_check_gh_api` returns
+`skip` before it reads `path` or `jq` at all; the three branch rules are
+`command` checks gated on `applies_when: {online: true}`, which skips them the
+same way. `tests/baseline-core.test.sh` always runs `--offline`, and the suite
+is forbidden from needing network or credentials. The assertions the suite
+does make about this category say only that it is populated, that every rule
+in it skips offline, and that no rule in it is scored while skipped. None of
+them touches an API path, a `jq` expression, or a branch-rule `cmd`.
 
 That matters because of how the engine reports failure. A non-zero `gh` exit
 is a `fail`, not an `error` — so a rule pointed at a path that does not exist,
@@ -34,7 +36,7 @@ The only defences are the two below, and both are manual:
 
 ## Verified API surface
 
-Three endpoints cover all sixteen rules.
+Five endpoints cover all sixteen rules.
 
 | Rule | Endpoint | `jq` | expect | Verified against |
 |---|---|---|---|---|
@@ -48,12 +50,24 @@ Three endpoints cover all sixteen rules.
 | `gh.projects-disabled` | `GET repos/{owner_repo}` | `.has_projects` | `false` | [Get a repository](https://docs.github.com/en/rest/repos/repos?apiVersion=2022-11-28#get-a-repository) |
 | `gh.description-set` | `GET repos/{owner_repo}` | `(.description // "") \| length > 0` | `true` | [Get a repository](https://docs.github.com/en/rest/repos/repos?apiVersion=2022-11-28#get-a-repository) |
 | `gh.topics-set` | `GET repos/{owner_repo}` | `(.topics \| length) > 0` | `true` | [Get a repository](https://docs.github.com/en/rest/repos/repos?apiVersion=2022-11-28#get-a-repository) |
-| `gh.branch-protection` | `GET repos/{owner_repo}/branches/main/protection` | `.enforce_admins.enabled` | `true` | [Get branch protection](https://docs.github.com/en/rest/branches/branch-protection?apiVersion=2022-11-28#get-branch-protection) |
-| `gh.linear-history` | `GET repos/{owner_repo}/branches/main/protection` | `.required_linear_history.enabled` | `true` | [Get branch protection](https://docs.github.com/en/rest/branches/branch-protection?apiVersion=2022-11-28#get-branch-protection) |
-| `gh.no-force-push` | `GET repos/{owner_repo}/branches/main/protection` | `.allow_force_pushes.enabled` | `false` | [Get branch protection](https://docs.github.com/en/rest/branches/branch-protection?apiVersion=2022-11-28#get-branch-protection) |
 | `gh.secret-scanning` | `GET repos/{owner_repo}` | `.security_and_analysis.secret_scanning.status` | `enabled` | [Get a repository](https://docs.github.com/en/rest/repos/repos?apiVersion=2022-11-28#get-a-repository) |
 | `gh.push-protection` | `GET repos/{owner_repo}` | `.security_and_analysis.secret_scanning_push_protection.status` | `enabled` | [Get a repository](https://docs.github.com/en/rest/repos/repos?apiVersion=2022-11-28#get-a-repository) |
 | `gh.private-vuln-reporting` | `GET repos/{owner_repo}/private-vulnerability-reporting` | `.enabled` | `true` | [Check if private vulnerability reporting is enabled](https://docs.github.com/en/rest/repos/repos?apiVersion=2022-11-28#check-if-private-vulnerability-reporting-is-enabled-for-a-repository) |
+
+The three branch rules are not in the table above because they are not
+`gh_api` checks — no single endpoint answers their question. Each is a
+`command` check gated on `applies_when: {remote: github, online: true}`,
+and each consults these:
+
+| Rule | Endpoints | Passes when |
+|---|---|---|
+| `gh.branch-protection` | `GET repos/{slug}/branches/main/protection`, `GET repos/{slug}/rules/branches/main`, `GET repos/{slug}/rulesets/{id}` | classic protection has `enforce_admins.enabled`, **or** every ruleset supplying a branch rule on `main` has an empty `bypass_actors` |
+| `gh.linear-history` | `GET repos/{slug}/rules/branches/main`, `GET repos/{slug}/branches/main/protection` | an active ruleset carries a `required_linear_history` rule, **or** classic `required_linear_history.enabled` is true |
+| `gh.no-force-push` | `GET repos/{slug}/rules/branches/main`, `GET repos/{slug}/branches/main/protection` | an active ruleset carries a `non_fast_forward` rule, **or** classic `allow_force_pushes.enabled` is false |
+
+Docs: [Get branch protection](https://docs.github.com/en/rest/branches/branch-protection?apiVersion=2022-11-28#get-branch-protection),
+[Get rules for a branch](https://docs.github.com/en/rest/repos/rules?apiVersion=2022-11-28#get-rules-for-a-branch),
+[Get a repository ruleset](https://docs.github.com/en/rest/repos/rules?apiVersion=2022-11-28#get-a-repository-ruleset).
 
 Remedy endpoints, verified the same way:
 
@@ -114,42 +128,150 @@ Two consequences worth keeping in mind before editing any of them:
 - **Do not "simplify" a remedy back to the bare form.** It will look like it
   works on a clone whose only remote is `origin`, which is every maintainer's
   clone and no contributor's.
-- The pipeline is repeated verbatim eleven times because a `remedy.cmd` is a
-  lone string with nowhere to share a helper. The real fix is for the engine to
-  substitute `{owner_repo}` into `remedy.cmd` the way it already does for
-  `check.path`; that is engine work for a later plan. Until then the eleven
-  copies must stay identical — `grep -c 'remote get-url origin' baseline/core.yaml`
-  should equal the number of `command` remedies in this category.
+- The pipeline is repeated verbatim in every one of them because a
+  `remedy.cmd` is a lone string with nowhere to share a helper — and, since
+  the three branch rules became `command` checks, in three `check.cmd`
+  strings as well, for the same reason. The real fix is for the engine to
+  substitute `{owner_repo}` into `remedy.cmd` and `check.cmd` the way it
+  already does for `check.path`; that is engine work for a later plan. Until
+  then every copy must stay identical. `tests/baseline-core.test.sh` asserts
+  that no `github` `command` remedy has been simplified back to the bare
+  form; the copies inside `check.cmd` are not covered by that assertion, so
+  check them by eye.
 
-An origin that is missing or is not a GitHub URL yields an empty or unstripped
-slug, and `gh` exits non-zero, so the remedy fails loudly rather than writing
-somewhere unintended.
+### An empty slug does not fail loudly everywhere
+
+An origin that is missing or is not a GitHub URL yields an empty or
+unstripped slug — and the two halves of this category then behave
+**differently**. Do not assume either one fails loudly:
+
+| Form | Empty slug behaviour |
+|---|---|
+| `gh api "repos/"` | 404s and exits non-zero. Loud, as intended. |
+| `gh repo edit ""` | Treats the empty positional as **absent** and falls back to `gh`'s own remote resolution, exiting 0 against whatever `gh` picks — which on a fork clone is `upstream`. |
+
+Measured with the read-only twin of the second, which resolves and exits `0`
+exactly like the bare form:
+
+```
+$ gh repo view "" --json nameWithOwner
+{"nameWithOwner":"CCG-Labs/ccg-best-practices-claude-plugin"}
+```
+
+So the three `gh api` remedies are safe against an empty slug and the eight
+`gh repo edit` ones are not. Neither case is reachable from a normal
+`/ccg:fix-repo` run — `applies_when: {remote: github}` already skips every
+rule in this category when the engine could not derive a slug from `origin`,
+and the engine and the remedies derive it the same way — but a remedy
+copy-pasted into a shell by hand has no such gate.
+
+## Branch protection has two mechanisms, and no endpoint reports both
+
+This is the most important paragraph in this file, because getting it wrong
+made three `required` rules fail on the majority of the CCG-Labs org while
+telling the operator the opposite of what was true.
+
+GitHub protects a branch in two independent ways:
+
+- **Classic branch protection**, read at
+  `GET /repos/{owner}/{repo}/branches/{branch}/protection`.
+- **Rulesets** (repository- or organization-level), read at
+  `GET /repos/{owner}/{repo}/rules/branches/{branch}`.
+
+**Neither endpoint sees the other.** Both halves of that were measured
+read-only, and both matter:
+
+```
+# Ruleset-protected: 404 from the classic endpoint...
+$ gh api repos/CCG-Labs/ccglabs-router/branches/main/protection
+{"message":"Branch not protected", ... "status":"404"}
+gh: Branch not protected (HTTP 404)
+
+# ...while the rules endpoint enumerates the protection that is actually on.
+$ gh api repos/CCG-Labs/ccglabs-router/rules/branches/main --jq '[.[].type]'
+["copilot_code_review","deletion","non_fast_forward","copilot_code_review","pull_request"]
+```
+
+```
+# Classic-protected: fully protected...
+$ gh api repos/CCG-Labs/ccglabs-site-reviewer/branches/main/protection \
+    --jq '{enforce_admins:.enforce_admins.enabled, lin:.required_linear_history.enabled, force:.allow_force_pushes.enabled}'
+{"enforce_admins":true,"lin":true,"force":false}
+
+# ...and the rules endpoint reports nothing at all.
+$ gh api repos/CCG-Labs/ccglabs-site-reviewer/rules/branches/main
+[]
+```
+
+Counted across all sixteen CCG-Labs repositories: **thirteen** 404 on the
+classic endpoint (twelve of them ruleset-protected, one genuinely
+unprotected), **two** are classic-only with no ruleset restricting pushes,
+and **one** (`ccglabs-aws-infrastructure`) carries both mechanisms at once.
+
+So a rule that reads only the classic endpoint fails on thirteen of sixteen —
+including twelve that fail `gh.no-force-push` as `required` while literally
+carrying an active `non_fast_forward` rule. And a rule that reads only the
+rules endpoint is the same bug pointed the other way: it would fail
+`ccglabs-site-reviewer`, whose `main` genuinely does require linear history
+and genuinely does refuse force pushes.
+
+**All three rules therefore consult both and pass when either mechanism
+supplies the protection.** That needs two calls and a decision between them,
+which a `gh_api` check cannot express, so all three are `command` checks
+gated on `applies_when: {online: true}` — see `baseline/SCHEMA.md` for why
+that gate is required rather than optional.
+
+### What each one reports now
+
+There is no 404-shaped detail left. Every outcome names the branch, not the
+API call. Measured, read-only, against real repositories in each
+configuration:
+
+| Repository | Configuration | `gh.branch-protection` | `gh.linear-history` | `gh.no-force-push` |
+|---|---|---|---|---|
+| `ccglabs-router` | ruleset only | pass | fail — no `required_linear_history` rule | pass |
+| `ccglabs-site-reviewer` | classic only | pass | pass | pass |
+| `crawler` | classic only, `enforce_admins` off | fail — *"main has classic branch protection but enforce_admins is off"* | pass | pass |
+| `ccglabs-aws-infrastructure` | both | pass | fail — neither mechanism requires it | pass |
+| `ccg-best-practices-claude-plugin` | unprotected | fail — *"main is unprotected: no classic branch protection, and no active ruleset restricting pushes to it"* | fail | fail |
+
+Every `fail` in that table is a genuine finding. Under the old
+classic-endpoint-only rules, the first, second and fourth rows produced
+`gh api ... failed (exit 1)` on all three rules instead.
+
+### `gh.branch-protection` is `recommended`, and why the other two are not
+
+The ruleset analogue of `enforce_admins` is an empty `bypass_actors` list on
+the ruleset itself, which is a second call per ruleset
+(`GET /repos/{owner}/{repo}/rulesets/{id}`). That call is not readable by
+every caller who can read the repository, so a non-admin auditor gets
+
+```
+ruleset 11147891 applies to main but could not be read, so admin bypass is
+unverified — re-run as a repo admin.
+```
+
+which is a permissions artifact, not a finding — the same class as
+`security_and_analysis` below. Reporting it is right; **blocking a CI gate on
+it is not**, so this one rule is `recommended`. `gh.linear-history` and
+`gh.no-force-push` stay `required`: both answer from the rules endpoint and
+the classic endpoint alone, and neither needs the per-ruleset read.
+
+Promote `gh.branch-protection` back to `required` once the engine can
+distinguish "cannot see this" from "this is not configured" — today the
+`command` check has only pass and fail to work with.
+
+### Two limits that remain
+
+- **The branch name is hard-coded to `main`.** A repo whose default branch is
+  something else gets `could not read repos/OWNER/NAME/rules/branches/main`.
+  A `{default_branch}` placeholder is engine work for a later plan.
+- **`enforcement: evaluate` and `enforcement: disabled` rulesets** do not
+  appear in the rules endpoint's response at all, which is the behaviour we
+  want — a ruleset in evaluate mode is not enforcing anything — but it does
+  mean a repo can look unprotected here while showing rules in the UI.
 
 ## Failure modes that are not findings
-
-### A 404 on an unprotected branch
-
-`gh.branch-protection`, `gh.linear-history` and `gh.no-force-push` all read
-`GET /repos/{owner}/{repo}/branches/main/protection`. When `main` has no
-protection rule at all, that endpoint returns **404 Not Found** with the body
-`{"message": "Branch not protected"}` — not a 200 with everything disabled.
-`gh` exits non-zero on a 404, and `_ccg_check_gh_api` reports a non-zero `gh`
-exit as `fail` with the detail `gh api ... failed (exit 1)`.
-
-The verdict is right — an unprotected `main` fails all three of these rules —
-but the detail talks about the API call rather than the branch. **All three
-failing at once with an "API call failed" detail almost always means `main` is
-simply unprotected.** Confirm with:
-
-```
-gh api repos/OWNER/NAME/branches/main/protection
-```
-
-If that prints `Branch not protected`, there is no bug to find. The same
-detail would also appear for a repo whose default branch is not named `main`
-(the path is hard-coded), for a token without the scope to read protection
-settings, and for a genuine network failure — check the command's output
-before assuming which.
 
 ### `security_and_analysis` is admin-only
 
@@ -228,10 +350,13 @@ displays exactly like your real work.
 
 ## `enforce_admins`, and why the other branch rules depend on it
 
-`gh.branch-protection` checks `enforce_admins.enabled`, and that specific
-field, rather than the mere existence of a protection rule, is the point.
+`gh.branch-protection` asks whether anyone can bypass the protection on
+`main` — `enforce_admins.enabled` under classic protection, an empty
+`bypass_actors` list under a ruleset. That specific question, rather than the
+mere existence of a protection rule, is the point.
 
-By default, branch protection does not apply to repository administrators.
+By default, classic branch protection does not apply to repository
+administrators.
 Required reviews, required status checks, required linear history — an admin
 bypasses all of them. On a small team, where most of the people pushing are
 admins, that means the CI gate is theater for precisely the accounts most able
@@ -241,6 +366,12 @@ tells you the rule was not enforced.
 
 Turning on "Do not allow bypassing the above settings" makes the protection
 rule mean what it says. It is the difference between a policy and a note.
+
+Rulesets invert the default: nobody bypasses a ruleset unless they are named
+in its `bypass_actors` list, so an active ruleset with an empty list is
+already the stronger position. That is why the check treats the two as
+equivalent — and why it has to read the ruleset itself to find out, which is
+the extra call that keeps this rule `recommended`.
 
 `gh.no-force-push` closes the other end. A force push to `main` destroys
 commits that other clones already have and that no pull request records — the
@@ -268,8 +399,17 @@ second is the harder one:
    different shape from the one-line `command` remedies the other rules use,
    and not one to run unattended.
 
-Apply them in the GitHub UI, or by hand with a full `PUT` payload built from
-the current settings.
+A third reason arrived with the two-mechanism fix: a remedy would now have to
+choose *which* mechanism to write. Adding classic protection to a repo
+already governed by a ruleset stacks two overlapping systems whose combined
+effect is not obvious from either one's settings page, and writing a ruleset
+means `POST /repos/{owner}/{repo}/rulesets` with a full rule set and target
+pattern. The right choice depends on what the org already does; a tool should
+not guess.
+
+Apply them in the GitHub UI, or by hand — a full `PUT` payload built from the
+current settings for classic protection, or an edit to the ruleset that
+targets `main`.
 
 ## Secret scanning, push protection, and the order they go on in
 
@@ -347,15 +487,22 @@ Both are `recommended`: missing metadata is friction, not exposure.
   and branch-list hygiene that degrade irreversibly. You cannot un-interleave
   a merged history without rewriting published commits, and a repo that
   accumulates a hundred stale branches does not get tidied later.
-- `gh.branch-protection`, `gh.linear-history`, `gh.no-force-push`. Without
-  `enforce_admins` every other branch rule is advisory, and a force push to
-  `main` is unrecoverable from the repository itself.
+- `gh.linear-history`, `gh.no-force-push`. A merge commit on `main` cannot be
+  undone without rewriting published history, and a force push to `main` is
+  unrecoverable from the repository itself. Both answer from the rules
+  endpoint and the classic protection endpoint, neither of which needs
+  permissions beyond reading the repository.
 - `gh.secret-scanning`, `gh.push-protection`, `gh.private-vuln-reporting`.
   Standing security exposure on a public repository, and the last of the three
   is what makes the `required` `docs.security-policy` rule mean anything.
 
 `recommended` — reported, does not block:
 
+- `gh.branch-protection`. The assertion is right for both mechanisms, but
+  confirming it for a ruleset needs `GET /repos/{owner}/{repo}/rulesets/{id}`,
+  which not every caller who can read the repo can read. A permissions
+  artifact should be reported, not used to block a build. See the section
+  above.
 - `gh.rebase-disabled`, `gh.auto-merge`, `gh.update-branch`. Preference and
   velocity. `gh.squash-only` plus `gh.linear-history` already prevent the
   history damage; leaving rebase available is untidy rather than harmful.

@@ -38,7 +38,7 @@ readonly CCG_REMEDY_SCHEMA='{
   "manual":      {"required": ["text"],        "optional": []}
 }'
 readonly CCG_RULE_KEYS='["id","category","severity","applies_when","check","remedy","rationale","stack"]'
-readonly CCG_APPLIES_WHEN_KEYS='["remote","path_exists","path_absent","visibility"]'
+readonly CCG_APPLIES_WHEN_KEYS='["remote","path_exists","path_absent","visibility","online"]'
 readonly CCG_MERGE_STRATEGIES='["deep_merge","append_unique"]'
 readonly CCG_REMOTES='["github"]'
 readonly CCG_VISIBILITIES='["public","private"]'
@@ -158,7 +158,13 @@ validate_rules() {
           ( select(($a | has("remote")) and ($rmt | index($a.remote) | not))
             | "\($id): invalid applies_when.remote \($a.remote)" ),
           ( select(($a | has("visibility")) and ($vis | index($a.visibility) | not))
-            | "\($id): invalid applies_when.visibility \($a.visibility)" )
+            | "\($id): invalid applies_when.visibility \($a.visibility)" ),
+          # `online` has exactly one useful value. `online: false` would read
+          # as "only run this offline", which nothing means, and the YAML
+          # string "true" is a different value from the boolean the loader
+          # produces — both are author errors, not preconditions.
+          ( select(($a | has("online")) and ($a.online != true))
+            | "\($id): applies_when.online must be true, not \($a.online | tojson)" )
         end;
 
     [ ( .[]
