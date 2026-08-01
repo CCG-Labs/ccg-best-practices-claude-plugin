@@ -80,6 +80,18 @@ done
 report="$("$BIN_DIR/ccg-audit" --repo "$repo_dir" --baseline "$baseline_dir" \
   "${offline[@]+"${offline[@]}"}" --format json || true)"
 
+# An audit that failed outright is not a clean audit. A bad-category
+# manifest or a missing baseline directory makes ccg-audit exit 2 having
+# written nothing to stdout; without this guard the jq error below was
+# discarded, "failing" came out empty, and the user was told "Nothing to
+# fix" — exiting 0 under --dry-run, and only later exiting non-zero from
+# the re-audit. The audit's own diagnostic has already reached stderr.
+if [ -z "$report" ] || ! jq -e . >/dev/null 2>&1 <<<"$report"; then
+  echo "ccg-apply: the audit produced no usable report; nothing was applied." >&2
+  echo "ccg-apply: re-run ccg-audit for the underlying error." >&2
+  exit 2
+fi
+
 mapfile -t failing < <(jq -r '.results[] | select(.status == "fail") | .id' <<<"$report")
 
 if [ "${#failing[@]}" -eq 0 ]; then
