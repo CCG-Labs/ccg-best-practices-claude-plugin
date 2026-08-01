@@ -129,11 +129,20 @@ _ccg_rule_applies() {
 }
 
 slug="$(_ccg_repo_slug "$repo_dir")"
-visibility="$(_ccg_repo_visibility "$slug")"
 mapfile -t stacks < <(detect_stacks "$repo_dir")
 
 rules="$(load_rules "$baseline_dir" "${stacks[@]+"${stacks[@]}"}")"
 validate_rules "$rules"
+
+# The visibility lookup is a network round trip, so it must not fire unless
+# a loaded rule actually needs it. Resolved once, after the manifest is
+# known, rather than unconditionally alongside slug above — a baseline with
+# zero applies_when.visibility rules must cost nothing and must not require
+# gh to be on PATH at all.
+visibility=""
+if jq -e 'any(.[]; .applies_when.visibility != null)' <<<"$rules" >/dev/null; then
+  visibility="$(_ccg_repo_visibility "$slug")"
+fi
 
 results='[]'
 total="$(jq 'length' <<<"$rules")"

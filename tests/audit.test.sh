@@ -304,6 +304,31 @@ PATH="$vis_count_dir:$PATH" "$AUDIT" --repo "$vis_count_repo" \
 assert_eq "visibility is resolved once per run, not once per gated rule" "1" \
   "$(wc -l <"$vis_gh_calls" | tr -d '[:space:]')"
 
+# ...and the other half of the same guarantee: a baseline that carries no
+# applies_when.visibility rule at all must never call gh, even for a
+# GitHub-remote repo audited without --offline. Moving the resolution after
+# load_rules/validate_rules and gating it on whether any loaded rule
+# actually asks for it is what makes that true — resolving it unconditionally
+# alongside slug would make every non-offline run against a GitHub repo pay a
+# network round trip for a feature the manifest never uses.
+: >"$vis_gh_calls"
+vis_no_gate_baseline="$(mktemp -d)"
+TMP_DIRS+=("$vis_no_gate_baseline")
+cat >"$vis_no_gate_baseline/core.yaml" <<'EOF'
+version: 1
+rules:
+  - id: novis.plain
+    category: github
+    severity: recommended
+    check: {type: file_exists, path: "."}
+    rationale: "no applies_when.visibility anywhere in this manifest"
+EOF
+
+PATH="$vis_count_dir:$PATH" "$AUDIT" --repo "$vis_count_repo" \
+  --baseline "$vis_no_gate_baseline" --format json >/dev/null
+assert_eq "no gh call at all when no loaded rule gates on visibility" "0" \
+  "$(wc -l <"$vis_gh_calls" | tr -d '[:space:]')"
+
 # _ccg_repo_slug parsing: exercised end-to-end via git-init'ed temp repos with
 # each remote form it needs to handle, since it is a private function inside
 # the ccg-audit executable rather than a sourceable library function.
