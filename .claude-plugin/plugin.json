@@ -1,0 +1,13 @@
+{
+  "name": "ccg",
+  "description": "CCG Labs repository baseline: scaffold, audit, and remediate repos against a non-negotiable standard",
+  "version": "0.1.0",
+  "author": {
+    "name": "Brian Reich",
+    "email": "brian.reich@thecoresolution.com"
+  },
+  "homepage": "https://github.com/CCG-Labs/ccg-best-practices-claude-plugin",
+  "repository": "https://github.com/CCG-Labs/ccg-best-practices-claude-plugin",
+  "license": "MIT",
+  "keywords": ["best-practices", "repository", "ci", "security", "baseline"]
+}
