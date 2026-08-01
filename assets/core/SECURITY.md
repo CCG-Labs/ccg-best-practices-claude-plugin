@@ -8,11 +8,17 @@ Only the latest release receives security fixes.
 
 **Do not report security vulnerabilities via public GitHub issues.**
 
-**GitHub private disclosure (preferred)**
-Use the [Report a vulnerability](https://github.com/CCG-Labs/REPO_NAME/security/advisories/new) button on the Security tab.
+Either channel below reaches us privately. Use whichever you prefer.
 
 **Email**
-Send details to [brian@ccglabs.net](mailto:brian@ccglabs.net).
+Send details to [brian@ccglabs.net](mailto:brian@ccglabs.net). This works for
+every CCG Labs repository, public or private.
+
+**GitHub private advisory** (public repositories only)
+Use the [Report a vulnerability](https://github.com/CCG-Labs/REPO_NAME/security/advisories/new)
+button on the Security tab. GitHub does not offer private vulnerability
+reporting on private repositories, so if this repository is private, use the
+email address above.
 
 ## Response
 

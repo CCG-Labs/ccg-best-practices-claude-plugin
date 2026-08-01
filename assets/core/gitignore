@@ -7,10 +7,26 @@ Thumbs.db
 .vscode/
 *.swp
 
+# Secrets. This block is why quality.gitignore is `required`: a .env file is
+# the most common way a live credential reaches a commit, and once it is in
+# history, deleting the file does not remove it. .env.example is the one that
+# is meant to be tracked.
+.env
+.env.*
+!.env.example
+
 # Dependencies and build output
 node_modules/
 .venv/
+__pycache__/
+*.pyc
 dist/
+build/
+
+# Test and coverage output
+coverage/
+.coverage
+.pytest_cache/
 
 # Logs
 *.log
