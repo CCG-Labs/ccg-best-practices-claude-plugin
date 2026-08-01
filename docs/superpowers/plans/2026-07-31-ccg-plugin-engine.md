@@ -168,7 +168,7 @@ Expected: FAIL — `jq` errors because `.claude-plugin/plugin.json` does not exi
   "version": "0.1.0",
   "author": {
     "name": "Brian Reich",
-    "email": "brian.reich@thecoresolution.com"
+    "email": "brian@ccglabs.net"
   },
   "homepage": "https://github.com/CCG-Labs/ccg-best-practices-claude-plugin",
   "repository": "https://github.com/CCG-Labs/ccg-best-practices-claude-plugin",
@@ -185,7 +185,7 @@ Expected: FAIL — `jq` errors because `.claude-plugin/plugin.json` does not exi
   "description": "CCG Labs Claude Code plugins",
   "owner": {
     "name": "Brian Reich",
-    "email": "brian.reich@thecoresolution.com"
+    "email": "brian@ccglabs.net"
   },
   "plugins": [
     {
