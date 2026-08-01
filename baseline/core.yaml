@@ -184,9 +184,18 @@ rules:
       commit — and a leaked credential is caught only if something
       downstream happens to be watching for it.
 
+  # `recommended`, and the demotion follows quality.ci-workflow's. This
+  # rule's whole argument is about watching .github/workflows/, the shipped
+  # assets/core/dependabot.yml declares github-actions as its only ecosystem,
+  # and quality.ci-workflow — the rule that asks for a workflow to exist at
+  # all — is itself only `recommended`. So on a repo with no Actions, a
+  # `required` failure here demands a watcher with nothing in scope, and a
+  # scaffolded repo gets that config watching a directory that does not
+  # exist. Blocking CI on it is a claim this baseline cannot support until a
+  # per-stack manifest adds the ecosystem that would give it something to do.
   - id: quality.dependabot
     category: quality
-    severity: required
+    severity: recommended
     check:
       type: file_exists
       path: .github/dependabot.yml
@@ -195,9 +204,13 @@ rules:
       src: core/dependabot.yml
       dest: .github/dependabot.yml
     rationale: >-
-      Without Dependabot watching .github/workflows/, a pinned action with a
-      disclosed CVE stays pinned to the vulnerable SHA indefinitely —
-      nothing else in this baseline re-checks a SHA once it is pinned.
+      Nothing in this baseline re-checks a SHA once quality.actions-sha-pinned
+      has pinned it, so without Dependabot a pinned action with a disclosed
+      CVE stays pinned to the vulnerable SHA indefinitely. It is
+      `recommended` rather than `required` because the config this baseline
+      ships watches github-actions and nothing else: on a repo with no
+      workflows it would be a CI-blocking demand for a watcher with nothing
+      to watch. Per-stack manifests add the ecosystems that make it bite.
 
   # No applies_when: this is the rule that notices .github/workflows/ is
   # missing entirely. The three rules below inspect what a workflow

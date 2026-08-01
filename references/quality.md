@@ -27,6 +27,36 @@ workflows directory holding only a README reported `quality.ci-workflow:
 pass` — the repo looked like it had CI when it had none at all. Scoping the
 `find` to real workflow files fixes all three at once.
 
+### `quality.ci-workflow` is `recommended` on purpose, and temporarily
+
+`quality.ci-workflow` is the one rule in this group that is not `required`,
+and the demotion was forced by the baseline's headline claim: an empty git
+repo plus one `ccg-apply` must leave zero `required` failures. A `required`
+rule whose only remedy is `manual` can never satisfy that, so every repo
+this baseline scaffolds would have exited 1 from the day it was created. The
+full argument, including why inventing a stack-independent `ci.yml` to keep
+it `required` would have been worse, is in the comment above the rule in
+`baseline/core.yaml`.
+
+**This is a placeholder, not a verdict.** Recorded here so it does not
+quietly become permanent, because a demoted rule is very easy to stop
+noticing. The intended plan-3 answer is to split the one claim this rule is
+currently making into two:
+
+1. A `required` core rule with a **narrowed** assertion — *a workflow runs
+   this repository's pre-commit hooks on every push and pull request* —
+   satisfied by a shipped `assets/core/baseline.yml` with a `copy_asset`
+   remedy. That assertion is stack-independent and honestly scaffoldable,
+   which is exactly what the current rule's is not: `.pre-commit-config.yaml`
+   is already part of this baseline, so a workflow that runs it needs to know
+   nothing about the project's language or test runner.
+2. "CI runs the tests" becomes a **per-stack** `required` rule in
+   `baseline/stacks/<stack>.yaml`, where the manifest knows what the tests
+   are and can ship a workflow that runs them.
+
+Until both exist, this rule stays `recommended` and keeps reporting the
+finding without blocking the exit gate.
+
 ### `quality.actions-sha-pinned` — the tj-actions incident
 
 In March 2025, the `tj-actions/changed-files` GitHub Action was compromised:
@@ -183,18 +213,33 @@ needs a static key again.
 
 `quality.gitignore`, `quality.editorconfig`, `quality.pre-commit-config`, and
 `quality.dependabot` are plain `file_exists` checks with a `copy_asset`
-remedy — the mechanism is unremarkable. What is worth recording is why two
-of these are `required` and two are `recommended`.
+remedy — the mechanism is unremarkable. What is worth recording is why one
+of these is `required` and three are `recommended`.
 
 `quality.gitignore` is `required`: without one, the first careless
 `git add .` commits build output or a local secrets file into history, where
 it survives even after a later commit deletes the file — `git log -p` still
-has it. `quality.dependabot` is `required` for the same class of reason:
-without Dependabot watching `.github/workflows/`, a pinned action with a
-disclosed CVE stays pinned to the vulnerable SHA indefinitely, because
-nothing else in this baseline re-checks a SHA once it is pinned.
+has it. The asset it scaffolds ignores `.env` and `.env.*` (keeping
+`.env.example`), `__pycache__/`, `*.pyc`, `dist/`, `build/`, and
+`coverage/`. The secrets block is not decoration: this rule's rationale is
+about "a local secrets file", and for a long while the asset that remedies it
+shipped no `.env` line at all, so a scaffolded repo scored green with the
+single most common secrets filename fully trackable.
 
 `quality.editorconfig` and `quality.pre-commit-config` are `recommended`:
 missing either one is friction (whitespace-noise diffs, lint failures caught
 in CI instead of before the commit) rather than a standing exposure, so
 neither blocks CI on its own.
+
+`quality.dependabot` is `recommended` too, and that is a demotion. The
+argument for it is real — nothing else in this baseline re-checks a SHA once
+`quality.actions-sha-pinned` has pinned it, so without Dependabot a pinned
+action with a disclosed CVE stays pinned to the vulnerable SHA indefinitely.
+But the argument is entirely about watching `.github/workflows/`, and
+`assets/core/dependabot.yml` declares `github-actions` as its only ecosystem.
+Put next to `quality.ci-workflow` being `recommended`, that produces two bad
+outcomes for a `required` rule: a repo with no Actions takes a CI-blocking
+failure for a watcher that would watch nothing, and a repo scaffolded by
+`ccg-apply` gets a Dependabot config pointed at a directory that does not
+exist. Per-stack manifests (plan 3) add the ecosystems — npm, pip — that give
+this rule something to bite on, and it can be `required` there.
