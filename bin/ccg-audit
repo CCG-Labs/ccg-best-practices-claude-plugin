@@ -97,25 +97,26 @@ _ccg_repo_slug() {
   printf '%s\n' "${url%.git}"
 }
 
-# Repo visibility, fetched at most once per run. Prints "public", "private",
-# or nothing when it cannot be determined (offline, no remote, gh failure).
+# Repo visibility. Prints "public", "private", or nothing when it cannot be
+# determined (offline, no remote, gh failure). Called exactly once per run,
+# below, and the result is threaded through _ccg_rule_applies as a
+# parameter rather than re-fetched per rule: gh api is a network round
+# trip, and a second call mid-run could disagree with the first (rate
+# limit, transient failure), gating some rules on a real answer and others
+# on a failed lookup within the same report.
 _ccg_repo_visibility() {
-  local slug="$1"
-  if [ -n "${_CCG_VISIBILITY_CACHED:-}" ]; then
-    printf '%s\n' "$_CCG_VISIBILITY_CACHE"
-    return 0
-  fi
-  _CCG_VISIBILITY_CACHED=1
-  _CCG_VISIBILITY_CACHE=""
+  local slug="$1" result=""
   if [ "${CCG_OFFLINE:-0}" != "1" ] && [ -n "$slug" ]; then
-    _CCG_VISIBILITY_CACHE="$(gh api "repos/$slug" --jq .visibility 2>/dev/null || true)"
+    result="$(gh api "repos/$slug" --jq .visibility 2>/dev/null || true)"
   fi
-  printf '%s\n' "$_CCG_VISIBILITY_CACHE"
+  printf '%s\n' "$result"
 }
 
-# Returns 0 if the rule's applies_when preconditions hold.
+# Returns 0 if the rule's applies_when preconditions hold. visibility is the
+# repo's GitHub visibility, resolved once by the caller — see
+# _ccg_repo_visibility.
 _ccg_rule_applies() {
-  local rule="$1" repo="$2" slug="$3" want path
+  local rule="$1" repo="$2" slug="$3" visibility="$4" want path
   want="$(jq -r '.applies_when.remote // ""' <<<"$rule")"
   if [ "$want" = "github" ] && [ -z "$slug" ]; then return 1; fi
   path="$(jq -r '.applies_when.path_exists // ""' <<<"$rule")"
@@ -123,15 +124,12 @@ _ccg_rule_applies() {
   path="$(jq -r '.applies_when.path_absent // ""' <<<"$rule")"
   if [ -n "$path" ] && [ -e "$repo/$path" ]; then return 1; fi
   want="$(jq -r '.applies_when.visibility // ""' <<<"$rule")"
-  if [ -n "$want" ]; then
-    local actual
-    actual="$(_ccg_repo_visibility "$slug")"
-    if [ "$actual" != "$want" ]; then return 1; fi
-  fi
+  if [ -n "$want" ] && [ "$visibility" != "$want" ]; then return 1; fi
   return 0
 }
 
 slug="$(_ccg_repo_slug "$repo_dir")"
+visibility="$(_ccg_repo_visibility "$slug")"
 mapfile -t stacks < <(detect_stacks "$repo_dir")
 
 rules="$(load_rules "$baseline_dir" "${stacks[@]+"${stacks[@]}"}")"
@@ -142,7 +140,7 @@ total="$(jq 'length' <<<"$rules")"
 for ((i = 0; i < total; i++)); do
   rule="$(jq -c ".[$i]" <<<"$rules")"
 
-  if _ccg_rule_applies "$rule" "$repo_dir" "$slug"; then
+  if _ccg_rule_applies "$rule" "$repo_dir" "$slug" "$visibility"; then
     outcome="$(run_check "$rule" "$repo_dir" "$slug")"
   else
     outcome="$(_ccg_emit skip "preconditions not met")"

@@ -56,7 +56,7 @@ detail `preconditions not met`. It is not scored either way.
 | `remote` | Only `github`. Skips the rule unless `origin` is a GitHub remote. |
 | `path_exists` | Repo-relative path. Skips the rule unless the path exists. |
 | `path_absent` | Repo-relative path. Skips the rule unless the path is absent. |
-| `visibility` | `public` \| `private`. Skips the rule unless the repo's GitHub visibility matches. Always skips under `--offline`, with no remote, or when the lookup fails — an unknown visibility never matches. Costs one cached `gh api` call per run. |
+| `visibility` | `public` \| `private`. Skips the rule unless the repo's GitHub visibility matches. Always skips under `--offline`, with no remote, or when the lookup fails — an unknown visibility never matches. Resolved once, before any rule runs, so every visibility-gated rule in a run sees the same answer at the cost of a single `gh api` call. |
 
 ```yaml
 applies_when: {remote: github}

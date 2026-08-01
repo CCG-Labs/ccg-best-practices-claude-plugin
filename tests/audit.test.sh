@@ -249,6 +249,61 @@ assert_eq "a skipped visibility rule is not scored" "0" \
 assert_exit_code "a skipped required rule still exits 0" 0 \
   "$AUDIT" --repo "$DATA/broken" --baseline "$vis_baseline" --offline
 
+# The visibility lookup must be resolved once per run, not once per
+# visibility-gated rule: gh api is a network round trip, and if it were
+# repeated, a rate limit or transient failure partway through could make
+# rules within the *same* report see different answers to "is this repo
+# public?" A single-rule --offline run can't tell a cache hit from a cache
+# miss (the answer is "" either way), so this pins the call count directly
+# with a fake `gh` on PATH, ahead of the real one, against a baseline with
+# three visibility-gated rules and a repo with a real github remote (no
+# --offline, so the lookup is actually attempted).
+vis_count_dir="$(mktemp -d)"
+TMP_DIRS+=("$vis_count_dir")
+vis_gh_calls="$vis_count_dir/gh-calls"
+: >"$vis_gh_calls"
+cat >"$vis_count_dir/gh" <<EOF
+#!/usr/bin/env bash
+echo call >>"$vis_gh_calls"
+echo public
+EOF
+chmod +x "$vis_count_dir/gh"
+
+vis_count_repo="$(mktemp -d)"
+TMP_DIRS+=("$vis_count_repo")
+git -C "$vis_count_repo" init -q
+git -C "$vis_count_repo" remote add origin "git@github.com:Example-Org/vis-count-repo.git"
+
+vis_count_baseline="$(mktemp -d)"
+TMP_DIRS+=("$vis_count_baseline")
+cat >"$vis_count_baseline/core.yaml" <<'EOF'
+version: 1
+rules:
+  - id: vis.count-1
+    category: github
+    severity: recommended
+    applies_when: {visibility: public}
+    check: {type: file_exists, path: "."}
+    rationale: "call-counter fixture rule 1"
+  - id: vis.count-2
+    category: github
+    severity: recommended
+    applies_when: {visibility: public}
+    check: {type: file_exists, path: "."}
+    rationale: "call-counter fixture rule 2"
+  - id: vis.count-3
+    category: github
+    severity: recommended
+    applies_when: {visibility: public}
+    check: {type: file_exists, path: "."}
+    rationale: "call-counter fixture rule 3"
+EOF
+
+PATH="$vis_count_dir:$PATH" "$AUDIT" --repo "$vis_count_repo" \
+  --baseline "$vis_count_baseline" --format json >/dev/null
+assert_eq "visibility is resolved once per run, not once per gated rule" "1" \
+  "$(wc -l <"$vis_gh_calls" | tr -d '[:space:]')"
+
 # _ccg_repo_slug parsing: exercised end-to-end via git-init'ed temp repos with
 # each remote form it needs to handle, since it is a private function inside
 # the ccg-audit executable rather than a sourceable library function.
