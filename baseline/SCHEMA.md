@@ -274,6 +274,94 @@ Applies nothing. `remedy_available` is `false` for a `manual` remedy.
 remedy: {type: manual, text: "Add a LICENSE file. MIT unless the contract says otherwise."}
 ```
 
+## Authoring notes
+
+Three constraints that are not visible in the tables above, each one learned
+by writing `baseline/core.yaml` and each one capable of producing a rule that
+scores green while asserting nothing.
+
+### Negative assertions need a `command` check
+
+`file_matches` can only say "this pattern is present". There is no `not` key,
+no `expect: false` for `pattern`, and no way to invert a `query`. Every "must
+not contain" rule is therefore a `command` check whose `cmd` does the
+negation in the shell:
+
+```yaml
+check:
+  type: command
+  cmd: |
+    if grep -qF "TODO: describe this project" README.md; then
+      echo "README.md is still the scaffolded template."
+      exit 1
+    fi
+```
+
+Prefer this explicit `if`/`exit 1` form over a bare `! grep -q ...` when the
+rule has something to say. A leading `!` gives the operator a `fail` with no
+detail; the `if` form prints the finding, and stdout is what lands in
+`results[].detail`.
+
+The same applies to "no file under this glob contains X", which cannot be a
+`file_matches` at all — it is a `command` that iterates.
+
+### Make a rule vacuous with `applies_when.path_exists`, not a shell guard
+
+A `command` check whose target is missing does not fail cleanly. `grep`
+against a nonexistent file exits `2`; `git check-ignore` outside a repository
+exits `128`. Under a leading `!` — the shape every negative assertion
+naturally takes — both invert to `0`, and the rule reports **`pass` on the
+repo that is furthest from compliant**. `! grep -qF "REPO_NAME" SECURITY.md`
+is green on a repo with no `SECURITY.md` at all.
+
+Gate the rule instead:
+
+```yaml
+applies_when: {path_exists: SECURITY.md}
+```
+
+Now the answer is `skip: preconditions not met`, which is scored as neither
+pass nor fail and reads honestly. Let a separate `file_exists` rule report the
+missing file — that is the finding, and one rule should not report two.
+
+Do not write the guard into the `cmd` (`[ -f SECURITY.md ] || exit 0`). It
+works, but the precondition then lives in a shell string nothing validates,
+it is invisible in the emitted JSON, and it turns "not applicable" into
+`pass`, inflating the score with rules that examined nothing.
+
+Note the asymmetry: `file_matches` needs no such gate. Its run time answers
+`fail` for a missing target before the pattern is ever tested. Only `command`
+inverts.
+
+### `gh_api` rules are structurally validated only
+
+`validate_rules` checks that a `gh_api` rule has a non-empty `path` and no
+unknown keys. Nothing checks that the path exists, that the `jq` expression
+matches the response shape, or that `expect` matches the value's JSON
+rendering — and no test in this repository can, because the suite always runs
+`--offline`, where every `gh_api` check reports `skip` by construction.
+
+A wrong path or a wrong `jq` therefore surfaces only at run time, against a
+real repository, as a `fail` that is indistinguishable from a legitimate
+finding. `gh` exits non-zero on a 404 and the engine reports that as `fail`,
+not `error`.
+
+So verify by hand at authoring time, against the live REST documentation, and
+record the doc URL beside the rule in `references/github.md`. Two specifics
+worth knowing before writing one:
+
+- **Quote `expect`.** The loader is `yq -o=json`, so an unquoted YAML
+  `expect: false` reaches the run time as a JSON boolean, and the run time
+  reads it with `jq -r '.check.expect // ""'` — where `//` treats `false` as
+  absent. `expect: false` therefore becomes `expect: ""` in silence, and the
+  rule passes only when the API returns nothing. `expect: "false"` is the
+  assertion you mean. (`expect: true` happens to survive, because `//` only
+  discards `false` and `null` — so the trap fires on exactly the half of the
+  boolean rules where a wrong answer is a missed misconfiguration.)
+- `expect` defaults to `""`, and `validate_rules` does not require it here
+  the way it does for a `file_matches` `query`. Omitting it produces a rule
+  that passes only when the field is empty. Write it on every rule.
+
 ## JSON contract
 
 `ccg-audit --format json` writes one document to stdout. Every `/ccg:*`
