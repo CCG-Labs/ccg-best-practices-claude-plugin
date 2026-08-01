@@ -5,19 +5,21 @@
 #   apply_remedy <rule_json> <repo_dir> <assets_dir> <dry_run>
 #     Prints a one-line description of the action. Returns 1 on failure.
 
-# Rejects a dest that is absolute or has a ".." path component, so a
-# malicious or malformed manifest entry cannot write outside the repo.
+# Rejects a dest that is absolute, contains a newline, or has a ".."
+# component, so a malicious or malformed manifest entry cannot write
+# outside the repo. The .. check is a substring match on the whole string
+# (padded with slashes) rather than a `read`-based component walk: `read`
+# only consumes the first line, so a ".." hidden after an embedded newline
+# would sail through a per-component loop undetected.
 _ccg_dest_is_safe() {
-  local dest="$1" part parts
+  local dest="$1"
   case "$dest" in
     "" | /*) return 1 ;;
+    *$'\n'*) return 1 ;;
   esac
-  IFS='/' read -ra parts <<<"$dest"
-  for part in "${parts[@]}"; do
-    if [ "$part" = ".." ]; then
-      return 1
-    fi
-  done
+  case "/$dest/" in
+    */../*) return 1 ;;
+  esac
   return 0
 }
 
@@ -27,7 +29,11 @@ _ccg_remedy_copy_asset() {
   dest="$(jq -r '.remedy.dest' <<<"$rule")"
 
   if ! _ccg_dest_is_safe "$dest"; then
-    echo "ccg: unsafe dest (absolute or contains ..): $dest" >&2
+    echo "ccg: unsafe dest (absolute, contains .., or has a newline): $dest" >&2
+    return 1
+  fi
+  if [ -L "$repo/$dest" ]; then
+    echo "ccg: refusing to write through a symlink: $dest" >&2
     return 1
   fi
   if [ ! -f "$assets/$src" ]; then
@@ -109,11 +115,15 @@ _ccg_remedy_merge_asset() {
   strategy="$(jq -r '.remedy.strategy // "deep_merge"' <<<"$rule")"
 
   if ! _ccg_dest_is_safe "$dest"; then
-    echo "ccg: unsafe dest (absolute or contains ..): $dest" >&2
+    echo "ccg: unsafe dest (absolute, contains .., or has a newline): $dest" >&2
     return 1
   fi
   target="$repo/$dest"
 
+  if [ -L "$target" ]; then
+    echo "ccg: refusing to write through a symlink: $dest" >&2
+    return 1
+  fi
   if [ ! -f "$assets/$src" ]; then
     echo "ccg: asset not found: $assets/$src" >&2
     return 1
@@ -132,7 +142,7 @@ _ccg_remedy_merge_asset() {
   # A sibling temp file keeps the final mv on the same filesystem (atomic,
   # not just "rename-if-lucky") and lets us restore the target's mode
   # before replacing it — mktemp's own 0600 must never leak onto the repo.
-  mode="$(stat -c '%a' "$target")"
+  mode="$(stat -Lc '%a' "$target")"
   tmp="$(mktemp "$(dirname "$target")/.ccg-merge.XXXXXX")"
 
   case "$strategy" in
@@ -197,8 +207,16 @@ _ccg_remedy_merge_asset() {
       ;;
   esac
 
-  chmod "$mode" "$tmp"
-  mv "$tmp" "$target"
+  if ! chmod "$mode" "$tmp"; then
+    rm -f "$tmp"
+    echo "ccg: failed to set mode on merged $dest" >&2
+    return 1
+  fi
+  if ! mv "$tmp" "$target"; then
+    rm -f "$tmp"
+    echo "ccg: failed to write merged $dest" >&2
+    return 1
+  fi
   echo "merged $src into $dest ($strategy)"
 }
 
