@@ -81,21 +81,32 @@ check: {type: file_exists, path: .github/workflows/ci.yml}
 | Field | Required | Notes |
 |---|---|---|
 | `path` | yes | Repo-relative. A missing file is a `fail`, not an error. |
-| `pattern` | one of | Extended regex, matched with `grep -Eq`. Wins if both are given. |
-| `query` | one of | `jq` expression for a `*.json` path, `yq` expression otherwise. |
-| `expect` | no | Compared against the query's output. Defaults to `""`. |
+| `pattern` | exactly one of `pattern`/`query` | Extended regex, matched with `grep -Eq`. |
+| `query` | exactly one of `pattern`/`query` | `jq` expression for a `*.json` path, `yq` expression otherwise. |
+| `expect` | with `query` | Compared against the query's output. Rejected alongside `pattern`, which never reads it. |
 
-Supplying neither `pattern` nor `query` is the one schema violation caught at
-run time rather than at load time: it reports `status: error` and `ccg-audit`
-exits 2.
+The assertion is the `pattern` or the `query`, so exactly one must be present
+and non-empty. Both violations are load-time errors like every other one here:
+`ccg-audit` exits 2 with the rule id on stderr, before a single check runs.
 
-`expect` defaults to the empty string, so a `query` rule that omits it asserts
-"this query produces nothing". That is rarely what an author means — write
-`expect` explicitly.
+**Neither** is the shape to watch for, because nothing downstream catches it.
+The run time answers `fail` for a missing target before it reaches the
+pattern/query test, so a content rule aimed at a file that is legitimately
+absent scored a plausible `{"status": "fail", "detail": "... is missing"}` and
+the audit exited 0 on a rule that asserts nothing at all.
+
+**Both** is rejected as ambiguous rather than resolved by precedence. The run
+time would take `pattern` and drop `query` and its `expect` in silence, and no
+rule needs both — a rule carrying both is a half-finished edit.
+
+`expect` must be written out whenever `query` is used. The run time defaults it
+to `""`, which passes whenever the query happens to produce nothing; write
+`expect: ""` explicitly if that is the assertion you mean.
 
 ```yaml
 check: {type: file_matches, path: .github/workflows/ci.yml, pattern: 'permissions:'}
 check: {type: file_matches, path: package.json, query: .private, expect: "true"}
+check: {type: file_matches, path: package.json, query: '.scripts.postinstall // empty', expect: ""}
 ```
 
 ### `command`
@@ -132,6 +143,11 @@ check:
 Skipped with `status: skip` when `--offline` is set or `origin` is not a GitHub
 remote. A non-zero `gh` exit is a `fail`, not an error, so a rule pointed at a
 path that does not exist looks like a legitimate finding — get the path right.
+
+`expect` behaves as it does for a `file_matches` `query`: omitting it compares
+the output against `""`, which passes only when the output is empty. Write
+`expect` on every `gh_api` rule — unlike `file_matches`, `validate_rules` does
+not enforce it here.
 
 `{owner_repo}` is the only placeholder, and it expands to the whole
 `owner/name` slug. There is no separate `{owner}` or `{repo}`.
@@ -288,7 +304,7 @@ command consumes this and nothing else.
 | `repo` | `owner/name`, or `null` when there is no GitHub `origin`. |
 | `stacks` | Detected stacks, sorted. Honors the repo's `.ccgignore`. |
 | `score` | Counts `pass` and `fail` only. `skip` and `manual` are in neither. |
-| `results[].status` | `pass` \| `fail` \| `skip` \| `manual` \| `error` |
+| `results[].status` | `pass` \| `fail` \| `skip` \| `manual` \| `error`. `error` is defensive: `run_check` emits it for an unknown check type and for a `file_matches` with neither `pattern` nor `query`, and `validate_rules` rejects both when the manifest loads, so no manifest can currently produce one. |
 | `results[].stack` | `core`, or the stack file the rule came from. |
 | `results[].remedy` | `{type, dest}`, or `null` when the rule has no remedy. `dest` is `null` for `command` and `manual` remedies. |
 | `results[].remedy_available` | `true` only when `ccg-apply` can carry the remedy out unattended — i.e. any type but `manual`. |

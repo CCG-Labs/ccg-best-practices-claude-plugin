@@ -61,6 +61,36 @@ rules:
     check: {type: gh_api, expect: "true"}
     rationale: "gh_api with no path"
 
+  # file_matches asserts nothing without a pattern or a query, and the
+  # runtime cannot report that: _ccg_check_file_matches returns "fail" for a
+  # missing target before it ever reaches the pattern/query test, so a rule
+  # whose target happens to be absent scored a plausible "fail" — no error,
+  # no exit 2.
+  - id: bad.matchneither
+    category: docs
+    severity: required
+    check: {type: file_matches, path: X}
+    rationale: "file_matches with neither pattern nor query"
+  - id: bad.matchboth
+    category: docs
+    severity: required
+    # The runtime would use pattern and silently drop query and expect.
+    check: {type: file_matches, path: X, pattern: "x", query: .x, expect: "y"}
+    rationale: "file_matches with both pattern and query"
+  - id: bad.matchnoexpect
+    category: docs
+    severity: required
+    # Compared the query output against "" — a pass when the query happens
+    # to produce nothing, which is never what the author meant to write.
+    check: {type: file_matches, path: X, query: .x}
+    rationale: "file_matches query with no expect"
+  - id: bad.matchpatternexpect
+    category: docs
+    severity: required
+    # expect is only read on the query path, so this one was ignored.
+    check: {type: file_matches, path: X, pattern: "x", expect: "y"}
+    rationale: "file_matches pattern with an expect the engine ignores"
+
   # Unknown keys. A typo'd key is silently ignored today, so the rule keeps
   # whatever default the engine falls back to and still scores green.
   - id: bad.checkkey

@@ -22,6 +22,11 @@ _ccg_check_file_exists() {
 _ccg_check_file_matches() {
   local rule="$1" repo="$2" path pattern query expect actual
   path="$(jq -r '.check.path' <<<"$rule")"
+  # A missing target is a finding, not an engine error — and it is answered
+  # before the pattern/query test below, which is why a rule that asserts
+  # nothing cannot be caught here: it reads as a plain "fail" whenever its
+  # target happens to be absent. validate_rules rejects that shape when the
+  # manifest loads.
   if [ ! -f "$repo/$path" ]; then
     _ccg_emit fail "$path is missing"
     return 0
@@ -38,6 +43,8 @@ _ccg_check_file_matches() {
   fi
 
   query="$(jq -r '.check.query // ""' <<<"$rule")"
+  # Defense in depth: validate_rules requires exactly one of pattern and
+  # query, so no rule loaded from a manifest reaches this branch.
   if [ -z "$query" ]; then
     _ccg_emit error "file_matches needs either pattern or query"
     return 0

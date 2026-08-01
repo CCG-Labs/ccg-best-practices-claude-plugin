@@ -18,10 +18,12 @@
 # instead of an error, so a typo'd key in a hand-written rule yielded a
 # silently green rule.
 #
-# file_matches deliberately does not require pattern or query here: that
-# rule is enforced at run time, where it surfaces as a check "error" and
-# exits 2. Keeping it there preserves the engine's only live exercise of
-# the error-status path.
+# The tables cover presence; file_matches also needs a one-of rule, applied
+# separately below. Its assertion lives in pattern or query, and the run
+# time cannot police that for itself: _ccg_check_file_matches answers "fail"
+# for a missing target before it ever reaches the pattern/query test, so a
+# rule with neither — pointed at a file that is legitimately absent — scored
+# a plausible "fail" and the audit exited 0 on a rule that asserts nothing.
 readonly CCG_CHECK_SCHEMA='{
   "file_exists":  {"required": ["path"], "optional": []},
   "file_matches": {"required": ["path"], "optional": ["pattern", "query", "expect"]},
@@ -93,6 +95,27 @@ validate_rules() {
         | select(["type"] + $schema.required + $schema.optional | index($k) | not)
         | "\($id): unknown \($label) key \($k)" );
 
+    # file_matches asserts with a regex or with a query, never both and
+    # never neither. Both are rejected as ambiguous rather than resolved by
+    # the pattern-wins precedence the run time happens to have: the loser is
+    # dropped in silence along with its expect, and no rule needs both.
+    # A query is meaningless without an expect to compare against: the run
+    # time defaults it to "", which passes whenever the query happens to
+    # produce nothing, so expect must be written out. `expect: ""` is how a
+    # rule says it means exactly that. On the pattern path expect is never
+    # read at all, so carrying one there is an author error.
+    def file_matches_errors($id; $c):
+      (filled($c; "pattern")) as $p
+      | (filled($c; "query")) as $q
+      | ( select(($p or $q) | not)
+          | "\($id): check requires exactly one of pattern or query" ),
+        ( select($p and $q)
+          | "\($id): check.pattern and check.query are mutually exclusive" ),
+        ( select($q and ($c | has("expect") | not))
+          | "\($id): check.expect is required with check.query" ),
+        ( select($p and ($q | not) and ($c | has("expect")))
+          | "\($id): check.expect has no effect with check.pattern" );
+
     def check_errors($id):
       .check as $c
       | if ($c | type) != "object" then
@@ -100,7 +123,8 @@ validate_rules() {
         elif ($cs | has($c.type | tostring) | not) then
           "\($id): invalid check.type \($c.type // "<missing>")"
         else
-          field_errors($id; "check"; $c; $cs[$c.type])
+          field_errors($id; "check"; $c; $cs[$c.type]),
+          (select($c.type == "file_matches") | file_matches_errors($id; $c))
         end;
 
     def remedy_errors($id):

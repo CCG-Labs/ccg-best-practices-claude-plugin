@@ -29,6 +29,19 @@ assert_eq "non-matching pattern fails" "fail" "$(status_of "$(run_check "$r" "$R
 r='{"id":"t","check":{"type":"file_matches","path":"GONE.md","pattern":"x"}}'
 assert_eq "pattern on missing file fails" "fail" "$(status_of "$(run_check "$r" "$REPO" "")")"
 
+# Why the pattern/query one-of is enforced when the manifest loads rather
+# than left to run_check: the missing-target branch returns before the
+# pattern/query test ever runs, so a rule with neither reports a plausible
+# "fail" here, not an error. Characterization of the run time as it stands
+# — validate_rules is what keeps such a rule from reaching this function.
+r='{"id":"t","check":{"type":"file_matches","path":"GONE.md"}}'
+assert_eq "neither pattern nor query on a missing file only fails" "fail" \
+  "$(status_of "$(run_check "$r" "$REPO" "")")"
+
+r='{"id":"t","check":{"type":"file_matches","path":"README.md"}}'
+assert_eq "neither pattern nor query on an existing file errors" "error" \
+  "$(status_of "$(run_check "$r" "$REPO" "")")"
+
 r='{"id":"t","check":{"type":"file_matches","path":"package.json","query":".version","expect":"1.2.3"}}'
 assert_eq "json query matching expect passes" "pass" "$(status_of "$(run_check "$r" "$REPO" "")")"
 

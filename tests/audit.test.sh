@@ -89,33 +89,65 @@ assert_exit_code "--repo with no value exits 2" 2 "$AUDIT" --repo
 assert_exit_code "--baseline with no value exits 2" 2 "$AUDIT" --baseline
 assert_exit_code "--format with no value exits 2" 2 "$AUDIT" --format
 
-# A rule whose check the engine cannot execute (file_matches with neither
-# pattern nor query) must not be silently absorbed into a clean audit: it
-# should surface as an "error" result and exit 2, not 0 or 1.
-error_baseline="$(mktemp -d)"
-TMP_DIRS+=("$error_baseline")
-cat >"$error_baseline/core.yaml" <<'EOF'
+# A file_matches with neither pattern nor query asserts nothing, and the
+# run time cannot report that for itself: _ccg_check_file_matches answers
+# "fail" for a missing target before it ever reaches the pattern/query
+# test. Pointed at a file that is simply absent — the likeliest shape for a
+# content rule — this used to score {"status":"fail","detail":"... is
+# missing"} and, at recommended severity, exit 0: a rule that checks
+# nothing, absorbed into a clean audit. It is now a load-time manifest
+# error, so nothing is scored at all.
+unassertable_baseline="$(mktemp -d)"
+TMP_DIRS+=("$unassertable_baseline")
+cat >"$unassertable_baseline/core.yaml" <<'EOF'
 version: 1
 rules:
   - id: bad.file_matches
     category: docs
-    severity: required
+    severity: recommended
     check:
       type: file_matches
-      path: README.md
+      path: DOES-NOT-EXIST.md
     remedy:
       type: manual
       text: "n/a"
     rationale: "scratch fixture: file_matches with neither pattern nor query"
 EOF
 
-err_report="$("$AUDIT" --repo "$DATA/compliant" --baseline "$error_baseline" \
+unassertable_out="$("$AUDIT" --repo "$DATA/compliant" --baseline "$unassertable_baseline" \
   --offline --format json 2>/dev/null || true)"
-assert_eq "check execution error surfaces the offending rule id" \
-  "bad.file_matches" \
-  "$(jq -r '.results[] | select(.status == "error") | .id' <<<"$err_report")"
-assert_exit_code "check execution error exits 2" 2 \
-  "$AUDIT" --repo "$DATA/compliant" --baseline "$error_baseline" --offline --format json
+assert_eq "a file_matches that asserts nothing scores nothing at all" "" "$unassertable_out"
+unassertable_err="$("$AUDIT" --repo "$DATA/compliant" --baseline "$unassertable_baseline" \
+  --offline --format json 2>&1 >/dev/null || true)"
+assert_contains "a file_matches that asserts nothing names the offending rule" \
+  "$unassertable_err" "bad.file_matches: check requires exactly one of pattern or query"
+assert_exit_code "a file_matches that asserts nothing exits 2 rather than failing quietly" 2 \
+  "$AUDIT" --repo "$DATA/compliant" --baseline "$unassertable_baseline" --offline
+
+# With that closed, no manifest can drive a result to status: error any
+# more. run_check emits it in exactly two places — an unknown check type,
+# and the file_matches above — and validate_rules rejects both before a
+# single check runs, as this manifest shows. The exit-2-on-error branch in
+# ccg-audit is therefore defense in depth for a check type added later; the
+# error status itself is covered at the unit level, in checks-file.test.sh.
+unknown_type_baseline="$(mktemp -d)"
+TMP_DIRS+=("$unknown_type_baseline")
+cat >"$unknown_type_baseline/core.yaml" <<'EOF'
+version: 1
+rules:
+  - id: bad.checktype
+    category: docs
+    severity: recommended
+    check:
+      type: telepathy
+    rationale: "scratch fixture: a check type the engine cannot run"
+EOF
+
+unknown_type_out="$("$AUDIT" --repo "$DATA/compliant" --baseline "$unknown_type_baseline" \
+  --offline --format json 2>/dev/null || true)"
+assert_eq "an unknown check type never reaches run_check" "" "$unknown_type_out"
+assert_exit_code "an unknown check type exits 2 at load time" 2 \
+  "$AUDIT" --repo "$DATA/compliant" --baseline "$unknown_type_baseline" --offline
 
 # End to end, the case that motivated the per-check-type required-field
 # table: a file_exists with an empty path used to resolve to the repo
