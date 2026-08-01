@@ -64,13 +64,66 @@ Remedy endpoints, verified the same way:
 | `gh.private-vuln-reporting` | `PUT repos/{owner}/{repo}/private-vulnerability-reporting` | [Enable private vulnerability reporting](https://docs.github.com/en/rest/repos/repos?apiVersion=2022-11-28#enable-private-vulnerability-reporting-for-a-repository) |
 | `gh.branch-protection`, `gh.linear-history`, `gh.no-force-push` | none — manual only. See below. | [Update branch protection](https://docs.github.com/en/rest/branches/branch-protection?apiVersion=2022-11-28#update-branch-protection) |
 
-Two placeholder systems are in play and they are not the same thing. In a
-`check.path`, `{owner_repo}` is **the engine's** placeholder and expands to the
-whole `owner/name` slug; there is no `{owner}` or `{repo}`. In a `remedy.cmd`,
-nothing is expanded by the engine at all — the `{owner}` and `{repo}` written
-there are **`gh`'s own** placeholders, which it fills from the repository of
-the working directory, and remedies run from the repo root. Do not swap one
-convention for the other.
+### Why every remedy names its target repository the long way
+
+In a `check.path`, `{owner_repo}` is **the engine's** placeholder and expands
+to the `owner/name` slug the engine derived from `origin`. In a `remedy.cmd`,
+**nothing is expanded by the engine at all**. A remedy is a plain string handed
+to `bash -c` from the repo root, so it has to work out its own target — and
+letting `gh` work it out is wrong.
+
+The engine reads the slug strictly from `origin` (`_ccg_repo_slug` in
+`bin/ccg-audit`). `gh` does not. Left to itself `gh` resolves `upstream` ahead
+of `origin`, and honors a `GH_REPO` in the environment ahead of both. That is
+the ordinary remote layout of any contributor's fork clone:
+
+```
+$ git remote add origin   https://github.com/CCG-Labs/ccg-best-practices-claude-plugin.git
+$ git remote add upstream https://github.com/cli/cli.git
+$ gh api repos/{owner}/{repo} --jq .full_name
+cli/cli
+```
+
+So a bare `gh repo edit --enable-squash-merge` would audit the fork and then
+write to the parent — a repository the audit never examined — and the
+`/ccg:fix-repo` confirmation prompt would show a command that names no
+repository at all, giving the operator nothing to catch it with.
+
+**`GH_REPO` is not the fix.** `GH_REPO=<url> gh api repos/{owner}/{repo}`
+resolves correctly, but `GH_REPO=<url> gh repo edit` silently ignores the URL
+and falls back to upstream resolution. The two subcommands disagree, and they
+disagree silently in the direction that writes to the wrong repository.
+
+What every remedy here does instead is re-derive the slug from `origin` with
+character-for-character the same transformation `_ccg_repo_slug` performs, and
+pass it to `gh` explicitly — positionally for `gh repo edit`, interpolated into
+the path for `gh api`:
+
+```
+gh repo edit "$(git remote get-url origin \
+  | sed -e 's|^git@github.com:||' -e 's|^https://github.com/||' -e 's|\.git$||')" \
+  --enable-squash-merge
+```
+
+Verified against the live API for https and ssh origins, with an `upstream`
+present, and with a hostile `GH_REPO=cli/cli` inherited from the environment:
+all eleven remedies resolve to `origin` in every combination.
+
+Two consequences worth keeping in mind before editing any of them:
+
+- **Do not "simplify" a remedy back to the bare form.** It will look like it
+  works on a clone whose only remote is `origin`, which is every maintainer's
+  clone and no contributor's.
+- The pipeline is repeated verbatim eleven times because a `remedy.cmd` is a
+  lone string with nowhere to share a helper. The real fix is for the engine to
+  substitute `{owner_repo}` into `remedy.cmd` the way it already does for
+  `check.path`; that is engine work for a later plan. Until then the eleven
+  copies must stay identical — `grep -c 'remote get-url origin' baseline/core.yaml`
+  should equal the number of `command` remedies in this category.
+
+An origin that is missing or is not a GitHub URL yields an empty or unstripped
+slug, and `gh` exits non-zero, so the remedy fails loudly rather than writing
+somewhere unintended.
 
 ## Failure modes that are not findings
 

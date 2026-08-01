@@ -264,4 +264,59 @@ assert_eq "no github rule is scored when skipped" "0" \
     jq '[.results[] | select(.category == "github")
            | select(.status == "pass" or .status == "fail")] | length')"
 
+# The three assertions above are all made against $DATA/bare, which has no
+# origin at all — so applies_when.remote short-circuits every gh.* rule
+# before _ccg_check_gh_api is ever entered. They prove the precondition gate
+# works, but --offline is inert for them: all three would still pass if the
+# CCG_OFFLINE early return were deleted outright, which is the one thing
+# standing between this suite and sixteen live API calls per run.
+#
+# This fixture closes that. A github origin (fake — pointing it at
+# example/example is the point: nothing may touch the network) makes
+# applies_when.remote hold, so the rules reach _ccg_check_gh_api and must be
+# turned back by its offline check specifically.
+#
+# Both assertions are deliberately count-free. Rule counts are decoupled
+# everywhere else in this suite and hard-coding "13 offline, 3 precondition"
+# here would re-couple them, and would also break the moment a rule moved
+# between the gated and ungated groups for a reason having nothing to do
+# with offline behaviour.
+ghremote="$WORK/ghremote"
+mkdir -p "$ghremote"
+git -C "$ghremote" init -q
+git -C "$ghremote" remote add origin https://github.com/example/example.git
+
+# The load-bearing one: with a github remote present, --offline must still
+# keep every gh_api check from producing a verdict. Delete the CCG_OFFLINE
+# early return and this goes red with a fail per ungated rule.
+assert_eq "no github rule reaches a verdict offline, even with a github remote" "0" \
+  "$("$AUDIT" --repo "$ghremote" --baseline "$BASELINE" --offline --format json |
+    jq '[.results[] | select(.category == "github")
+           | select(.status == "pass" or .status == "fail")] | length')"
+
+# And that it is the offline gate doing it, not a precondition. Without this
+# the assertion above could be satisfied by a rule skipping for any reason.
+assert_eq "the offline gate itself is what stops them, not a precondition" "true" \
+  "$("$AUDIT" --repo "$ghremote" --baseline "$BASELINE" --offline --format json |
+    jq '[.results[] | select(.category == "github")] | any(.detail == "offline mode")')"
+
+# Regression guard for the remedy-targeting bug. The engine derives its slug
+# strictly from `origin`; gh resolves `upstream` ahead of `origin` and a
+# GH_REPO in the environment ahead of both. A command remedy that does not
+# name its target therefore writes to whichever repo gh picks — which on any
+# fork clone is the parent, a repo the audit never examined — while the
+# /ccg:fix-repo prompt shows a command naming no repository at all.
+#
+# Structural only: it reads the manifest rather than running anything, so it
+# cannot prove the derived slug is correct (that needs network, and is
+# recorded in references/github.md instead). What it does prove is that no
+# github command remedy has been "simplified" back to the bare form, which
+# is a change that looks harmless and tests clean on a maintainer's clone
+# whose only remote is origin.
+unpinned="$(yq -r '[.rules[] | select(.category == "github")
+  | select(.remedy.type == "command")
+  | select(.remedy.cmd | test("remote get-url origin") | not)
+  | .id] | join(",")' "$BASELINE/core.yaml")"
+assert_eq "every github command remedy pins its target to origin" "" "$unpinned"
+
 finish_tests

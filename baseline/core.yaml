@@ -442,6 +442,41 @@ rules:
   # visibility: public — the precondition that exists specifically so they do
   # not become permanent false failures on private repos, where the features
   # they check are either unavailable or licensed separately.
+  #
+  # EVERY command remedy below re-derives the target repository from `origin`
+  # and passes it to gh explicitly, and that is not defensive boilerplate —
+  # the short form writes to the wrong repository.
+  #
+  # The engine reads the slug strictly from `origin` (_ccg_repo_slug in
+  # bin/ccg-audit). gh does not: left to itself it resolves `upstream` ahead
+  # of `origin`, and honors a GH_REPO in the environment ahead of both. That
+  # is the standard remote layout of any contributor's fork clone, so a bare
+  # `gh repo edit --enable-squash-merge` would audit the fork and then PATCH
+  # the parent — a repository the audit never looked at — while the
+  # /ccg:fix-repo confirmation prompt shows a command naming no repository at
+  # all. Verified against the live API:
+  #
+  #   origin=CCG-Labs/ccg-best-practices-claude-plugin, upstream=cli/cli
+  #   $ gh api repos/{owner}/{repo} --jq .full_name   ->  cli/cli
+  #
+  # GH_REPO is not the fix. `GH_REPO=<url> gh api repos/{owner}/{repo}`
+  # resolves correctly, but `GH_REPO=<url> gh repo edit` silently ignores the
+  # URL and falls back to upstream resolution — the two subcommands disagree,
+  # and the failure is silent in the direction that writes to the wrong repo.
+  # Passing the slug positionally (`gh repo edit <slug>`) and interpolating it
+  # into the API path (`gh api repos/<slug>`) is correct for both, for https
+  # and ssh origins alike, and overrides even a hostile inherited GH_REPO.
+  #
+  # The sed pipeline is deliberately character-for-character the same
+  # transformation _ccg_repo_slug performs, so remedy and check can never
+  # disagree about which repository is under audit. It is repeated verbatim
+  # in all eleven command remedies rather than factored out because a
+  # remedy.cmd is a lone string with nowhere to share a helper; the engine
+  # substituting {owner_repo} into remedy.cmd the way it already does for
+  # check.path would remove the duplication, but that is engine work for a
+  # later plan. An origin that is missing or not a GitHub URL yields an empty
+  # or unstripped slug and gh exits non-zero, so the remedy fails loudly
+  # rather than writing somewhere unintended.
 
   # The merge-method quartet (squash-only, squash-enabled, rebase-disabled,
   # delete-branch-on-merge) is deliberately four rules rather than one
@@ -459,7 +494,10 @@ rules:
       expect: "false"
     remedy:
       type: command
-      cmd: 'gh repo edit --enable-merge-commit=false'
+      cmd: >-
+        gh repo edit "$(git remote get-url origin
+        | sed -e 's|^git@github.com:||' -e 's|^https://github.com/||' -e 's|\.git$||')"
+        --enable-merge-commit=false
     rationale: >-
       Merge commits interleave every branch's intermediate commits into main,
       so `git log` stops being a list of changes and `git bisect` starts
@@ -477,7 +515,10 @@ rules:
       expect: "true"
     remedy:
       type: command
-      cmd: 'gh repo edit --enable-squash-merge'
+      cmd: >-
+        gh repo edit "$(git remote get-url origin
+        | sed -e 's|^git@github.com:||' -e 's|^https://github.com/||' -e 's|\.git$||')"
+        --enable-squash-merge
     rationale: >-
       Disabling merge commits without enabling squash leaves a repo whose
       only permitted merge method may be rebase, or none at all — the Merge
@@ -495,7 +536,10 @@ rules:
       expect: "false"
     remedy:
       type: command
-      cmd: 'gh repo edit --enable-rebase-merge=false'
+      cmd: >-
+        gh repo edit "$(git remote get-url origin
+        | sed -e 's|^git@github.com:||' -e 's|^https://github.com/||' -e 's|\.git$||')"
+        --enable-rebase-merge=false
     rationale: >-
       Rebase-merge replays every commit of the branch onto main individually,
       which reintroduces the same "twelve WIP commits in the log" problem
@@ -513,7 +557,10 @@ rules:
       expect: "true"
     remedy:
       type: command
-      cmd: 'gh repo edit --delete-branch-on-merge'
+      cmd: >-
+        gh repo edit "$(git remote get-url origin
+        | sed -e 's|^git@github.com:||' -e 's|^https://github.com/||' -e 's|\.git$||')"
+        --delete-branch-on-merge
     rationale: >-
       Merged branches that linger make the branch list useless within a
       quarter, and a stale branch is an invitation to branch from the wrong
@@ -530,7 +577,10 @@ rules:
       expect: "true"
     remedy:
       type: command
-      cmd: 'gh repo edit --enable-auto-merge'
+      cmd: >-
+        gh repo edit "$(git remote get-url origin
+        | sed -e 's|^git@github.com:||' -e 's|^https://github.com/||' -e 's|\.git$||')"
+        --enable-auto-merge
     rationale: >-
       Without auto-merge, an approved PR waits for a human to come back and
       press the button after CI goes green, so the gap between "ready" and
@@ -548,7 +598,10 @@ rules:
       expect: "true"
     remedy:
       type: command
-      cmd: 'gh repo edit --allow-update-branch'
+      cmd: >-
+        gh repo edit "$(git remote get-url origin
+        | sed -e 's|^git@github.com:||' -e 's|^https://github.com/||' -e 's|\.git$||')"
+        --allow-update-branch
     rationale: >-
       A branch that is behind main was tested against code that no longer
       exists. Without the Update branch button, bringing it current means a
@@ -566,7 +619,10 @@ rules:
       expect: "false"
     remedy:
       type: command
-      cmd: 'gh repo edit --enable-wiki=false'
+      cmd: >-
+        gh repo edit "$(git remote get-url origin
+        | sed -e 's|^git@github.com:||' -e 's|^https://github.com/||' -e 's|\.git$||')"
+        --enable-wiki=false
     rationale: >-
       An enabled wiki is a second place documentation can live that is not
       versioned with the code, not reviewed, and not visible in a diff — so
@@ -584,7 +640,10 @@ rules:
       expect: "false"
     remedy:
       type: command
-      cmd: 'gh repo edit --enable-projects=false'
+      cmd: >-
+        gh repo edit "$(git remote get-url origin
+        | sed -e 's|^git@github.com:||' -e 's|^https://github.com/||' -e 's|\.git$||')"
+        --enable-projects=false
     rationale: >-
       A repo-scoped project board fragments planning away from wherever the
       team actually tracks work, and an empty one on a public repo signals an
@@ -608,7 +667,8 @@ rules:
       type: manual
       text: >-
         Set a one-sentence repository description that says what this project
-        is: gh repo edit --description "..."
+        is: gh repo edit OWNER/REPO --description "..."
+        (name the repo explicitly — gh resolves `upstream` before `origin`).
     rationale: >-
       The description is the only text shown next to the repo in an
       organization's repository list and in search results, so without one a
@@ -628,7 +688,8 @@ rules:
       type: manual
       text: >-
         Add topics describing the stack and domain:
-        gh repo edit --add-topic typescript --add-topic aws
+        gh repo edit OWNER/REPO --add-topic typescript --add-topic aws
+        (name the repo explicitly — gh resolves `upstream` before `origin`).
     rationale: >-
       Topics are how anyone finds "all our Terraform repos" or "everything
       that touches billing" across an org. Without them the only discovery
@@ -740,7 +801,10 @@ rules:
       expect: "enabled"
     remedy:
       type: command
-      cmd: "gh api --method PATCH repos/{owner}/{repo} -f 'security_and_analysis[secret_scanning][status]=enabled'"
+      cmd: >-
+        gh api --method PATCH "repos/$(git remote get-url origin
+        | sed -e 's|^git@github.com:||' -e 's|^https://github.com/||' -e 's|\.git$||')"
+        -f 'security_and_analysis[secret_scanning][status]=enabled'
     rationale: >-
       A credential committed to a public repo is scraped by bots within
       minutes, and deleting the file does not help — the blob stays reachable
@@ -758,7 +822,10 @@ rules:
       expect: "enabled"
     remedy:
       type: command
-      cmd: "gh api --method PATCH repos/{owner}/{repo} -f 'security_and_analysis[secret_scanning_push_protection][status]=enabled'"
+      cmd: >-
+        gh api --method PATCH "repos/$(git remote get-url origin
+        | sed -e 's|^git@github.com:||' -e 's|^https://github.com/||' -e 's|\.git$||')"
+        -f 'security_and_analysis[secret_scanning_push_protection][status]=enabled'
     rationale: >-
       Secret scanning alone reports a leak after it is already public, and by
       then the only honest remedy is rotating the credential and assuming it
@@ -776,7 +843,10 @@ rules:
       expect: "true"
     remedy:
       type: command
-      cmd: 'gh api --method PUT repos/{owner}/{repo}/private-vulnerability-reporting'
+      cmd: >-
+        gh api --method PUT "repos/$(git remote get-url origin
+        | sed -e 's|^git@github.com:||' -e 's|^https://github.com/||'
+        -e 's|\.git$||')/private-vulnerability-reporting"
     rationale: >-
       SECURITY.md tells a researcher where to report; this is the channel it
       points at. Without it a researcher acting in good faith has only the
