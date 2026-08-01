@@ -1,0 +1,8 @@
+# Paths ccg-audit must not use for stack detection: newline-separated
+# repo-relative path prefixes, "#" comments and blank lines ignored.
+#
+# Fixture repos under tests/testdata deliberately contain CloudFormation
+# templates, shell scripts, and package.json files for stacks this project
+# does not itself use. Without this entry the engine reports this repo as a
+# CloudFormation repo and its own CI self-audit demands cfn-lint config.
+tests/testdata

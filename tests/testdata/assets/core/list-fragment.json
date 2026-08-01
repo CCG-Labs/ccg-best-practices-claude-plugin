@@ -1,0 +1,12 @@
+{
+  "items": [
+    {
+      "id": "a",
+      "note": "from fragment, should be skipped"
+    },
+    {
+      "id": "b",
+      "note": "new"
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "name": "ccg-labs",
+  "description": "CCG Labs Claude Code plugins",
+  "owner": {
+    "name": "Brian Reich",
+    "email": "brian@ccglabs.net"
+  },
+  "plugins": [
+    {
+      "name": "ccg",
+      "description": "CCG Labs repository baseline: scaffold, audit, and remediate repos against a non-negotiable standard",
+      "version": "0.1.0",
+      "source": "./"
+    }
+  ]
+}

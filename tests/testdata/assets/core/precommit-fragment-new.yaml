@@ -1,0 +1,4 @@
+repos:
+  - repo: newthing
+    hooks:
+      - id: something
