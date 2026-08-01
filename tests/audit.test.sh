@@ -15,8 +15,21 @@ source "$SCRIPT_DIR/helpers.sh"
 # no .git of their own, so without a discovery ceiling `git -C <fixture>
 # remote get-url origin` would walk up and report *this* repo's origin
 # instead of "no remote". Cap discovery at the fixture root so the fixtures
-# behave like the remote-less repos they are meant to simulate.
+# behave like the remote-less repos they are meant to simulate. Also unset
+# GIT_DIR/GIT_WORK_TREE: either would override the ceiling and point git at
+# whatever repo a calling process (a hook, `git rebase --exec`, ...) had
+# active, defeating the isolation for both this and the temp-repo tests below.
 export GIT_CEILING_DIRECTORIES="$DATA"
+unset GIT_DIR GIT_WORK_TREE
+
+TMP_DIRS=()
+cleanup() {
+  local d
+  for d in "${TMP_DIRS[@]+"${TMP_DIRS[@]}"}"; do
+    rm -rf "$d"
+  done
+}
+trap cleanup EXIT
 
 run_audit() {
   "$AUDIT" --repo "$1" --baseline "$BASELINE" --offline --format json
@@ -58,5 +71,71 @@ assert_contains "text format shows a score" "$text" "required"
 assert_exit_code "unknown flag exits 2" 2 "$AUDIT" --wat
 assert_exit_code "missing baseline exits 2" 2 \
   "$AUDIT" --repo "$DATA/broken" --baseline "$SCRIPT_DIR/nope" --offline
+assert_exit_code "--repo with no value exits 2" 2 "$AUDIT" --repo
+assert_exit_code "--baseline with no value exits 2" 2 "$AUDIT" --baseline
+assert_exit_code "--format with no value exits 2" 2 "$AUDIT" --format
+
+# A rule whose check the engine cannot execute (file_matches with neither
+# pattern nor query) must not be silently absorbed into a clean audit: it
+# should surface as an "error" result and exit 2, not 0 or 1.
+error_baseline="$(mktemp -d)"
+TMP_DIRS+=("$error_baseline")
+cat >"$error_baseline/core.yaml" <<'EOF'
+version: 1
+rules:
+  - id: bad.file_matches
+    category: docs
+    severity: required
+    check:
+      type: file_matches
+      path: README.md
+    remedy:
+      type: manual
+      text: "n/a"
+    rationale: "scratch fixture: file_matches with neither pattern nor query"
+EOF
+
+err_report="$("$AUDIT" --repo "$DATA/compliant" --baseline "$error_baseline" \
+  --offline --format json 2>/dev/null || true)"
+assert_eq "check execution error surfaces the offending rule id" \
+  "bad.file_matches" \
+  "$(jq -r '.results[] | select(.status == "error") | .id' <<<"$err_report")"
+assert_exit_code "check execution error exits 2" 2 \
+  "$AUDIT" --repo "$DATA/compliant" --baseline "$error_baseline" --offline --format json
+
+# _ccg_repo_slug parsing: exercised end-to-end via git-init'ed temp repos with
+# each remote form it needs to handle, since it is a private function inside
+# the ccg-audit executable rather than a sourceable library function.
+ssh_repo="$(mktemp -d)"
+TMP_DIRS+=("$ssh_repo")
+git -C "$ssh_repo" init -q
+git -C "$ssh_repo" remote add origin "git@github.com:Example-Org/example-repo.git"
+ssh_report="$(run_audit "$ssh_repo" || true)"
+assert_eq "ssh github remote parses to owner/repo" "Example-Org/example-repo" \
+  "$(jq -r .repo <<<"$ssh_report")"
+
+https_repo="$(mktemp -d)"
+TMP_DIRS+=("$https_repo")
+git -C "$https_repo" init -q
+git -C "$https_repo" remote add origin "https://github.com/Example-Org/example-repo"
+https_report="$(run_audit "$https_repo" || true)"
+assert_eq "https github remote parses to owner/repo" "Example-Org/example-repo" \
+  "$(jq -r .repo <<<"$https_report")"
+
+https_git_repo="$(mktemp -d)"
+TMP_DIRS+=("$https_git_repo")
+git -C "$https_git_repo" init -q
+git -C "$https_git_repo" remote add origin "https://github.com/Example-Org/example-repo.git"
+https_git_report="$(run_audit "$https_git_repo" || true)"
+assert_eq "https github remote strips .git suffix" "Example-Org/example-repo" \
+  "$(jq -r .repo <<<"$https_git_report")"
+
+non_github_repo="$(mktemp -d)"
+TMP_DIRS+=("$non_github_repo")
+git -C "$non_github_repo" init -q
+git -C "$non_github_repo" remote add origin "git@gitlab.com:Example-Org/example-repo.git"
+non_github_report="$(run_audit "$non_github_repo" || true)"
+assert_eq "non-github remote reports null repo" "null" \
+  "$(jq -r .repo <<<"$non_github_report")"
 
 finish_tests

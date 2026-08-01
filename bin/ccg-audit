@@ -34,11 +34,19 @@ format="json"
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --repo)
-      repo_dir="${2:-}"
+      if [ "$#" -lt 2 ]; then
+        echo "ccg-audit: --repo requires a value" >&2
+        exit 2
+      fi
+      repo_dir="$2"
       shift 2
       ;;
     --baseline)
-      baseline_dir="${2:-}"
+      if [ "$#" -lt 2 ]; then
+        echo "ccg-audit: --baseline requires a value" >&2
+        exit 2
+      fi
+      baseline_dir="$2"
       shift 2
       ;;
     --offline)
@@ -46,7 +54,11 @@ while [ "$#" -gt 0 ]; do
       shift
       ;;
     --format)
-      format="${2:-}"
+      if [ "$#" -lt 2 ]; then
+        echo "ccg-audit: --format requires a value" >&2
+        exit 2
+      fi
+      format="$2"
       shift 2
       ;;
     -h | --help)
@@ -167,6 +179,13 @@ else
          else "-" end
        ) \(.id) — \(.detail)")
     )' <<<"$report"
+fi
+
+error_ids="$(jq -r '.results[] | select(.status == "error") | .id' <<<"$report")"
+if [ -n "$error_ids" ]; then
+  echo "ccg-audit: check execution error(s), manifest or engine is broken:" >&2
+  printf '  %s\n' "$error_ids" >&2
+  exit 2
 fi
 
 if [ "$(jq -r .score.required.fail <<<"$report")" -gt 0 ]; then
