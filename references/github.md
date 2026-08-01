@@ -59,7 +59,10 @@ The three branch rules are not in the table above because they are not
 `command` check gated on `applies_when: {remote: github, online: true}`,
 and each consults these:
 
-| Rule | Endpoints | Passes when |
+All three begin with `GET repos/{slug}` and stop unless `.default_branch` is
+`main` — see [below](#every-one-of-them-asks-what-the-default-branch-is-first).
+
+| Rule | Endpoints, after the default-branch read | Passes when |
 |---|---|---|
 | `gh.branch-protection` | `GET repos/{slug}/branches/main/protection`, `GET repos/{slug}/rules/branches/main`, `GET repos/{slug}/rulesets/{id}` | classic protection has `enforce_admins.enabled`, **or** every ruleset supplying a branch rule on `main` has an empty `bypass_actors` |
 | `gh.linear-history` | `GET repos/{slug}/rules/branches/main`, `GET repos/{slug}/branches/main/protection` | an active ruleset carries a `required_linear_history` rule, **or** classic `required_linear_history.enabled` is true |
@@ -238,9 +241,10 @@ that gate is required rather than optional.
 
 ### What each one reports now
 
-There is no 404-shaped detail left. Every outcome names the branch, not the
-API call. Measured, read-only, against real repositories in each
-configuration:
+There is no 404-shaped detail left. Every outcome about a branch names the
+branch rather than the API call, and the two outcomes that are *not* about a
+branch say which repository they could not evaluate. Measured, read-only,
+against real repositories in each configuration:
 
 | Repository | Configuration | `gh.branch-protection` | `gh.linear-history` | `gh.no-force-push` |
 |---|---|---|---|---|
@@ -249,10 +253,54 @@ configuration:
 | `crawler` | classic only, `enforce_admins` off | fail — *"main has classic branch protection but enforce_admins is off"* | pass | pass |
 | `ccglabs-aws-infrastructure` | both | pass | fail — neither mechanism requires it | pass |
 | `ccg-best-practices-claude-plugin` | unprotected | fail — *"main is unprotected: no classic branch protection, and no active ruleset restricting pushes to it"* | fail | fail |
+| `torvalds/linux` | default branch `master` | fail — *"the default branch is master, not main"* | same | same |
+| a repo that does not exist | unreadable | fail — *"could not read repos/OWNER/NAME"* | same | same |
 
-Every `fail` in that table is a genuine finding. Under the old
-classic-endpoint-only rules, the first, second and fourth rows produced
-`gh api ... failed (exit 1)` on all three rules instead.
+Every `fail` in that table is a genuine finding, or — in the last two rows —
+an honest statement that the rule could not evaluate the repository. Under
+the old classic-endpoint-only rules, the first, second and fourth rows
+produced `gh api ... failed (exit 1)` on all three rules instead.
+
+### Every one of them asks what the default branch is, first
+
+Each of the three opens with `GET /repos/{owner}/{repo}` and compares
+`.default_branch` to `main`. That is a third endpoint and an extra call per
+rule, and it exists because the rules endpoint cannot be used to tell a
+missing branch from an unprotected one:
+
+```
+# torvalds/linux has no `main`. The rules endpoint does not say so.
+$ gh api repos/torvalds/linux/rules/branches/main
+[]
+$ echo $?
+0
+```
+
+`[]` with exit 0 is the identical response a real branch with no rules gives,
+so the `[ -z "$rules" ]` path these rules used to lean on was never taken for
+a nonexistent branch. All three would then reach their closing `echo` and
+report `main is unprotected`, `main does not require linear history` and
+`main allows force pushes` about a branch the repository does not have — two
+of them as `required`, so a `master`-default repo took two CI-blocking
+failures whose details were untrue. Verified read-only against
+`torvalds/linux` from an origin-only scratch clone.
+
+With the default-branch read in front, all three instead report:
+
+```
+the default branch is master, not main; this rule only reads main, so protection on master is unverified.
+```
+
+That is still a `fail` — a `command` check has only pass and fail to work
+with, and passing would be a vacuous green. But it asserts nothing about
+`main`, and it names the branch an operator has to go and look at. **Never
+asserting something false is the bar here; following the actual default
+branch is not.** That needs a `{default_branch}` placeholder the engine
+resolves once, which is engine work for a later plan.
+
+The same read covers the repository that cannot be read at all — a typo, a
+dead remote, an expired token — which now reports
+`could not read repos/OWNER/NAME` rather than guessing at protection.
 
 ### `gh.branch-protection` is `recommended`, and why the other two are not
 
@@ -276,11 +324,8 @@ Promote `gh.branch-protection` back to `required` once the engine can
 distinguish "cannot see this" from "this is not configured" — today the
 `command` check has only pass and fail to work with.
 
-### Two limits that remain
+### One limit that remains
 
-- **The branch name is hard-coded to `main`.** A repo whose default branch is
-  something else gets `could not read repos/OWNER/NAME/rules/branches/main`.
-  A `{default_branch}` placeholder is engine work for a later plan.
 - **`enforcement: evaluate` and `enforcement: disabled` rulesets** do not
   appear in the rules endpoint's response at all, which is the behaviour we
   want — a ruleset in evaluate mode is not enforcing anything — but it does

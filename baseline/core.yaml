@@ -919,6 +919,17 @@ rules:
   # belongs behind a human-confirmed step after CI has proven itself on the
   # default branch; a manual remedy keeps remedy_available false so
   # /ccg:fix-repo never applies any of them unattended.
+  # All three open by reading GET /repos/{owner}/{repo} for .default_branch.
+  # That is one extra call, and it buys the only thing that keeps the other
+  # two honest: GET /repos/{o}/{r}/rules/branches/<anything> answers `[]` with
+  # exit 0 for a branch that does not exist, exactly as it does for a real
+  # branch carrying no rules. Without asking what the default branch is, a
+  # repo whose default is `master` gets told `main` is unprotected — a
+  # CI-blocking claim about a branch it does not have. Following the actual
+  # default branch is a separate, engine-side change ({default_branch} in
+  # check.path, resolved once); until then these rules read `main` and say so
+  # when that is not the branch that matters.
+  #
   # Rulesets express "admins cannot bypass this" as an empty `bypass_actors`
   # list on the ruleset itself, which is a second call per ruleset
   # (GET /repos/{owner}/{repo}/rulesets/{id}) and, unlike the two rules below
@@ -938,6 +949,15 @@ rules:
       cmd: |
         slug="$(git remote get-url origin \
           | sed -e 's|^git@github.com:||' -e 's|^https://github.com/||' -e 's|\.git$||')"
+        default="$(gh api "repos/$slug" --jq '.default_branch' 2>/dev/null)" || default=""
+        if [ -z "$default" ]; then
+          echo "could not read repos/$slug — check gh auth, and that origin names a repository you can read."
+          exit 1
+        fi
+        if [ "$default" != "main" ]; then
+          echo "the default branch is $default, not main; this rule only reads main, so protection on $default is unverified."
+          exit 1
+        fi
         classic="$(gh api "repos/$slug/branches/main/protection" 2>/dev/null)" || classic=""
         if [ -n "$classic" ] \
           && [ "$(jq -r '.enforce_admins.enabled' <<<"$classic")" = "true" ]; then
@@ -949,7 +969,7 @@ rules:
             echo "main has classic branch protection but enforce_admins is off, so admins bypass every rule on it."
             exit 1
           fi
-          echo "could not read repos/$slug/rules/branches/main — check gh auth, and that the default branch is named main."
+          echo "could not read repos/$slug/rules/branches/main, though repos/$slug itself reads fine — retry, or check gh auth."
           exit 1
         fi
         ids="$(jq -r '[.[] | select(.type | IN("pull_request", "non_fast_forward",
@@ -999,6 +1019,15 @@ rules:
       cmd: |
         slug="$(git remote get-url origin \
           | sed -e 's|^git@github.com:||' -e 's|^https://github.com/||' -e 's|\.git$||')"
+        default="$(gh api "repos/$slug" --jq '.default_branch' 2>/dev/null)" || default=""
+        if [ -z "$default" ]; then
+          echo "could not read repos/$slug — check gh auth, and that origin names a repository you can read."
+          exit 1
+        fi
+        if [ "$default" != "main" ]; then
+          echo "the default branch is $default, not main; this rule only reads main, so protection on $default is unverified."
+          exit 1
+        fi
         rules="$(gh api "repos/$slug/rules/branches/main" 2>/dev/null)" || rules=""
         if [ -n "$rules" ] \
           && jq -e 'any(.[]; .type == "required_linear_history")' <<<"$rules" >/dev/null; then
@@ -1010,7 +1039,7 @@ rules:
           exit 0
         fi
         if [ -z "$rules" ]; then
-          echo "could not read repos/$slug/rules/branches/main — check gh auth, and that the default branch is named main."
+          echo "could not read repos/$slug/rules/branches/main, though repos/$slug itself reads fine — retry, or check gh auth."
           exit 1
         fi
         echo "main does not require linear history: no required_linear_history ruleset rule, and classic protection does not require it either."
@@ -1037,6 +1066,15 @@ rules:
       cmd: |
         slug="$(git remote get-url origin \
           | sed -e 's|^git@github.com:||' -e 's|^https://github.com/||' -e 's|\.git$||')"
+        default="$(gh api "repos/$slug" --jq '.default_branch' 2>/dev/null)" || default=""
+        if [ -z "$default" ]; then
+          echo "could not read repos/$slug — check gh auth, and that origin names a repository you can read."
+          exit 1
+        fi
+        if [ "$default" != "main" ]; then
+          echo "the default branch is $default, not main; this rule only reads main, so protection on $default is unverified."
+          exit 1
+        fi
         rules="$(gh api "repos/$slug/rules/branches/main" 2>/dev/null)" || rules=""
         if [ -n "$rules" ] \
           && jq -e 'any(.[]; .type == "non_fast_forward")' <<<"$rules" >/dev/null; then
@@ -1048,7 +1086,7 @@ rules:
           exit 0
         fi
         if [ -z "$rules" ]; then
-          echo "could not read repos/$slug/rules/branches/main — check gh auth, and that the default branch is named main."
+          echo "could not read repos/$slug/rules/branches/main, though repos/$slug itself reads fine — retry, or check gh auth."
           exit 1
         fi
         echo "main allows force pushes: no non_fast_forward ruleset rule, and classic protection does not block them either."

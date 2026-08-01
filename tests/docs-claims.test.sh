@@ -202,6 +202,167 @@ for id in $online_ids; do
     "$(status_of "$ghremote" "$id")"
 done
 
+echo "Testing documented claims — the three branch rules, against a stubbed gh"
+
+# The three branch rules are `command` checks that shell out to `gh`, so the
+# audit cannot run them here: they are gated on `online: true`, and the block
+# above proves they skip under --offline. Their *cmd* can still be run, from a
+# scenario repo, with a `gh` that answers only the endpoints they read out of
+# a directory of canned bodies. Offline, no credentials, and it exercises the
+# real rule text straight out of the manifest rather than a copy of it.
+readonly STUB_BIN="$WORK/bin"
+mkdir -p "$STUB_BIN"
+
+# `gh api <path> [--jq expr]`, answered from $GH_STUB/<path, slashes to _>.
+# A path with no file behind it is a 404: nothing on stdout, exit 1 — which is
+# what the real gh gives these rules for a repo, a branch, or a ruleset they
+# cannot see.
+cat >"$STUB_BIN/gh" <<'STUB'
+#!/usr/bin/env bash
+[ "${1:-}" = "api" ] || { echo "stub gh: only 'gh api' is stubbed: $*" >&2; exit 2; }
+path="$2"
+shift 2
+expr="."
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --jq)
+      expr="$2"
+      shift 2
+      ;;
+    *) shift ;;
+  esac
+done
+file="$GH_STUB/${path//\//_}"
+[ -f "$file" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+jq -r "$expr" <"$file"
+STUB
+chmod +x "$STUB_BIN/gh"
+
+SCENARIO_DIR=""  # nosemgrep: constant-should-be-readonly -- reset per scenario
+SCENARIO_STUB="" # nosemgrep: constant-should-be-readonly -- reset per scenario
+
+# scenario <name>: a git repo whose origin is https://github.com/ccg/<name>,
+# and an empty set of canned API bodies for it.
+scenario() {
+  SCENARIO_DIR="$WORK/scenario-$1"
+  SCENARIO_STUB="$WORK/scenario-$1.gh"
+  mkdir -p "$SCENARIO_DIR" "$SCENARIO_STUB"
+  git -C "$SCENARIO_DIR" init -q
+  git -C "$SCENARIO_DIR" remote add origin "https://github.com/ccg/$1.git"
+}
+
+# api <path> <body>: what the stub returns for that path in this scenario.
+api() {
+  printf '%s\n' "$2" >"$SCENARIO_STUB/${1//\//_}"
+}
+
+RULE_RC=0   # nosemgrep: constant-should-be-readonly -- set by run_rule
+RULE_OUT="" # nosemgrep: constant-should-be-readonly -- set by run_rule
+
+# run_rule <id>: the rule's own cmd, from the scenario repo, exactly the way
+# _ccg_check_command runs it — plain `bash -c`, stderr folded into stdout.
+run_rule() {
+  local cmd
+  cmd="$(id="$1" yq -r '.rules[] | select(.id == strenv(id)) | .check.cmd' "$BASELINE/core.yaml")"
+  RULE_RC=0
+  RULE_OUT="$(cd "$SCENARIO_DIR" &&
+    PATH="$STUB_BIN:$PATH" GH_STUB="$SCENARIO_STUB" bash -c "$cmd" 2>&1)" || RULE_RC=$?
+}
+
+says() {
+  case "$RULE_OUT" in
+    *"$1"*) echo yes ;;
+    *) echo no ;;
+  esac
+}
+
+# A default branch that is not `main`. Measured against torvalds/linux:
+# `rules/branches/main` answers `[]` with exit 0 for a branch that does not
+# exist, so "the list came back empty" cannot be read as "no such branch" —
+# the rules have to ask what the default branch is.
+scenario master-default
+api "repos/ccg/master-default" '{"default_branch": "master"}'
+api "repos/ccg/master-default/rules/branches/main" '[]'
+
+readonly WRONG_DEFAULT="the default branch is master, not main; this rule only reads main, so protection on master is unverified."
+run_rule gh.linear-history
+claim references/github.md "$WRONG_DEFAULT" "$WRONG_DEFAULT" "$RULE_OUT"
+
+for id in gh.branch-protection gh.linear-history gh.no-force-push; do
+  run_rule "$id"
+  assert_eq "[references/github.md] $id fails on a repo whose default branch is not main" \
+    "1" "$RULE_RC"
+  assert_eq "[references/github.md] $id names the real default branch" \
+    "$WRONG_DEFAULT" "$RULE_OUT"
+  # The bar for that detail: it must not assert anything at all about a
+  # branch the repository does not have.
+  for falsehood in "main is unprotected" "does not require linear history" \
+    "allows force pushes" "could not read"; do
+    assert_eq "[references/github.md] $id claims nothing about a missing main: '$falsehood'" \
+      "no" "$(says "$falsehood")"
+  done
+done
+
+# A repo the caller cannot read at all — a dead remote, a typo, no auth.
+# Every one of the three has to say so rather than guess at protection.
+scenario ghost
+for id in gh.branch-protection gh.linear-history gh.no-force-push; do
+  run_rule "$id"
+  assert_eq "[references/github.md] $id fails on an unreadable repository" "1" "$RULE_RC"
+  assert_eq "[references/github.md] $id names the repository it could not read" \
+    "yes" "$(says "could not read repos/ccg/ghost —")"
+done
+
+# Ruleset-protected, the shape 12 of 16 CCG-Labs repos are in. The ruleset
+# body below is a real `GET /repos/{o}/{r}/rulesets/{id}` response with its
+# rule list trimmed; the two variants after it are derived from it with jq.
+scenario ruleset-protected
+readonly REAL_RULESET='{"id":42,"name":"Protect Main","target":"branch","source_type":"Repository","source":"ccg/ruleset-protected","enforcement":"active","bypass_actors":[],"conditions":{"ref_name":{"exclude":[],"include":["~DEFAULT_BRANCH"]}},"rules":[{"type":"deletion"},{"type":"non_fast_forward"},{"type":"pull_request"}]}'
+api "repos/ccg/ruleset-protected" '{"default_branch": "main"}'
+api "repos/ccg/ruleset-protected/rules/branches/main" \
+  '[{"type":"deletion","ruleset_id":42},{"type":"non_fast_forward","ruleset_id":42},{"type":"pull_request","ruleset_id":42}]'
+api "repos/ccg/ruleset-protected/rulesets/42" "$REAL_RULESET"
+
+run_rule gh.branch-protection
+assert_eq "gh.branch-protection passes on an empty bypass_actors list" "0" "$RULE_RC"
+run_rule gh.no-force-push
+assert_eq "gh.no-force-push passes on a non_fast_forward ruleset rule" "0" "$RULE_RC"
+
+# A named bypass actor is a finding, and the rule has to name the ruleset.
+api "repos/ccg/ruleset-protected/rulesets/42" \
+  "$(jq -c '.bypass_actors = [{"actor_id": 1, "actor_type": "OrganizationAdmin", "bypass_mode": "always"}]' <<<"$REAL_RULESET")"
+run_rule gh.branch-protection
+assert_eq "gh.branch-protection fails on a named bypass actor" "1" "$RULE_RC"
+assert_eq "gh.branch-protection names the bypassable ruleset" "yes" "$(says "Protect Main")"
+
+# Classic protection alone still answers all three without a ruleset.
+scenario classic-protected
+api "repos/ccg/classic-protected" '{"default_branch": "main"}'
+api "repos/ccg/classic-protected/rules/branches/main" '[]'
+api "repos/ccg/classic-protected/branches/main/protection" \
+  '{"enforce_admins": {"enabled": true}, "required_linear_history": {"enabled": true}, "allow_force_pushes": {"enabled": false}}'
+for id in gh.branch-protection gh.linear-history gh.no-force-push; do
+  run_rule "$id"
+  assert_eq "$id passes on classic protection alone" "0" "$RULE_RC"
+done
+
+# ...and a genuinely unprotected repo still fails, with the detail that says so.
+scenario unprotected
+api "repos/ccg/unprotected" '{"default_branch": "main"}'
+api "repos/ccg/unprotected/rules/branches/main" '[]'
+run_rule gh.branch-protection
+assert_eq "gh.branch-protection fails on a genuinely unprotected main" "1" "$RULE_RC"
+assert_eq "gh.branch-protection says main is unprotected when main exists and is not" \
+  "yes" "$(says "main is unprotected")"
+run_rule gh.linear-history
+assert_eq "gh.linear-history fails on a genuinely unprotected main" "1" "$RULE_RC"
+assert_eq "gh.linear-history says so of a main that exists" \
+  "yes" "$(says "main does not require linear history")"
+run_rule gh.no-force-push
+assert_eq "gh.no-force-push fails on a genuinely unprotected main" "1" "$RULE_RC"
+assert_eq "gh.no-force-push says so of a main that exists" \
+  "yes" "$(says "main allows force pushes")"
+
 echo "Testing documented claims — severities the reference files state"
 
 claim references/github.md '- `gh.branch-protection`. The assertion is right for both mechanisms' \
