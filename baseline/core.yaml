@@ -1,7 +1,7 @@
 # CCG Labs baseline — stack-independent rules.
-# Expanded in plan 2. These two exist so the engine has something real to run.
 version: 1
 rules:
+  # --- docs ---
   - id: docs.readme
     category: docs
     severity: required
@@ -14,6 +14,21 @@ rules:
       dest: README.md
     rationale: "A repo with no README is undocumented by definition."
 
+  # Coupled to assets/core/README.md: the placeholder line copy_asset scaffolds
+  # in must match this grep string exactly, or this rule can never fail
+  # against a freshly scaffolded repo (or never pass against an edited one).
+  # file_matches has no negation, so "still the untouched template" has to be
+  # expressed as a command check instead.
+  - id: docs.readme-not-placeholder
+    category: docs
+    severity: recommended
+    check:
+      type: command
+      cmd: '! grep -qF "TODO: describe this project" README.md'
+    rationale: >-
+      A scaffolded README that still says TODO is worse than none: it looks
+      documented to anyone scanning the repo list and answers nothing.
+
   - id: docs.license
     category: docs
     severity: recommended
@@ -24,3 +39,63 @@ rules:
       type: manual
       text: "Add a LICENSE file. MIT unless the client contract says otherwise."
     rationale: "Unlicensed code is legally unusable by anyone who finds it."
+
+  - id: docs.contributing
+    category: docs
+    severity: recommended
+    check:
+      type: file_exists
+      path: CONTRIBUTING.md
+    remedy:
+      type: copy_asset
+      src: core/CONTRIBUTING.md
+      dest: CONTRIBUTING.md
+    rationale: >-
+      Without a stated contribution process, every external PR starts with
+      a back-and-forth over branch naming, commit style, and review
+      expectations instead of the actual change.
+
+  - id: docs.security-policy
+    category: docs
+    severity: required
+    check:
+      type: file_exists
+      path: SECURITY.md
+    remedy:
+      type: copy_asset
+      src: core/SECURITY.md
+      dest: SECURITY.md
+    rationale: >-
+      With no SECURITY.md, a researcher who finds a real vulnerability has
+      no private channel to report it and defaults to a public issue —
+      the worst possible disclosure for both the client and CCG Labs.
+
+  - id: docs.pr-template
+    category: docs
+    severity: recommended
+    check:
+      type: file_exists
+      path: .github/pull_request_template.md
+    remedy:
+      type: copy_asset
+      src: core/pull_request_template.md
+      dest: .github/pull_request_template.md
+    rationale: >-
+      Reviewers spend their first pass reconstructing what changed and why
+      when a PR shows up with an empty description; a template makes that
+      context part of opening the PR instead of an afterthought.
+
+  - id: docs.issue-template
+    category: docs
+    severity: recommended
+    check:
+      type: file_exists
+      path: .github/ISSUE_TEMPLATE/bug_report.md
+    remedy:
+      type: copy_asset
+      src: core/issue_template_bug.md
+      dest: .github/ISSUE_TEMPLATE/bug_report.md
+    rationale: >-
+      A bug report with no repro steps or environment details bounces back
+      to the reporter for clarification before anyone can act on it,
+      turning one triage pass into two.

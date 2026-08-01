@@ -16,7 +16,9 @@ source "$SCRIPT_DIR/../bin/lib/manifest.sh"
 echo "Testing load_rules and validate_rules"
 
 rules="$(load_rules "$BASELINE")"
-assert_eq "core.yaml loads two rules" "2" "$(jq 'length' <<<"$rules")"
+# Was 2 when core.yaml held only docs.readme and docs.license; baseline core
+# plan 2 filled out the rest of the docs category to 7 rules total.
+assert_eq "core.yaml loads seven rules" "7" "$(jq 'length' <<<"$rules")"
 assert_eq "core rules are tagged core" "core" "$(jq -r '.[0].stack' <<<"$rules")"
 assert_eq "first rule id" "docs.readme" "$(jq -r '.[0].id' <<<"$rules")"
 

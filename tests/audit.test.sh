@@ -41,18 +41,25 @@ ok="$(run_audit "$DATA/compliant")"
 assert_eq "schema version is 1" "1" "$(jq -r .schema <<<"$ok")"
 assert_eq "compliant repo has no required failures" "0" \
   "$(jq -r .score.required.fail <<<"$ok")"
-assert_eq "compliant repo passes one required rule" "1" \
+# The docs category has grown since these two counts were written (baseline
+# core.yaml plan 2): 2 required rules and 5 recommended rules now exist, and
+# the compliant fixture carries every file needed to pass all of them.
+assert_eq "compliant repo passes every required rule" "2" \
   "$(jq -r .score.required.pass <<<"$ok")"
-assert_eq "compliant repo passes one recommended rule" "1" \
+assert_eq "compliant repo passes every recommended rule" "5" \
   "$(jq -r .score.recommended.pass <<<"$ok")"
 assert_eq "no github remote reports null repo" "null" "$(jq -r .repo <<<"$ok")"
 assert_exit_code "compliant repo exits 0" 0 \
   "$AUDIT" --repo "$DATA/compliant" --baseline "$BASELINE" --offline
 
 bad="$(run_audit "$DATA/broken" || true)"
-assert_eq "broken repo fails one required rule" "1" \
+# Same growth as above: the broken fixture (just a bash script, no docs at
+# all) now fails both required docs rules and four of the five recommended
+# ones — docs.readme-not-placeholder passes vacuously since its check only
+# runs `grep` against a README.md that does not exist here.
+assert_eq "broken repo fails every required rule" "2" \
   "$(jq -r .score.required.fail <<<"$bad")"
-assert_eq "broken repo fails one recommended rule" "1" \
+assert_eq "broken repo fails four recommended rules" "4" \
   "$(jq -r .score.recommended.fail <<<"$bad")"
 assert_eq "broken repo detects the bash stack" "bash" \
   "$(jq -r '.stacks[0]' <<<"$bad")"
