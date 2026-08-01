@@ -506,10 +506,16 @@ rules:
   # forces the check to answer for the repo's own rules only — verified to
   # still return 0 for a committed .gitignore and for a parent-directory
   # pattern, and to override a global OR system core.excludesFile (`-c`
-  # outranks both). It does not and cannot see .git/info/exclude — that file
-  # is a real, working exclusion for this checkout, but it is untracked and
-  # local-only, so it is the same false-green risk under a different name;
-  # documented as a known limit in the rationale below, not fixed here.
+  # outranks both). What it does NOT exclude is .git/info/exclude: that file
+  # is per-repo rather than config-based, so `-c core.excludesFile` has no
+  # effect on it and `git check-ignore` still honours it. Measured — a repo
+  # whose only protection is a .git/info/exclude line reports **pass**. The
+  # limit is therefore not that this rule cannot see that protection; it is
+  # that it cannot *distinguish* it from a committed .gitignore, so the one
+  # case that is local-only and does not travel with a clone reads exactly
+  # like the one that does. Documented as a known limit in the rationale
+  # below, not fixed here — git offers no way to ask check-ignore which
+  # source matched without also asking it to print the match.
   #
   # Outside a git repository the check exits 128 ("fatal: not a git
   # repository"), not the ordinary 1 a plain "not ignored" answer would
@@ -530,7 +536,16 @@ rules:
     applies_when: {path_exists: .git}
     check:
       type: command
-      cmd: 'git -c core.excludesFile=/dev/null check-ignore -q .claude/settings.local.json'
+      cmd: |
+        rc=0
+        git -c core.excludesFile=/dev/null check-ignore -q .claude/settings.local.json || rc=$?
+        if [ "$rc" -eq 0 ]; then exit 0; fi
+        if [ "$rc" -eq 1 ]; then
+          echo ".claude/settings.local.json is not covered by this repo's own ignore rules — add it to .gitignore."
+          exit 1
+        fi
+        echo "git check-ignore exited $rc — could not answer whether .claude/settings.local.json is ignored."
+        exit 1
     remedy:
       type: manual
       text: >-
@@ -583,23 +598,33 @@ rules:
   #
   # The engine reads the slug strictly from `origin` (_ccg_repo_slug in
   # bin/ccg-audit). gh does not: left to itself it resolves `upstream` ahead
-  # of `origin`, and honors a GH_REPO in the environment ahead of both. That
-  # is the standard remote layout of any contributor's fork clone, so a bare
-  # `gh repo edit --enable-squash-merge` would audit the fork and then PATCH
-  # the parent — a repository the audit never looked at — while the
-  # /ccg:fix-repo confirmation prompt shows a command naming no repository at
-  # all. Verified against the live API:
+  # of `origin`. That is the standard remote layout of any contributor's fork
+  # clone, so a bare `gh repo edit --enable-squash-merge` would audit the fork
+  # and then PATCH the parent — a repository the audit never looked at —
+  # while the /ccg:fix-repo confirmation prompt shows a command naming no
+  # repository at all. Verified against the live API:
   #
   #   origin=CCG-Labs/ccg-best-practices-claude-plugin, upstream=cli/cli
   #   $ gh api repos/{owner}/{repo} --jq .full_name   ->  cli/cli
   #
-  # GH_REPO is not the fix. `GH_REPO=<url> gh api repos/{owner}/{repo}`
-  # resolves correctly, but `GH_REPO=<url> gh repo edit` silently ignores the
-  # URL and falls back to upstream resolution — the two subcommands disagree,
-  # and the failure is silent in the direction that writes to the wrong repo.
-  # Passing the slug positionally (`gh repo edit <slug>`) and interpolating it
-  # into the API path (`gh api repos/<slug>`) is correct for both, for https
-  # and ssh origins alike, and overrides even a hostile inherited GH_REPO.
+  # GH_REPO is not the fix, and not for the reason it is tempting to write
+  # down. The two subcommands disagree about it: `gh api` honours GH_REPO
+  # when expanding {owner}/{repo}, while `gh repo view`/`gh repo edit` ignore
+  # it outright — neither registers a --repo flag at all, they take the
+  # target as a positional argument. Measured, in a clone whose only remote
+  # is origin=CCG-Labs/ccg-best-practices-claude-plugin:
+  #
+  #   $ GH_REPO=cli/cli gh api repos/{owner}/{repo} --jq .full_name
+  #   cli/cli
+  #   $ GH_REPO=cli/cli gh repo view --json nameWithOwner
+  #   {"nameWithOwner":"CCG-Labs/ccg-best-practices-claude-plugin"}
+  #
+  # So GH_REPO cannot be used to steer both halves of this category, and
+  # setting it would redirect the `gh api` remedies while leaving the
+  # `gh repo edit` ones on gh's own remote resolution. Passing the slug
+  # positionally (`gh repo edit <slug>`) and interpolating it into the API
+  # path (`gh api repos/<slug>`) is correct for both, for https and ssh
+  # origins alike, and overrides even a hostile inherited GH_REPO.
   #
   # The sed pipeline is deliberately character-for-character the same
   # transformation _ccg_repo_slug performs, so remedy and check can never
@@ -608,9 +633,26 @@ rules:
   # remedy.cmd is a lone string with nowhere to share a helper; the engine
   # substituting {owner_repo} into remedy.cmd the way it already does for
   # check.path would remove the duplication, but that is engine work for a
-  # later plan. An origin that is missing or not a GitHub URL yields an empty
-  # or unstripped slug and gh exits non-zero, so the remedy fails loudly
-  # rather than writing somewhere unintended.
+  # later plan.
+  #
+  # An origin that is missing or not a GitHub URL yields an empty or
+  # unstripped slug, and the two halves of this category then behave
+  # DIFFERENTLY — do not assume either one fails loudly:
+  #
+  #   gh api "repos/"        404s and exits non-zero. Loud, as intended.
+  #   gh repo edit ""        treats the empty positional as ABSENT and falls
+  #                          back to gh's own remote resolution, exiting 0
+  #                          against whatever gh picks — which on a fork
+  #                          clone is `upstream`. Measured with `gh repo
+  #                          view ""`, which resolves and exits 0 exactly
+  #                          like the bare form.
+  #
+  # So the three `gh api` remedies are safe against an empty slug and the
+  # eight `gh repo edit` ones are not. Neither is reachable from a normal
+  # /ccg:fix-repo run — applies_when.remote already skips every rule here
+  # when the engine could not derive a slug from origin, and the engine and
+  # the remedies derive it the same way — but a remedy copy-pasted into a
+  # shell by hand has no such gate.
 
   # The merge-method quartet (squash-only, squash-enabled, rebase-disabled,
   # delete-branch-on-merge) is deliberately four rules rather than one

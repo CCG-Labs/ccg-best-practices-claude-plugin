@@ -88,8 +88,8 @@ letting `gh` work it out is wrong.
 
 The engine reads the slug strictly from `origin` (`_ccg_repo_slug` in
 `bin/ccg-audit`). `gh` does not. Left to itself `gh` resolves `upstream` ahead
-of `origin`, and honors a `GH_REPO` in the environment ahead of both. That is
-the ordinary remote layout of any contributor's fork clone:
+of `origin`. That is the ordinary remote layout of any contributor's fork
+clone:
 
 ```
 $ git remote add origin   https://github.com/CCG-Labs/ccg-best-practices-claude-plugin.git
@@ -103,10 +103,25 @@ write to the parent — a repository the audit never examined — and the
 `/ccg:fix-repo` confirmation prompt would show a command that names no
 repository at all, giving the operator nothing to catch it with.
 
-**`GH_REPO` is not the fix.** `GH_REPO=<url> gh api repos/{owner}/{repo}`
-resolves correctly, but `GH_REPO=<url> gh repo edit` silently ignores the URL
-and falls back to upstream resolution. The two subcommands disagree, and they
-disagree silently in the direction that writes to the wrong repository.
+**`GH_REPO` is not the fix**, and the reason is not the one it is tempting to
+write down. `GH_REPO` is not a general override that `gh` honours ahead of
+both remotes: `gh api` reads it when expanding `{owner}/{repo}`, and
+`gh repo view` / `gh repo edit` ignore it outright. Neither of those two
+subcommands registers a `--repo` flag at all — they take the target as a
+positional argument, and `GH_REPO` never enters into it. Measured in a clone
+whose only remote is `origin`:
+
+```
+$ GH_REPO=cli/cli gh api repos/{owner}/{repo} --jq .full_name
+cli/cli
+$ GH_REPO=cli/cli gh repo view --json nameWithOwner
+{"nameWithOwner":"CCG-Labs/ccg-best-practices-claude-plugin"}
+```
+
+So the two halves of this category cannot be steered by one variable. Setting
+`GH_REPO` would redirect the three `gh api` remedies and leave the eight
+`gh repo edit` ones on `gh`'s own remote resolution — a disagreement that is
+silent in the direction that writes to the wrong repository.
 
 What every remedy here does instead is re-derive the slug from `origin` with
 character-for-character the same transformation `_ccg_repo_slug` performs, and

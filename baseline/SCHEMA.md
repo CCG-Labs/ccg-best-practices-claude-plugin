@@ -301,12 +301,28 @@ Three constraints that are not visible in the tables above, each one learned
 by writing `baseline/core.yaml` and each one capable of producing a rule that
 scores green while asserting nothing.
 
-### Negative assertions need a `command` check
+### Negative assertions on plain text need a `command` check
 
-`file_matches` can only say "this pattern is present". There is no `not` key,
-no `expect: false` for `pattern`, and no way to invert a `query`. Every "must
-not contain" rule is therefore a `command` check whose `cmd` does the
-negation in the shell:
+**A structured target does not need one.** `query` + `expect` compares the
+query's output against a literal, so the negative assertion is just the other
+literal — no shell, no inversion. Verified against `{"private": false}` and
+`{"private": true}`:
+
+```yaml
+check: {type: file_matches, path: package.json, query: .private, expect: "false"}
+```
+
+passes on the first and fails on the second, with the honest detail
+`package.json: .private is true, want false`. **This is the preferred shape
+for any `*.json` or YAML target** — reach for it before writing shell. The
+same works for "this key must be absent" (`query: '.scripts.postinstall //
+empty', expect: ""`) and for anything else `jq`/`yq` can reduce to a string.
+
+The gap is `pattern`, which only ever says "this regex is present": there is
+no `not` key and no `expect: false` for it (`expect` alongside `pattern` is a
+load-time error, because the run time never reads it). So a "must not
+contain" rule **against a plain-text target** is a `command` check whose
+`cmd` does the negation in the shell:
 
 ```yaml
 check:
@@ -319,9 +335,13 @@ check:
 ```
 
 Prefer this explicit `if`/`exit 1` form over a bare `! grep -q ...` when the
-rule has something to say. A leading `!` gives the operator a `fail` with no
-detail; the `if` form prints the finding, and stdout is what lands in
-`results[].detail`.
+rule has something to say. A bare `!` inverts the exit status and prints
+nothing, so the operator gets `detail: "exit 1, want 0: "` — technically
+non-empty, and useless: it names neither the file nor the reason. The `if`
+form prints the finding, and stdout is what lands in `results[].detail`.
+Every `command` check in `baseline/core.yaml` follows this; the CI rules in
+particular loop over the workflow files and name the offending one, because
+they are the rules most likely to be the thing blocking someone's build.
 
 The same applies to "no file under this glob contains X", which cannot be a
 `file_matches` at all — it is a `command` that iterates.
@@ -379,10 +399,19 @@ worth knowing before writing one:
   `expect: false` reaches the run time as a JSON boolean, and the run time
   reads it with `jq -r '.check.expect // ""'` — where `//` treats `false` as
   absent. `expect: false` therefore becomes `expect: ""` in silence, and the
-  rule passes only when the API returns nothing. `expect: "false"` is the
-  assertion you mean. (`expect: true` happens to survive, because `//` only
-  discards `false` and `null` — so the trap fires on exactly the half of the
-  boolean rules where a wrong answer is a missed misconfiguration.)
+  rule then passes only when the field is empty — which for a boolean field
+  is never. Measured, an unquoted `expect: false` rule **fails on every
+  repository, including a fully compliant one**: against `{"private":
+  false}` it reports `.private is false, want ` and against `{"private":
+  true}` it reports `.private is true, want `. It does not silently miss a
+  misconfiguration; it fails closed, permanently, with a detail whose `want`
+  is blank — and on a `required` rule that is a CI gate nobody can ever get
+  past, with the only clue being the empty half of one line of output.
+  `expect: "false"` is the assertion you mean. (`expect: true` survives
+  unquoted, because `//` only discards `false` and `null`. That asymmetry is
+  the trap: half your boolean rules tolerate the missing quotes and half are
+  bricked by them, so the habit of omitting them is reinforced right up until
+  it is not.)
 - `expect` defaults to `""`, and `validate_rules` does not require it here
   the way it does for a `file_matches` `query`. Omitting it produces a rule
   that passes only when the field is empty. Write it on every rule.

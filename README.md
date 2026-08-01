@@ -34,11 +34,14 @@ Requires `bash` 4+, `git`, `jq`, `yq` (mikefarah v4), and `gh` for GitHub checks
 Supported platform is Linux with GNU coreutils; the remedy path uses GNU-only
 `realpath -m` and `stat -Lc`, which fail closed elsewhere.
 
-`--offline` skips `gh_api` checks. It does not make the run network-free on
-its own: a `command` check that shells out to `gh`, `npx`, or `npm audit`
-still reaches the network. `--offline` exports `CCG_OFFLINE=1` into every
-`command` check so rule authors can honor it, and rules that touch the
-network are expected to.
+`--offline` skips `gh_api` checks, and skips any rule carrying
+`applies_when: {online: true}`. It does not make the run network-free on its
+own: an ungated `command` check that shells out to `gh`, `npx`, or `npm
+audit` still reaches the network. `--offline` also exports `CCG_OFFLINE=1`
+into every `command` check so a rule author can honor it in the `cmd`, but
+`online: true` is the better tool — a `command` check has no `skip` of its
+own, so one that only reads `CCG_OFFLINE` reports a vacuous `pass` offline
+rather than declining to answer.
 
 A repo-root `.ccgignore` — newline-separated path prefixes, `#` comments
 ignored — keeps fixture data out of stack detection.
@@ -46,13 +49,13 @@ ignored — keeps fixture data out of stack detection.
 ## What the core baseline enforces
 
 [`baseline/core.yaml`](baseline/core.yaml) holds 35 stack-independent rules —
-17 `required`, 18 `recommended` — in four categories. Every rule carries its
+15 `required`, 20 `recommended` — in four categories. Every rule carries its
 own rationale; the summary below is what each category is for.
 
 | Category | Rules | What it covers |
 |---|---|---|
 | `docs` | 8 | README, SECURITY.md, LICENSE, CONTRIBUTING, and the PR and bug-report templates — plus two rules that catch a scaffolded README or SECURITY.md still carrying its placeholder text. |
-| `quality` | 8 | `.gitignore`, `.editorconfig`, pre-commit, Dependabot, and four rules over `.github/workflows/`: CI exists, every workflow declares a top-level `permissions:` block, every `uses:` is pinned to a full commit SHA, and no workflow references static AWS keys. |
+| `quality` | 8 | `.gitignore`, `.editorconfig`, pre-commit, Dependabot, and four rules over `.github/workflows/`: CI exists, no job inherits the default `GITHUB_TOKEN` scope and nothing grants `write-all`, every `uses:` with a ref is pinned to a full commit SHA, and no workflow references static AWS keys. |
 | `agent` | 3 | A committed `CLAUDE.md` and `.claude/settings.json`, and `.claude/settings.local.json` covered by the repo's own ignore rules. |
 | `github` | 16 | Repository settings read through the GitHub API: squash-only merges, branch deletion on merge, auto-merge, wiki and projects off, a description and topics, `main` protected with linear history and no force pushes, and — on public repos only — secret scanning, push protection, and private vulnerability reporting. |
 
