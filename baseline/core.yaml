@@ -418,3 +418,367 @@ rules:
       protection coming from .git/info/exclude, which works for this
       checkout but is untracked and invisible to the next person who clones
       the repo — a known limit of git check-ignore itself.
+
+  # --- github ---
+  #
+  # Every rule below is a gh_api check, and no test in this repo exercises a
+  # single one of them: the suite always runs --offline, where gh_api reports
+  # skip by construction. That means nothing downstream catches a wrong
+  # `path` or a wrong `jq` — a mistake surfaces at run time as a `fail` that
+  # reads exactly like a legitimate finding about the user's repository. Each
+  # rule's API path and response shape was therefore verified against the
+  # live GitHub REST documentation while it was written, and the doc URL is
+  # recorded beside it in references/github.md. Re-verify there before
+  # editing any path or jq expression here.
+  #
+  # `expect` is written out on every one. validate_rules does not require it
+  # for gh_api (unlike file_matches + query), and omitting it silently
+  # compares the API's answer against "" — a rule that passes only when the
+  # field is empty, which is never the assertion anyone means.
+  #
+  # All sixteen carry applies_when: {remote: github}, because gh_api against
+  # a repo with no GitHub origin has nothing to ask. The three secret- and
+  # vulnerability-related rules at the bottom additionally carry
+  # visibility: public — the precondition that exists specifically so they do
+  # not become permanent false failures on private repos, where the features
+  # they check are either unavailable or licensed separately.
+
+  # The merge-method quartet (squash-only, squash-enabled, rebase-disabled,
+  # delete-branch-on-merge) is deliberately four rules rather than one
+  # compound check: each maps to a single boolean on GET /repos, so each can
+  # report the one setting that is wrong and each gets a remedy that flips
+  # exactly that setting and nothing else.
+  - id: gh.squash-only
+    category: github
+    severity: required
+    applies_when: {remote: github}
+    check:
+      type: gh_api
+      path: repos/{owner_repo}
+      jq: .allow_merge_commit
+      expect: "false"
+    remedy:
+      type: command
+      cmd: 'gh repo edit --enable-merge-commit=false'
+    rationale: >-
+      Merge commits interleave every branch's intermediate commits into main,
+      so `git log` stops being a list of changes and `git bisect` starts
+      landing on commits that never built. One squashed commit per PR keeps
+      history linear and makes a revert a single revert.
+
+  - id: gh.squash-enabled
+    category: github
+    severity: required
+    applies_when: {remote: github}
+    check:
+      type: gh_api
+      path: repos/{owner_repo}
+      jq: .allow_squash_merge
+      expect: "true"
+    remedy:
+      type: command
+      cmd: 'gh repo edit --enable-squash-merge'
+    rationale: >-
+      Disabling merge commits without enabling squash leaves a repo whose
+      only permitted merge method may be rebase, or none at all — the Merge
+      button greys out and every PR has to be landed by hand from the command
+      line, which is how direct pushes to main start.
+
+  - id: gh.rebase-disabled
+    category: github
+    severity: recommended
+    applies_when: {remote: github}
+    check:
+      type: gh_api
+      path: repos/{owner_repo}
+      jq: .allow_rebase_merge
+      expect: "false"
+    remedy:
+      type: command
+      cmd: 'gh repo edit --enable-rebase-merge=false'
+    rationale: >-
+      Rebase-merge replays every commit of the branch onto main individually,
+      which reintroduces the same "twelve WIP commits in the log" problem
+      squash exists to solve, and the replayed commits carry new SHAs that no
+      longer match anything reviewed in the PR.
+
+  - id: gh.delete-branch-on-merge
+    category: github
+    severity: required
+    applies_when: {remote: github}
+    check:
+      type: gh_api
+      path: repos/{owner_repo}
+      jq: .delete_branch_on_merge
+      expect: "true"
+    remedy:
+      type: command
+      cmd: 'gh repo edit --delete-branch-on-merge'
+    rationale: >-
+      Merged branches that linger make the branch list useless within a
+      quarter, and a stale branch is an invitation to branch from the wrong
+      base months later.
+
+  - id: gh.auto-merge
+    category: github
+    severity: recommended
+    applies_when: {remote: github}
+    check:
+      type: gh_api
+      path: repos/{owner_repo}
+      jq: .allow_auto_merge
+      expect: "true"
+    remedy:
+      type: command
+      cmd: 'gh repo edit --enable-auto-merge'
+    rationale: >-
+      Without auto-merge, an approved PR waits for a human to come back and
+      press the button after CI goes green, so the gap between "ready" and
+      "merged" is however long the author is away — and the longer it sits
+      the more likely it is to need a rebase it did not need at approval.
+
+  - id: gh.update-branch
+    category: github
+    severity: recommended
+    applies_when: {remote: github}
+    check:
+      type: gh_api
+      path: repos/{owner_repo}
+      jq: .allow_update_branch
+      expect: "true"
+    remedy:
+      type: command
+      cmd: 'gh repo edit --allow-update-branch'
+    rationale: >-
+      A branch that is behind main was tested against code that no longer
+      exists. Without the Update branch button, bringing it current means a
+      local fetch-merge-push round trip, so in practice people skip it and
+      merge on a stale green check.
+
+  - id: gh.wiki-disabled
+    category: github
+    severity: recommended
+    applies_when: {remote: github}
+    check:
+      type: gh_api
+      path: repos/{owner_repo}
+      jq: .has_wiki
+      expect: "false"
+    remedy:
+      type: command
+      cmd: 'gh repo edit --enable-wiki=false'
+    rationale: >-
+      An enabled wiki is a second place documentation can live that is not
+      versioned with the code, not reviewed, and not visible in a diff — so
+      it drifts out of date and then contradicts the README, and nobody can
+      tell which one is current.
+
+  - id: gh.projects-disabled
+    category: github
+    severity: recommended
+    applies_when: {remote: github}
+    check:
+      type: gh_api
+      path: repos/{owner_repo}
+      jq: .has_projects
+      expect: "false"
+    remedy:
+      type: command
+      cmd: 'gh repo edit --enable-projects=false'
+    rationale: >-
+      A repo-scoped project board fragments planning away from wherever the
+      team actually tracks work, and an empty one on a public repo signals an
+      abandoned process to anyone evaluating the project.
+
+  # description and topics get no command remedy: the correct value is
+  # editorial, and a remedy that filled in a generic string would satisfy the
+  # check while leaving the repo exactly as unfindable as it was. A manual
+  # remedy also makes remedy_available false, so /ccg:fix-repo cannot invent
+  # one unattended.
+  - id: gh.description-set
+    category: github
+    severity: recommended
+    applies_when: {remote: github}
+    check:
+      type: gh_api
+      path: repos/{owner_repo}
+      jq: '(.description // "") | length > 0'
+      expect: "true"
+    remedy:
+      type: manual
+      text: >-
+        Set a one-sentence repository description that says what this project
+        is: gh repo edit --description "..."
+    rationale: >-
+      The description is the only text shown next to the repo in an
+      organization's repository list and in search results, so without one a
+      reader has to clone the repo or open the README to learn whether this
+      is the thing they were looking for.
+
+  - id: gh.topics-set
+    category: github
+    severity: recommended
+    applies_when: {remote: github}
+    check:
+      type: gh_api
+      path: repos/{owner_repo}
+      jq: '(.topics | length) > 0'
+      expect: "true"
+    remedy:
+      type: manual
+      text: >-
+        Add topics describing the stack and domain:
+        gh repo edit --add-topic typescript --add-topic aws
+    rationale: >-
+      Topics are how anyone finds "all our Terraform repos" or "everything
+      that touches billing" across an org. Without them the only discovery
+      mechanism left is remembering the repository's name.
+
+  # These three all read GET /repos/{owner}/{repo}/branches/main/protection,
+  # which returns 404 when main is not protected at all. gh exits non-zero on
+  # a 404 and the engine reports that as `fail` — the right verdict, but the
+  # detail reads "gh api ... failed (exit 1)" rather than "main is
+  # unprotected", so all three fail together with a message about the API
+  # call instead of about the branch. That is expected; see
+  # references/github.md before debugging it as a broken rule.
+  #
+  # None of the three gets a command remedy, and that is a deliberate
+  # widening of the plan's instruction for gh.branch-protection alone.
+  # PUT /repos/{owner}/{repo}/branches/{branch}/protection is a full
+  # replacement, not a patch: required_status_checks, enforce_admins,
+  # required_pull_request_reviews and restrictions are all required body
+  # parameters, so a remedy that flipped required_linear_history on its own
+  # would send nulls for the rest and silently delete whatever protection the
+  # repo already had. Branch protection is shared, hard-to-reverse state and
+  # belongs behind a human-confirmed step after CI has proven itself on the
+  # default branch; a manual remedy keeps remedy_available false so
+  # /ccg:fix-repo never applies any of them unattended.
+  - id: gh.branch-protection
+    category: github
+    severity: required
+    applies_when: {remote: github}
+    check:
+      type: gh_api
+      path: repos/{owner_repo}/branches/main/protection
+      jq: .enforce_admins.enabled
+      expect: "true"
+    remedy:
+      type: manual
+      text: >-
+        Protect main and tick "Do not allow bypassing the above settings"
+        (enforce_admins). See references/github.md for the full ruleset and
+        for why this one is applied by hand.
+    rationale: >-
+      Without enforce_admins every other branch rule is advisory: admins
+      bypass required reviews and required status checks by default, so the
+      CI gate is theater for exactly the accounts most able to break main at
+      2am. It also means a rule can go unenforced for years without anyone
+      noticing, because the settings page still shows it as on.
+
+  - id: gh.linear-history
+    category: github
+    severity: required
+    applies_when: {remote: github}
+    check:
+      type: gh_api
+      path: repos/{owner_repo}/branches/main/protection
+      jq: .required_linear_history.enabled
+      expect: "true"
+    remedy:
+      type: manual
+      text: >-
+        Enable "Require linear history" on the main branch protection rule.
+    rationale: >-
+      Disabling merge commits in the repository settings is a preference a
+      contributor can route around; requiring linear history on the branch is
+      the enforcement. Without it one merge commit landed on main
+      reintroduces the tangled history the squash-only policy exists to
+      prevent, and undoing it means rewriting published history.
+
+  - id: gh.no-force-push
+    category: github
+    severity: required
+    applies_when: {remote: github}
+    check:
+      type: gh_api
+      path: repos/{owner_repo}/branches/main/protection
+      jq: .allow_force_pushes.enabled
+      expect: "false"
+    remedy:
+      type: manual
+      text: >-
+        Turn off "Allow force pushes" on the main branch protection rule.
+    rationale: >-
+      A force push to main destroys commits that other clones already have
+      and that no PR records — the one class of git mistake that is not
+      recoverable from the repository itself, only from whoever happens to
+      still have the old objects sitting in a local clone.
+
+  # The last three are gated on visibility: public as well as remote: github.
+  # On a private repo secret scanning and push protection require GitHub
+  # Advanced Security licensing and private vulnerability reporting is not
+  # offered at all, so ungated these would fail permanently on every private
+  # client repo — a standing red finding nobody can act on, which is how a
+  # baseline teaches people to ignore its output. An unknown visibility
+  # (offline, no remote, or a failed lookup) never matches, so they skip
+  # rather than guess.
+  #
+  # security_and_analysis is only present in the GET /repos response for a
+  # caller with admin permission on the repo. For anyone else the field is
+  # absent, jq returns null, and both rules fail with "is null, want
+  # enabled". That is a permissions artifact, not a finding — recorded in
+  # references/github.md rather than papered over here, because a rule that
+  # treated "I cannot see it" as "it is fine" would be worse.
+  - id: gh.secret-scanning
+    category: github
+    severity: required
+    applies_when: {remote: github, visibility: public}
+    check:
+      type: gh_api
+      path: repos/{owner_repo}
+      jq: .security_and_analysis.secret_scanning.status
+      expect: "enabled"
+    remedy:
+      type: command
+      cmd: "gh api --method PATCH repos/{owner}/{repo} -f 'security_and_analysis[secret_scanning][status]=enabled'"
+    rationale: >-
+      A credential committed to a public repo is scraped by bots within
+      minutes, and deleting the file does not help — the blob stays reachable
+      in history. Secret scanning is the only thing that reports it happened
+      at all; without it the first notice is the bill or the breach.
+
+  - id: gh.push-protection
+    category: github
+    severity: required
+    applies_when: {remote: github, visibility: public}
+    check:
+      type: gh_api
+      path: repos/{owner_repo}
+      jq: .security_and_analysis.secret_scanning_push_protection.status
+      expect: "enabled"
+    remedy:
+      type: command
+      cmd: "gh api --method PATCH repos/{owner}/{repo} -f 'security_and_analysis[secret_scanning_push_protection][status]=enabled'"
+    rationale: >-
+      Secret scanning alone reports a leak after it is already public, and by
+      then the only honest remedy is rotating the credential and assuming it
+      was taken. Push protection rejects the push instead, which turns a
+      rotation incident into a thirty-second amend.
+
+  - id: gh.private-vuln-reporting
+    category: github
+    severity: required
+    applies_when: {remote: github, visibility: public}
+    check:
+      type: gh_api
+      path: repos/{owner_repo}/private-vulnerability-reporting
+      jq: .enabled
+      expect: "true"
+    remedy:
+      type: command
+      cmd: 'gh api --method PUT repos/{owner}/{repo}/private-vulnerability-reporting'
+    rationale: >-
+      SECURITY.md tells a researcher where to report; this is the channel it
+      points at. Without it a researcher acting in good faith has only the
+      public issue tracker, so the disclosure and the exploit window start at
+      the same moment.

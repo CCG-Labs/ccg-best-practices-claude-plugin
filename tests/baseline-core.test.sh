@@ -229,4 +229,39 @@ assert_eq "settings-local-ignored fails before ccg-apply on a fresh git repo" "f
 assert_eq "settings-local-ignored passes after ccg-apply on a git repo" "pass" \
   "$(status_of "$gitapplied" agent.settings-local-ignored)"
 
+echo "Testing core baseline — github (structure only; gh_api cannot run offline)"
+
+# There are exactly three honest things to assert about the gh.* rules here.
+# Every one of them is a gh_api check against the live GitHub REST API, and
+# this suite must never need network or credentials — so nothing below
+# exercises a single API path or jq expression. A wrong path or a wrong jq
+# surfaces at run time as a "fail" indistinguishable from a real finding
+# about the user's repo; the only defences against that are the doc URLs
+# recorded per rule in references/github.md and the by-hand non-offline
+# smoke test. Do not add assertions here that imply more coverage than this.
+#
+# Validation coverage does come free: tests/manifest.test.sh asserts the real
+# baseline passes validate_rules, so a malformed gh_api rule (unknown key,
+# empty path, bad category) fails there.
+# `|| true` is load-bearing, and this is the only place in the suite that
+# needs it. ccg-audit exits 1 whenever a required rule fails, which it
+# always does on the bare fixture, and `set -o pipefail` propagates that
+# through the jq pipe. Everywhere else the suite spends an audit's output as
+# an *argument* to assert_eq, where the substitution's exit status is
+# discarded; here it is an assignment, whose status IS the substitution's,
+# so under `set -e` the unguarded form aborts the whole file silently before
+# a single github assertion runs — no output, no failure message, exit 1.
+gh_ids="$("$AUDIT" --repo "$DATA/bare" --baseline "$BASELINE" --offline --format json |
+  jq -r '.results[] | select(.category == "github") | .id')" || true
+assert_contains "the github category is populated" "$gh_ids" "gh.branch-protection"
+
+assert_eq "every github rule skips when offline" "0" \
+  "$("$AUDIT" --repo "$DATA/bare" --baseline "$BASELINE" --offline --format json |
+    jq '[.results[] | select(.category == "github" and .status != "skip")] | length')"
+
+assert_eq "no github rule is scored when skipped" "0" \
+  "$("$AUDIT" --repo "$DATA/bare" --baseline "$BASELINE" --offline --format json |
+    jq '[.results[] | select(.category == "github")
+           | select(.status == "pass" or .status == "fail")] | length')"
+
 finish_tests
