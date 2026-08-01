@@ -596,7 +596,7 @@ rules:
   # and passes it to gh explicitly, and that is not defensive boilerplate —
   # the short form writes to the wrong repository.
   #
-  # The engine reads the slug strictly from `origin` (_ccg_repo_slug in
+  # The engine reads the slug strictly from `origin` (_ccg_slug_from_url in
   # bin/ccg-audit). gh does not: left to itself it resolves `upstream` ahead
   # of `origin`. That is the standard remote layout of any contributor's fork
   # clone, so a bare `gh repo edit --enable-squash-merge` would audit the fork
@@ -626,13 +626,16 @@ rules:
   # path (`gh api repos/<slug>`) is correct for both, for https and ssh
   # origins alike, and overrides even a hostile inherited GH_REPO.
   #
-  # The sed pipeline is deliberately character-for-character the same
-  # transformation _ccg_repo_slug performs, so remedy and check can never
-  # disagree about which repository is under audit. It is repeated verbatim
-  # in all eleven command remedies rather than factored out because a
-  # remedy.cmd is a lone string with nowhere to share a helper; the engine
-  # substituting {owner_repo} into remedy.cmd the way it already does for
-  # check.path would remove the duplication, but that is engine work for a
+  # The sed pipeline accepts the same three origin URL forms
+  # _ccg_slug_from_url does, so remedy and check can never disagree about
+  # which repository is under audit. Keep them in step: ssh:// was added to
+  # the engine's parser after these remedies were written, and until the sed
+  # followed, an ssh:// clone got remedies that ran against a slug of
+  # `ssh://git@github.com/owner/repo`. It is repeated verbatim in all eleven
+  # command remedies rather than factored out because a remedy.cmd is a lone
+  # string with nowhere to share a helper; the engine substituting
+  # {owner_repo} into remedy.cmd the way it now does for check.path and
+  # check.cmd would remove the duplication, but that is engine work for a
   # later plan.
   #
   # An origin that is missing or not a GitHub URL yields an empty or
@@ -672,7 +675,8 @@ rules:
       type: command
       cmd: >-
         gh repo edit "$(git remote get-url origin
-        | sed -e 's|^git@github.com:||' -e 's|^https://github.com/||' -e 's|\.git$||')"
+        | sed -e 's|^git@github.com:||' -e 's|^ssh://git@github.com/||'
+        -e 's|^https://github.com/||' -e 's|\.git$||')"
         --enable-merge-commit=false
     rationale: >-
       Merge commits interleave every branch's intermediate commits into main,
@@ -693,7 +697,8 @@ rules:
       type: command
       cmd: >-
         gh repo edit "$(git remote get-url origin
-        | sed -e 's|^git@github.com:||' -e 's|^https://github.com/||' -e 's|\.git$||')"
+        | sed -e 's|^git@github.com:||' -e 's|^ssh://git@github.com/||'
+        -e 's|^https://github.com/||' -e 's|\.git$||')"
         --enable-squash-merge
     rationale: >-
       Disabling merge commits without enabling squash leaves a repo whose
@@ -714,7 +719,8 @@ rules:
       type: command
       cmd: >-
         gh repo edit "$(git remote get-url origin
-        | sed -e 's|^git@github.com:||' -e 's|^https://github.com/||' -e 's|\.git$||')"
+        | sed -e 's|^git@github.com:||' -e 's|^ssh://git@github.com/||'
+        -e 's|^https://github.com/||' -e 's|\.git$||')"
         --enable-rebase-merge=false
     rationale: >-
       Rebase-merge replays every commit of the branch onto main individually,
@@ -735,7 +741,8 @@ rules:
       type: command
       cmd: >-
         gh repo edit "$(git remote get-url origin
-        | sed -e 's|^git@github.com:||' -e 's|^https://github.com/||' -e 's|\.git$||')"
+        | sed -e 's|^git@github.com:||' -e 's|^ssh://git@github.com/||'
+        -e 's|^https://github.com/||' -e 's|\.git$||')"
         --delete-branch-on-merge
     rationale: >-
       Merged branches that linger make the branch list useless within a
@@ -755,7 +762,8 @@ rules:
       type: command
       cmd: >-
         gh repo edit "$(git remote get-url origin
-        | sed -e 's|^git@github.com:||' -e 's|^https://github.com/||' -e 's|\.git$||')"
+        | sed -e 's|^git@github.com:||' -e 's|^ssh://git@github.com/||'
+        -e 's|^https://github.com/||' -e 's|\.git$||')"
         --enable-auto-merge
     rationale: >-
       Without auto-merge, an approved PR waits for a human to come back and
@@ -776,7 +784,8 @@ rules:
       type: command
       cmd: >-
         gh repo edit "$(git remote get-url origin
-        | sed -e 's|^git@github.com:||' -e 's|^https://github.com/||' -e 's|\.git$||')"
+        | sed -e 's|^git@github.com:||' -e 's|^ssh://git@github.com/||'
+        -e 's|^https://github.com/||' -e 's|\.git$||')"
         --allow-update-branch
     rationale: >-
       A branch that is behind main was tested against code that no longer
@@ -797,7 +806,8 @@ rules:
       type: command
       cmd: >-
         gh repo edit "$(git remote get-url origin
-        | sed -e 's|^git@github.com:||' -e 's|^https://github.com/||' -e 's|\.git$||')"
+        | sed -e 's|^git@github.com:||' -e 's|^ssh://git@github.com/||'
+        -e 's|^https://github.com/||' -e 's|\.git$||')"
         --enable-wiki=false
     rationale: >-
       An enabled wiki is a second place documentation can live that is not
@@ -818,7 +828,8 @@ rules:
       type: command
       cmd: >-
         gh repo edit "$(git remote get-url origin
-        | sed -e 's|^git@github.com:||' -e 's|^https://github.com/||' -e 's|\.git$||')"
+        | sed -e 's|^git@github.com:||' -e 's|^ssh://git@github.com/||'
+        -e 's|^https://github.com/||' -e 's|\.git$||')"
         --enable-projects=false
     rationale: >-
       A repo-scoped project board fragments planning away from wherever the
@@ -919,16 +930,22 @@ rules:
   # belongs behind a human-confirmed step after CI has proven itself on the
   # default branch; a manual remedy keeps remedy_available false so
   # /ccg:fix-repo never applies any of them unattended.
-  # All three open by reading GET /repos/{owner}/{repo} for .default_branch.
-  # That is one extra call, and it buys the only thing that keeps the other
-  # two honest: GET /repos/{o}/{r}/rules/branches/<anything> answers `[]` with
-  # exit 0 for a branch that does not exist, exactly as it does for a real
-  # branch carrying no rules. Without asking what the default branch is, a
-  # repo whose default is `master` gets told `main` is unprotected — a
-  # CI-blocking claim about a branch it does not have. Following the actual
-  # default branch is a separate, engine-side change ({default_branch} in
-  # check.path, resolved once); until then these rules read `main` and say so
-  # when that is not the branch that matters.
+  # All three read the repository's actual default branch, via the engine's
+  # {default_branch} placeholder, and none of them names a branch itself.
+  # That matters because GET /repos/{o}/{r}/rules/branches/<anything> answers
+  # `[]` with exit 0 for a branch that does not exist, exactly as it does for
+  # a real branch carrying no rules — so a hard-coded `main` on a `master`
+  # repo does not fail loudly, it reaches the closing `echo` and reports
+  # `main is unprotected` about a branch the repository has not got. Two of
+  # these three are `required`, so that was two CI-blocking failures whose
+  # details were untrue.
+  #
+  # The engine resolves the branch once per run (GET /repos/{owner}/{repo}),
+  # shared across all three, and when it cannot — offline, no remote, a
+  # failed call — the rules report `skip: default branch unknown` rather than
+  # guessing. {owner_repo} comes from the same engine substitution, which is
+  # why these three no longer carry the origin-parsing `sed` the remedies in
+  # this file still need. See baseline/SCHEMA.md.
   #
   # Rulesets express "admins cannot bypass this" as an empty `bypass_actors`
   # list on the ruleset itself, which is a second call per ruleset
@@ -951,29 +968,18 @@ rules:
     check:
       type: command
       cmd: |
-        slug="$(git remote get-url origin \
-          | sed -e 's|^git@github.com:||' -e 's|^https://github.com/||' -e 's|\.git$||')"
-        default="$(gh api "repos/$slug" --jq '.default_branch' 2>/dev/null)" || default=""
-        if [ -z "$default" ]; then
-          echo "could not read repos/$slug — check gh auth, and that origin names a repository you can read."
-          exit 1
-        fi
-        if [ "$default" != "main" ]; then
-          echo "the default branch is $default, not main; this rule only reads main, so protection on $default is unverified."
-          exit 1
-        fi
-        classic="$(gh api "repos/$slug/branches/main/protection" 2>/dev/null)" || classic=""
+        classic="$(gh api "repos/{owner_repo}/branches/{default_branch}/protection" 2>/dev/null)" || classic=""
         if [ -n "$classic" ] \
           && [ "$(jq -r '.enforce_admins.enabled' <<<"$classic")" = "true" ]; then
           exit 0
         fi
-        rules="$(gh api "repos/$slug/rules/branches/main" 2>/dev/null)" || rules=""
+        rules="$(gh api "repos/{owner_repo}/rules/branches/{default_branch}" 2>/dev/null)" || rules=""
         if [ -z "$rules" ]; then
           if [ -n "$classic" ]; then
-            echo "main has classic branch protection but enforce_admins is off, so admins bypass every rule on it."
+            echo "{default_branch} has classic branch protection but enforce_admins is off, so admins bypass every rule on it."
             exit 1
           fi
-          echo "could not read repos/$slug/rules/branches/main, though repos/$slug itself reads fine — retry, or check gh auth."
+          echo "could not read repos/{owner_repo}/rules/branches/{default_branch}, though repos/{owner_repo} itself reads fine — retry, or check gh auth."
           exit 1
         fi
         ids="$(jq -r '[.[] | select(.type | IN("pull_request", "non_fast_forward",
@@ -981,20 +987,20 @@ rules:
           "required_signatures", "update", "creation")) | .ruleset_id] | unique | .[]' <<<"$rules")"
         if [ -z "$ids" ]; then
           if [ -n "$classic" ]; then
-            echo "main has classic branch protection but enforce_admins is off, so admins bypass every rule on it."
+            echo "{default_branch} has classic branch protection but enforce_admins is off, so admins bypass every rule on it."
           else
-            echo "main is unprotected: no classic branch protection, and no active ruleset restricting pushes to it."
+            echo "{default_branch} is unprotected: no classic branch protection, and no active ruleset restricting pushes to it."
           fi
           exit 1
         fi
         bypassed=""
         for id in $ids; do
-          ruleset="$(gh api "repos/$slug/rulesets/$id" 2>/dev/null)" || {
-            echo "ruleset $id applies to main but could not be read, so admin bypass is unverified — re-run as a repo admin."
+          ruleset="$(gh api "repos/{owner_repo}/rulesets/$id" 2>/dev/null)" || {
+            echo "ruleset $id applies to {default_branch} but could not be read, so admin bypass is unverified — re-run as a repo admin."
             exit 1
           }
           if ! jq -e 'has("bypass_actors")' <<<"$ruleset" >/dev/null; then
-            echo "ruleset $id applies to main but GitHub withheld its bypass_actors list, which it returns only to a caller with write access to the ruleset, so admin bypass is unverified — re-run as a repo admin."
+            echo "ruleset $id applies to {default_branch} but GitHub withheld its bypass_actors list, which it returns only to a caller with write access to the ruleset, so admin bypass is unverified — re-run as a repo admin."
             exit 1
           fi
           if [ "$(jq -r '.bypass_actors | length' <<<"$ruleset")" != "0" ]; then
@@ -1002,7 +1008,7 @@ rules:
           fi
         done
         if [ -n "$bypassed" ]; then
-          echo "ruleset(s) protecting main allow bypass actors, so the rules are advisory for them:$bypassed"
+          echo "ruleset(s) protecting {default_branch} allow bypass actors, so the rules are advisory for them:$bypassed"
           exit 1
         fi
     remedy:
@@ -1025,32 +1031,21 @@ rules:
     check:
       type: command
       cmd: |
-        slug="$(git remote get-url origin \
-          | sed -e 's|^git@github.com:||' -e 's|^https://github.com/||' -e 's|\.git$||')"
-        default="$(gh api "repos/$slug" --jq '.default_branch' 2>/dev/null)" || default=""
-        if [ -z "$default" ]; then
-          echo "could not read repos/$slug — check gh auth, and that origin names a repository you can read."
-          exit 1
-        fi
-        if [ "$default" != "main" ]; then
-          echo "the default branch is $default, not main; this rule only reads main, so protection on $default is unverified."
-          exit 1
-        fi
-        rules="$(gh api "repos/$slug/rules/branches/main" 2>/dev/null)" || rules=""
+        rules="$(gh api "repos/{owner_repo}/rules/branches/{default_branch}" 2>/dev/null)" || rules=""
         if [ -n "$rules" ] \
           && jq -e 'any(.[]; .type == "required_linear_history")' <<<"$rules" >/dev/null; then
           exit 0
         fi
-        classic="$(gh api "repos/$slug/branches/main/protection" 2>/dev/null)" || classic=""
+        classic="$(gh api "repos/{owner_repo}/branches/{default_branch}/protection" 2>/dev/null)" || classic=""
         if [ -n "$classic" ] \
           && [ "$(jq -r '.required_linear_history.enabled' <<<"$classic")" = "true" ]; then
           exit 0
         fi
         if [ -z "$rules" ]; then
-          echo "could not read repos/$slug/rules/branches/main, though repos/$slug itself reads fine — retry, or check gh auth."
+          echo "could not read repos/{owner_repo}/rules/branches/{default_branch}, though repos/{owner_repo} itself reads fine — retry, or check gh auth."
           exit 1
         fi
-        echo "main does not require linear history: no required_linear_history ruleset rule, and classic protection does not require it either."
+        echo "{default_branch} does not require linear history: no required_linear_history ruleset rule, and classic protection does not require it either."
         exit 1
     remedy:
       type: manual
@@ -1072,32 +1067,21 @@ rules:
     check:
       type: command
       cmd: |
-        slug="$(git remote get-url origin \
-          | sed -e 's|^git@github.com:||' -e 's|^https://github.com/||' -e 's|\.git$||')"
-        default="$(gh api "repos/$slug" --jq '.default_branch' 2>/dev/null)" || default=""
-        if [ -z "$default" ]; then
-          echo "could not read repos/$slug — check gh auth, and that origin names a repository you can read."
-          exit 1
-        fi
-        if [ "$default" != "main" ]; then
-          echo "the default branch is $default, not main; this rule only reads main, so protection on $default is unverified."
-          exit 1
-        fi
-        rules="$(gh api "repos/$slug/rules/branches/main" 2>/dev/null)" || rules=""
+        rules="$(gh api "repos/{owner_repo}/rules/branches/{default_branch}" 2>/dev/null)" || rules=""
         if [ -n "$rules" ] \
           && jq -e 'any(.[]; .type == "non_fast_forward")' <<<"$rules" >/dev/null; then
           exit 0
         fi
-        classic="$(gh api "repos/$slug/branches/main/protection" 2>/dev/null)" || classic=""
+        classic="$(gh api "repos/{owner_repo}/branches/{default_branch}/protection" 2>/dev/null)" || classic=""
         if [ -n "$classic" ] \
           && [ "$(jq -r '.allow_force_pushes.enabled' <<<"$classic")" = "false" ]; then
           exit 0
         fi
         if [ -z "$rules" ]; then
-          echo "could not read repos/$slug/rules/branches/main, though repos/$slug itself reads fine — retry, or check gh auth."
+          echo "could not read repos/{owner_repo}/rules/branches/{default_branch}, though repos/{owner_repo} itself reads fine — retry, or check gh auth."
           exit 1
         fi
-        echo "main allows force pushes: no non_fast_forward ruleset rule, and classic protection does not block them either."
+        echo "{default_branch} allows force pushes: no non_fast_forward ruleset rule, and classic protection does not block them either."
         exit 1
     remedy:
       type: manual
@@ -1139,7 +1123,8 @@ rules:
       type: command
       cmd: >-
         gh api --method PATCH "repos/$(git remote get-url origin
-        | sed -e 's|^git@github.com:||' -e 's|^https://github.com/||' -e 's|\.git$||')"
+        | sed -e 's|^git@github.com:||' -e 's|^ssh://git@github.com/||'
+        -e 's|^https://github.com/||' -e 's|\.git$||')"
         -f 'security_and_analysis[secret_scanning][status]=enabled'
     rationale: >-
       A credential committed to a public repo is scraped by bots within
@@ -1160,7 +1145,8 @@ rules:
       type: command
       cmd: >-
         gh api --method PATCH "repos/$(git remote get-url origin
-        | sed -e 's|^git@github.com:||' -e 's|^https://github.com/||' -e 's|\.git$||')"
+        | sed -e 's|^git@github.com:||' -e 's|^ssh://git@github.com/||'
+        -e 's|^https://github.com/||' -e 's|\.git$||')"
         -f 'security_and_analysis[secret_scanning_push_protection][status]=enabled'
     rationale: >-
       Secret scanning alone reports a leak after it is already public, and by
@@ -1181,8 +1167,8 @@ rules:
       type: command
       cmd: >-
         gh api --method PUT "repos/$(git remote get-url origin
-        | sed -e 's|^git@github.com:||' -e 's|^https://github.com/||'
-        -e 's|\.git$||')/private-vulnerability-reporting"
+        | sed -e 's|^git@github.com:||' -e 's|^ssh://git@github.com/||'
+        -e 's|^https://github.com/||' -e 's|\.git$||')/private-vulnerability-reporting"
     rationale: >-
       SECURITY.md tells a researcher where to report; this is the channel it
       points at. Without it a researcher acting in good faith has only the

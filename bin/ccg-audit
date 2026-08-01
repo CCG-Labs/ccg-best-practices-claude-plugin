@@ -85,16 +85,78 @@ case "$format" in
     ;;
 esac
 
-# Prints owner/name for a GitHub origin remote, or nothing.
-_ccg_repo_slug() {
-  local url
-  url="$(git -C "$1" remote get-url origin 2>/dev/null)" || return 0
+# Prints owner/name for a GitHub origin URL, or nothing.
+#
+# Three forms, which are the three `git clone` writes for github.com. The
+# `ssh://git@github.com/owner/repo` one is not decoration: it is what
+# `git clone ssh://...` and several credential helpers produce, and leaving
+# it out did not degrade gracefully. It yielded an empty slug, an empty slug
+# fails `applies_when: {remote: github}`, and all sixteen github rules
+# skipped at once with nothing on stderr to say why. _ccg_origin_host and the
+# warning below close the "nothing to say why" half of that.
+#
+# The result is then held to GitHub's own owner/name character set, and
+# anything else is treated as unparseable rather than passed along. That is
+# not tidiness: an expanded {owner_repo} is interpolated into a `command`
+# check's shell string, so a slug carrying a quote or a `$(` would be code
+# rather than data.
+_ccg_slug_from_url() {
+  local url="$1"
   case "$url" in
     git@github.com:*) url="${url#git@github.com:}" ;;
     https://github.com/*) url="${url#https://github.com/}" ;;
+    ssh://git@github.com/*) url="${url#ssh://git@github.com/}" ;;
     *) return 0 ;;
   esac
-  printf '%s\n' "${url%.git}"
+  url="${url%.git}"
+  [[ "$url" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || return 0
+  printf '%s\n' "$url"
+}
+
+# The host of an origin URL, lowercased, or nothing. Used for one thing: to
+# tell "this remote is not GitHub, and the engine has nothing to say about
+# it" from "this remote is GitHub and the engine could not read it", which
+# is the difference between a correct silence and a silent failure.
+#
+# Strip the scheme, then the path, then any userinfo, then any port — in that
+# order, so both `ssh://git@github.com:22/o/r` and the scp-like
+# `git@github.com:o/r` reduce to `github.com` and a path containing an `@`
+# does not confuse the userinfo step.
+_ccg_origin_host() {
+  local url="$1"
+  url="${url#*://}"
+  url="${url%%/*}"
+  url="${url#*@}"
+  url="${url%%:*}"
+  printf '%s\n' "${url,,}"
+}
+
+# The repository's default branch, or nothing when it cannot be determined
+# (offline, no remote, a failed call, a name the engine will not interpolate).
+# Called at most once per run — see the gate below — and for the same reason
+# _ccg_repo_visibility is: `gh api` is a network round trip, and a second
+# call mid-run could disagree with the first.
+_ccg_default_branch() {
+  local slug="$1" result=""
+  if [ "${CCG_OFFLINE:-0}" != "1" ] && [ -n "$slug" ]; then
+    result="$(gh api "repos/$slug" --jq .default_branch 2>/dev/null || true)"
+  fi
+  # `--jq .default_branch` prints the four characters `null` when the field
+  # is absent, and a repository has no branch called "null". Unknown is the
+  # honest reading, and it is the reading that makes the rules skip.
+  case "$result" in
+    null) result="" ;;
+  esac
+  # git's refname rules permit `"`, `$`, `(` and `;` in a branch name, and
+  # this value is interpolated into a `command` check's shell string. A name
+  # outside what an API path and a shell string can both carry unambiguously
+  # is refused rather than escaped: no rule in this baseline needs one, and
+  # "unknown" already has a safe, honest handling.
+  if [ -n "$result" ] && ! [[ "$result" =~ ^[A-Za-z0-9._/-]+$ ]]; then
+    echo "ccg-audit: refusing to use the default branch of repos/$slug: its name is outside [A-Za-z0-9._/-]" >&2
+    result=""
+  fi
+  printf '%s\n' "$result"
 }
 
 # Repo visibility. Prints "public", "private", or nothing when it cannot be
@@ -141,7 +203,17 @@ _ccg_rule_applies() {
   return 0
 }
 
-slug="$(_ccg_repo_slug "$repo_dir")"
+origin_url="$(git -C "$repo_dir" remote get-url origin 2>/dev/null || true)"
+slug="$(_ccg_slug_from_url "$origin_url")"
+# The one case that must never be silent. A missing origin, or a gitlab one,
+# is a repository this engine has no opinion about, and sixteen skips is the
+# right answer. An origin whose host *is* github.com and which still yields
+# no slug is an engine limitation, and the operator sees the same sixteen
+# skips with no way to tell the two apart.
+if [ -z "$slug" ] && [ "$(_ccg_origin_host "$origin_url")" = "github.com" ]; then
+  echo "ccg-audit: origin is a github.com URL this engine cannot parse into owner/name, so every github rule will skip: $origin_url" >&2
+fi
+
 mapfile -t stacks < <(detect_stacks "$repo_dir")
 
 rules="$(load_rules "$baseline_dir" "${stacks[@]+"${stacks[@]}"}")"
@@ -157,13 +229,25 @@ if jq -e 'any(.[]; .applies_when.visibility != null)' <<<"$rules" >/dev/null; th
   visibility="$(_ccg_repo_visibility "$slug")"
 fi
 
+# The default branch is resolved on exactly the same terms, and the gate
+# tests for the same token the substitution consumes — `{default_branch}`, in
+# the two fields _ccg_expand_placeholders expands. Deriving both from one
+# string is what keeps them from drifting: a rule the gate misses would be a
+# rule that skips for an unknown branch on every run, and a rule the gate
+# over-matches would be a network call nothing uses.
+default_branch=""
+if jq -e 'any(.[]; ((.check.path // "") + (.check.cmd // ""))
+                   | contains("{default_branch}"))' <<<"$rules" >/dev/null; then
+  default_branch="$(_ccg_default_branch "$slug")"
+fi
+
 results='[]'
 total="$(jq 'length' <<<"$rules")"
 for ((i = 0; i < total; i++)); do
   rule="$(jq -c ".[$i]" <<<"$rules")"
 
   if _ccg_rule_applies "$rule" "$repo_dir" "$slug" "$visibility"; then
-    outcome="$(run_check "$rule" "$repo_dir" "$slug")"
+    outcome="$(run_check "$rule" "$repo_dir" "$slug" "$default_branch")"
   else
     outcome="$(_ccg_emit skip "preconditions not met")"
   fi

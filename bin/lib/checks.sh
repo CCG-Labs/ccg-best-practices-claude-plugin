@@ -9,6 +9,49 @@ _ccg_emit() {
   jq -cn --arg s "$1" --arg d "$2" '{status: $s, detail: $d}'
 }
 
+# Expands the two placeholders the engine resolves once per run — {owner_repo}
+# from the `origin` remote, {default_branch} from the GitHub API — and prints
+# the result.
+#
+# Returns 1 when the string wants {owner_repo} and this repo has no GitHub
+# remote, and 2 when it wants {default_branch} and this run could not read
+# one. Neither is expanded to a stand-in, and the caller must skip rather
+# than run the check:
+#
+#   - An empty {owner_repo} asks GitHub about `repos//branches/...`, which
+#     404s and reads as a finding about the repository rather than as "the
+#     engine never learned which repository this is".
+#   - An empty or guessed {default_branch} is worse. `main` is the guess
+#     every one of these rules used to hard-code, and on a `master` repo it
+#     produced two CI-blocking `required` failures asserting things about a
+#     branch that does not exist. GET /repos/{o}/{r}/rules/branches/<missing>
+#     answers `[]` with exit 0, exactly as an unprotected real branch does,
+#     so nothing downstream can catch the guess.
+_ccg_expand_placeholders() {
+  local s="$1" slug="$2" branch="$3"
+  case "$s" in
+    *'{owner_repo}'*)
+      [ -n "$slug" ] || return 1
+      s="${s//\{owner_repo\}/$slug}"
+      ;;
+  esac
+  case "$s" in
+    *'{default_branch}'*)
+      [ -n "$branch" ] || return 2
+      s="${s//\{default_branch\}/$branch}"
+      ;;
+  esac
+  printf '%s' "$s"
+}
+
+# The skip an unexpandable string earns, named by which value was missing.
+_ccg_emit_unexpanded() {
+  case "$1" in
+    1) _ccg_emit skip "no github remote" ;;
+    *) _ccg_emit skip "default branch unknown" ;;
+  esac
+}
+
 _ccg_check_file_exists() {
   local rule="$1" repo="$2" path
   path="$(jq -r '.check.path' <<<"$rule")"
@@ -64,8 +107,17 @@ _ccg_check_file_matches() {
 }
 
 _ccg_check_command() {
-  local rule="$1" repo="$2" cmd expect_exit expect out rc=0
+  local rule="$1" repo="$2" slug="$3" branch="$4" cmd expect_exit expect out rc=0 erc=0
   cmd="$(jq -r '.check.cmd' <<<"$rule")"
+  # A `command` check's cmd carries the same placeholders a `gh_api` check's
+  # path does. The three branch rules are `command` checks precisely because
+  # no single endpoint answers their question, so a placeholder that stopped
+  # at `check.path` would reach none of the rules that need one.
+  cmd="$(_ccg_expand_placeholders "$cmd" "$slug" "$branch")" || erc=$?
+  if [ "$erc" -ne 0 ]; then
+    _ccg_emit_unexpanded "$erc"
+    return 0
+  fi
   expect_exit="$(jq -r '.check.expect_exit // 0' <<<"$rule")"
   expect="$(jq -r '.check.expect // ""' <<<"$rule")"
 
@@ -83,7 +135,7 @@ _ccg_check_command() {
 }
 
 _ccg_check_gh_api() {
-  local rule="$1" slug="$2" path query expect actual rc=0
+  local rule="$1" slug="$2" branch="$3" path query expect actual rc=0 erc=0
 
   if [ "${CCG_OFFLINE:-0}" = "1" ]; then
     _ccg_emit skip "offline mode"
@@ -95,7 +147,13 @@ _ccg_check_gh_api() {
   fi
 
   path="$(jq -r '.check.path' <<<"$rule")"
-  path="${path//\{owner_repo\}/$slug}"
+  # Before the call, not after: an unexpandable path must not be handed to
+  # `gh`, where a 404 on `repos//...` would be reported as a fail.
+  path="$(_ccg_expand_placeholders "$path" "$slug" "$branch")" || erc=$?
+  if [ "$erc" -ne 0 ]; then
+    _ccg_emit_unexpanded "$erc"
+    return 0
+  fi
   query="$(jq -r '.check.jq // "."' <<<"$rule")"
   expect="$(jq -r '.check.expect // ""' <<<"$rule")"
 
@@ -118,13 +176,13 @@ _ccg_check_manual() {
 }
 
 run_check() {
-  local rule="$1" repo="$2" slug="$3" type
+  local rule="$1" repo="$2" slug="$3" branch="${4:-}" type
   type="$(jq -r '.check.type // "<missing>"' <<<"$rule")"
   case "$type" in
     file_exists) _ccg_check_file_exists "$rule" "$repo" ;;
     file_matches) _ccg_check_file_matches "$rule" "$repo" ;;
-    command) _ccg_check_command "$rule" "$repo" ;;
-    gh_api) _ccg_check_gh_api "$rule" "$slug" ;;
+    command) _ccg_check_command "$rule" "$repo" "$slug" "$branch" ;;
+    gh_api) _ccg_check_gh_api "$rule" "$slug" "$branch" ;;
     manual) _ccg_check_manual "$rule" ;;
     *) _ccg_emit error "unknown check type: $type" ;;
   esac

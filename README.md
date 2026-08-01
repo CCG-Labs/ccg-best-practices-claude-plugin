@@ -78,7 +78,8 @@ the workflow should run.
 [`baseline/SCHEMA.md`](baseline/SCHEMA.md) is the normative reference for the
 manifest schema and the JSON contract: every `check.type` and `remedy.type`
 with its required and optional fields, the `applies_when` keys, the
-`{owner_repo}` placeholder, and the `merge_asset` strategies. `validate_rules`
+`{owner_repo}` and `{default_branch}` placeholders, the `origin` URL forms
+the engine parses, and the `merge_asset` strategies. `validate_rules`
 enforces it, so a rule that violates it fails the audit outright rather than
 scoring green.
 

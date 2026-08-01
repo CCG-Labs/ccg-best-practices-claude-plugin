@@ -59,14 +59,16 @@ The three branch rules are not in the table above because they are not
 `command` check gated on `applies_when: {remote: github, online: true}`,
 and each consults these:
 
-All three begin with `GET repos/{slug}` and stop unless `.default_branch` is
-`main` — see [below](#every-one-of-them-asks-what-the-default-branch-is-first).
+None of them names a branch. All three follow the actual default branch, via
+the engine's `{default_branch}` placeholder — see
+[below](#all-three-follow-the-actual-default-branch). `{branch}` in the table
+is that value, and `{slug}` is `{owner_repo}`.
 
-| Rule | Endpoints, after the default-branch read | Passes when |
+| Rule | Endpoints | Passes when |
 |---|---|---|
-| `gh.branch-protection` | `GET repos/{slug}/branches/main/protection`, `GET repos/{slug}/rules/branches/main`, `GET repos/{slug}/rulesets/{id}` | classic protection has `enforce_admins.enabled`, **or** every ruleset supplying a branch rule on `main` returns a `bypass_actors` list and it is empty |
-| `gh.linear-history` | `GET repos/{slug}/rules/branches/main`, `GET repos/{slug}/branches/main/protection` | an active ruleset carries a `required_linear_history` rule, **or** classic `required_linear_history.enabled` is true |
-| `gh.no-force-push` | `GET repos/{slug}/rules/branches/main`, `GET repos/{slug}/branches/main/protection` | an active ruleset carries a `non_fast_forward` rule, **or** classic `allow_force_pushes.enabled` is false |
+| `gh.branch-protection` | `GET repos/{slug}/branches/{branch}/protection`, `GET repos/{slug}/rules/branches/{branch}`, `GET repos/{slug}/rulesets/{id}` | classic protection has `enforce_admins.enabled`, **or** every ruleset supplying a branch rule on the default branch returns a `bypass_actors` list and it is empty |
+| `gh.linear-history` | `GET repos/{slug}/rules/branches/{branch}`, `GET repos/{slug}/branches/{branch}/protection` | an active ruleset carries a `required_linear_history` rule, **or** classic `required_linear_history.enabled` is true |
+| `gh.no-force-push` | `GET repos/{slug}/rules/branches/{branch}`, `GET repos/{slug}/branches/{branch}/protection` | an active ruleset carries a `non_fast_forward` rule, **or** classic `allow_force_pushes.enabled` is false |
 
 Docs: [Get branch protection](https://docs.github.com/en/rest/branches/branch-protection?apiVersion=2022-11-28#get-branch-protection),
 [Get rules for a branch](https://docs.github.com/en/rest/repos/rules?apiVersion=2022-11-28#get-rules-for-a-branch),
@@ -83,13 +85,13 @@ Remedy endpoints, verified the same way:
 
 ### Why every remedy names its target repository the long way
 
-In a `check.path`, `{owner_repo}` is **the engine's** placeholder and expands
-to the `owner/name` slug the engine derived from `origin`. In a `remedy.cmd`,
-**nothing is expanded by the engine at all**. A remedy is a plain string handed
-to `bash -c` from the repo root, so it has to work out its own target — and
-letting `gh` work it out is wrong.
+In a `check.path` and a `check.cmd`, `{owner_repo}` is **the engine's**
+placeholder and expands to the `owner/name` slug the engine derived from
+`origin`. In a `remedy.cmd`, **nothing is expanded by the engine at all**. A
+remedy is a plain string handed to `bash -c` from the repo root, so it has to
+work out its own target — and letting `gh` work it out is wrong.
 
-The engine reads the slug strictly from `origin` (`_ccg_repo_slug` in
+The engine reads the slug strictly from `origin` (`_ccg_slug_from_url` in
 `bin/ccg-audit`). `gh` does not. Left to itself `gh` resolves `upstream` ahead
 of `origin`. That is the ordinary remote layout of any contributor's fork
 clone:
@@ -127,13 +129,14 @@ So the two halves of this category cannot be steered by one variable. Setting
 silent in the direction that writes to the wrong repository.
 
 What every remedy here does instead is re-derive the slug from `origin` with
-character-for-character the same transformation `_ccg_repo_slug` performs, and
-pass it to `gh` explicitly — positionally for `gh repo edit`, interpolated into
+the same three URL forms `_ccg_slug_from_url` accepts, and pass it to `gh`
+explicitly — positionally for `gh repo edit`, interpolated into
 the path for `gh api`:
 
 ```
 gh repo edit "$(git remote get-url origin \
-  | sed -e 's|^git@github.com:||' -e 's|^https://github.com/||' -e 's|\.git$||')" \
+  | sed -e 's|^git@github.com:||' -e 's|^ssh://git@github.com/||' \
+  -e 's|^https://github.com/||' -e 's|\.git$||')" \
   --enable-squash-merge
 ```
 
@@ -141,21 +144,23 @@ Verified against the live API for https and ssh origins, with an `upstream`
 present, and with a hostile `GH_REPO=cli/cli` inherited from the environment:
 all eleven remedies resolve to `origin` in every combination.
 
-Two consequences worth keeping in mind before editing any of them:
+Three consequences worth keeping in mind before editing any of them:
 
 - **Do not "simplify" a remedy back to the bare form.** It will look like it
   works on a clone whose only remote is `origin`, which is every maintainer's
   clone and no contributor's.
-- The pipeline is repeated verbatim in every one of them because a
-  `remedy.cmd` is a lone string with nowhere to share a helper — and, since
-  the three branch rules became `command` checks, in three `check.cmd`
-  strings as well, for the same reason. The real fix is for the engine to
-  substitute `{owner_repo}` into `remedy.cmd` and `check.cmd` the way it
-  already does for `check.path`; that is engine work for a later plan. Until
-  then every copy must stay identical. `tests/baseline-core.test.sh` asserts
-  that no `github` `command` remedy has been simplified back to the bare
-  form; the copies inside `check.cmd` are not covered by that assertion, so
-  check them by eye.
+- The pipeline is repeated verbatim in all eleven because a `remedy.cmd` is a
+  lone string with nowhere to share a helper. The three `check.cmd` copies
+  are gone — the engine substitutes `{owner_repo}` there now — but until it
+  does the same for `remedy.cmd`, every remaining copy must stay identical.
+  `tests/baseline-core.test.sh` asserts that no `github` `command` remedy has
+  been simplified back to the bare form.
+- **The three URL forms in that `sed` must match the three the engine
+  accepts** (`baseline/SCHEMA.md`). They drifted once already: `ssh://` was
+  added to the engine's parser to stop an `ssh://` clone skipping the whole
+  category, which turned every one of these remedies from unreachable into
+  reachable-and-wrong on such a clone, because `applies_when: {remote:
+  github}` had stopped shielding them.
 
 ### An empty slug does not fail loudly everywhere
 
@@ -253,20 +258,23 @@ against real repositories in each configuration:
 | `crawler` | classic only, `enforce_admins` off | fail — *"main has classic branch protection but enforce_admins is off"* | pass | pass |
 | `ccglabs-aws-infrastructure` | both | pass | fail — neither mechanism requires it | pass |
 | `ccg-best-practices-claude-plugin` | unprotected | fail — *"main is unprotected: no classic branch protection, and no active ruleset restricting pushes to it"* | fail | fail |
-| `torvalds/linux` | default branch `master` | fail — *"the default branch is master, not main"* | same | same |
-| a repo that does not exist | unreadable | fail — *"could not read repos/OWNER/NAME"* | same | same |
+| `torvalds/linux` | default branch `master` | fail — *"master is unprotected: ..."* | fail — *"master does not require linear history: ..."* | fail — *"master allows force pushes: ..."* |
+| a repo that does not exist | unreadable | skip — *"default branch unknown"* | same | same |
 
-Every `fail` in that table is a genuine finding, or — in the last two rows —
-an honest statement that the rule could not evaluate the repository. Under
-the old classic-endpoint-only rules, the first, second and fourth rows
-produced `gh api ... failed (exit 1)` on all three rules instead.
+Every `fail` in that table is a genuine finding about the branch the
+repository actually publishes. Under the old classic-endpoint-only rules, the
+first, second and fourth rows produced `gh api ... failed (exit 1)` on all
+three rules instead.
 
-### Every one of them asks what the default branch is, first
+### All three follow the actual default branch
 
-Each of the three opens with `GET /repos/{owner}/{repo}` and compares
-`.default_branch` to `main`. That is a third endpoint and an extra call per
-rule, and it exists because the rules endpoint cannot be used to tell a
-missing branch from an unprotected one:
+Not one of the three names a branch. Each writes `{default_branch}`, which the
+engine resolves once per run from `GET /repos/{owner}/{repo}` and substitutes
+into the `check.cmd` before running it — one call shared by all three, in
+place of the one call each they used to make for themselves.
+
+The reason it has to be resolved rather than assumed is that the rules
+endpoint cannot tell a missing branch from an unprotected one:
 
 ```
 # torvalds/linux has no `main`. The rules endpoint does not say so.
@@ -277,30 +285,21 @@ $ echo $?
 ```
 
 `[]` with exit 0 is the identical response a real branch with no rules gives,
-so the `[ -z "$rules" ]` path these rules used to lean on was never taken for
-a nonexistent branch. All three would then reach their closing `echo` and
-report `main is unprotected`, `main does not require linear history` and
+so the `[ -z "$rules" ]` path these rules lean on is never taken for a
+nonexistent branch. Hard-coding `main`, all three reached their closing `echo`
+and reported `main is unprotected`, `main does not require linear history` and
 `main allows force pushes` about a branch the repository does not have — two
 of them as `required`, so a `master`-default repo took two CI-blocking
 failures whose details were untrue. Verified read-only against
-`torvalds/linux` from an origin-only scratch clone.
+`torvalds/linux` from an origin-only scratch clone, before and after.
 
-With the default-branch read in front, all three instead report:
-
-```
-the default branch is master, not main; this rule only reads main, so protection on master is unverified.
-```
-
-That is still a `fail` — a `command` check has only pass and fail to work
-with, and passing would be a vacuous green. But it asserts nothing about
-`main`, and it names the branch an operator has to go and look at. **Never
-asserting something false is the bar here; following the actual default
-branch is not.** That needs a `{default_branch}` placeholder the engine
-resolves once, which is engine work for a later plan.
-
-The same read covers the repository that cannot be read at all — a typo, a
-dead remote, an expired token — which now reports
-`could not read repos/OWNER/NAME` rather than guessing at protection.
+When the engine cannot read the default branch — no credentials, a typo'd
+remote, a dead one, `--offline` — it does not guess, and the rule
+reports `skip: default branch unknown` rather than guessing at a branch or at
+its protection. A skip is scored as neither pass nor fail, so an auditor
+without credentials gets no verdict here rather than a false one; the
+sixteen `gh_api` rules failing loudly in the same run are the signal that
+something is wrong with the connection rather than with the repository.
 
 ### `gh.branch-protection` is `recommended`, and why the other two are not
 

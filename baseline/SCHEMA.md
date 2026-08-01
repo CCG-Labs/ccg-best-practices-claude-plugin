@@ -139,7 +139,7 @@ check: {type: file_matches, path: package.json, query: '.scripts.postinstall // 
 
 | Field | Required | Notes |
 |---|---|---|
-| `cmd` | yes | Run with `bash -c` from the repo root. stdout and stderr are merged. |
+| `cmd` | yes | Run with `bash -c` from the repo root. stdout and stderr are merged. Placeholders are substituted first — see [Placeholders](#placeholders). |
 | `expect_exit` | no | Exit status that counts as a pass. Defaults to `0`. |
 | `expect` | no | Exact match against combined output. Omit to compare exit status only. |
 
@@ -162,7 +162,7 @@ check:
 
 | Field | Required | Notes |
 |---|---|---|
-| `path` | yes | API path passed to `gh api`. `{owner_repo}` is replaced with `owner/name` from the `origin` remote. |
+| `path` | yes | API path passed to `gh api`. Placeholders are substituted first — see [Placeholders](#placeholders). |
 | `jq` | no | Passed as `gh api --jq`. Defaults to `.`. |
 | `expect` | no | Compared against the output. Defaults to `""`. |
 
@@ -175,14 +175,11 @@ the output against `""`, which passes only when the output is empty. Write
 `expect` on every `gh_api` rule — unlike `file_matches`, `validate_rules` does
 not enforce it here.
 
-`{owner_repo}` is the only placeholder, and it expands to the whole
-`owner/name` slug. There is no separate `{owner}` or `{repo}`.
-
 ```yaml
 applies_when: {remote: github}
 check:
   type: gh_api
-  path: repos/{owner_repo}/branches/main/protection
+  path: repos/{owner_repo}/branches/{default_branch}/protection
   jq: .enforce_admins.enabled
   expect: "true"
 ```
@@ -198,6 +195,63 @@ Always reports `status: manual`. Never scored as pass or fail.
 ```yaml
 check: {type: manual, reference: "references/github.md#secret-scanning"}
 ```
+
+## Placeholders
+
+Two values the engine resolves once per run and substitutes into a
+`gh_api` `check.path` and a `command` `check.cmd`.
+
+| Placeholder | Expands to | Read from |
+|---|---|---|
+| `{owner_repo}` | the whole `owner/name` slug — there is no separate `{owner}` or `{repo}` | the `origin` remote |
+| `{default_branch}` | the repository's default branch name | `GET /repos/{owner}/{repo}` |
+
+Those two fields and no others. In particular a `remedy.cmd` is **not**
+substituted; it reaches `bash -c` exactly as written, so a remedy that needs
+the slug has to derive it itself, and every one in `baseline/core.yaml` does.
+See `references/github.md` for why they cannot simply let `gh` work it out.
+
+**An unresolved placeholder is never expanded to a stand-in.** A check whose
+string names one this run could not resolve reports `status: skip` with detail
+`no github remote` or `default branch unknown`, and is scored as neither pass
+nor fail.
+
+That is the bug `{default_branch}` exists to fix, not defensiveness about it.
+The three branch rules used to hard-code `main`, and
+`GET /repos/{o}/{r}/rules/branches/<branch>` answers `[]` with exit 0 for a
+branch that does not exist — indistinguishable from a real branch carrying no
+rules. A `master`-default repository was therefore told `main is unprotected`,
+twice at `required` severity, and nothing downstream could tell the guess from
+a finding. Skipping says the one true thing available.
+
+`{default_branch}` costs one `gh api` call per run, and only when a loaded
+rule actually contains the token: a manifest that never writes
+`{default_branch}` makes no call and does not need `gh` on `PATH` at all. It
+is unresolvable under `--offline`, with no GitHub `origin`, when the call
+fails, and when the branch name falls outside `[A-Za-z0-9._/-]` — git permits
+`"`, `$` and `(` in a refname and this value lands inside a shell string.
+
+### The `origin` forms the engine recognises
+
+`{owner_repo}`, `applies_when: {remote: github}` and the report's `repo` field
+all come from one parse of `git remote get-url origin`, which accepts exactly
+three shapes, with or without a trailing `.git`:
+
+```
+git@github.com:owner/repo.git
+https://github.com/owner/repo.git
+ssh://git@github.com/owner/repo.git
+```
+
+Both halves of the slug must match `[A-Za-z0-9_.-]+`. Any other origin — no
+remote at all, GitLab, a GitHub Enterprise host, a URL shape not in that list
+— yields an empty slug, which reports `"repo": null` and skips every rule
+carrying `applies_when: {remote: github}`.
+
+One case is not silent. When the origin's **host is `github.com`** and the
+parse still yields nothing, `ccg-audit` writes a single line to stderr naming
+the URL, because an entire category quietly skipping is otherwise
+indistinguishable from a repository with nothing wrong.
 
 ## `remedy` types
 

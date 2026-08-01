@@ -42,6 +42,12 @@ readonly BASELINE="$SCRIPT_DIR/../baseline"
 readonly DATA="$SCRIPT_DIR/testdata/baseline"
 # shellcheck source=tests/helpers.sh
 source "$SCRIPT_DIR/helpers.sh"
+# For _ccg_expand_placeholders. The branch-rule scenarios below run a rule's
+# own cmd out of the manifest, and a copy of the expansion here would be a
+# copy that can disagree with the engine — which is the exact class of defect
+# this file exists to catch.
+# shellcheck source=bin/lib/checks.sh
+source "$SCRIPT_DIR/../bin/lib/checks.sh"
 
 # Same isolation the rest of the suite uses: fixtures have no .git of their
 # own, so git would otherwise resolve their remote to this repo's origin, and
@@ -182,6 +188,189 @@ bare="$("$AUDIT" --repo "$DATA/bare" --baseline "$BASELINE" --offline --format j
   jq -r '[.results[] | select(.status == "fail" and .detail == "exit 1, want 0: ") | .id] | join(", ")')" || true
 assert_eq "no shipped rule reports a bare 'exit 1, want 0: ' on the bare fixture" "" "$bare"
 
+echo "Testing documented claims — placeholders"
+
+# A `gh` that answers `.default_branch` with a branch that is not `main` (so
+# no assertion below can pass by coincidence) and echoes the path it was
+# given back for anything else, so a gh_api check's own call reveals the path
+# it built. It also counts its invocations, which is what pins "only when a
+# loaded rule contains the token".
+readonly PH_BIN="$WORK/ph-bin"
+readonly PH_CALLS="$WORK/ph-calls"
+mkdir -p "$PH_BIN"
+: >"$PH_CALLS"
+cat >"$PH_BIN/gh" <<STUB
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >>"$PH_CALLS"
+case "\$*" in
+  *"--jq .default_branch") echo trunk ;;
+  *) printf '%s\n' "\$2" ;;
+esac
+STUB
+chmod +x "$PH_BIN/gh"
+
+ph_repo="$WORK/ph-repo"
+mkdir -p "$ph_repo"
+git -C "$ph_repo" init -q
+git -C "$ph_repo" remote add origin "git@github.com:ccg/ph-repo.git"
+
+ph_probe="$WORK/ph-probe"
+mkdir -p "$ph_probe"
+cat >"$ph_probe/core.yaml" <<'YAML'
+version: 1
+rules:
+  - id: probe.cmd-placeholders
+    category: github
+    severity: recommended
+    applies_when: {remote: github}
+    check:
+      type: command
+      cmd: 'echo "{owner_repo} {default_branch}"'
+      expect: "ccg/ph-repo trunk"
+    rationale: "Proves both placeholders expand inside a command cmd."
+  - id: probe.path-placeholders
+    category: github
+    severity: recommended
+    applies_when: {remote: github}
+    check:
+      type: gh_api
+      path: "repos/{owner_repo}/branches/{default_branch}/protection"
+      jq: "."
+      expect: "repos/ccg/ph-repo/branches/trunk/protection"
+    rationale: "Proves both placeholders expand inside a gh_api path."
+  - id: probe.slugless
+    category: github
+    severity: recommended
+    check: {type: command, cmd: 'echo {owner_repo}'}
+    rationale: "Proves the other half of the unresolved-placeholder skip."
+YAML
+
+ph_no_token="$WORK/ph-no-token"
+mkdir -p "$ph_no_token"
+cat >"$ph_no_token/core.yaml" <<'YAML'
+version: 1
+rules:
+  - id: probe.no-placeholder
+    category: github
+    severity: recommended
+    applies_when: {remote: github}
+    check: {type: command, cmd: 'true'}
+    rationale: "A manifest that never writes {default_branch}."
+YAML
+
+# stubbed <baseline> [extra flags...] — the audit, non-offline, against the
+# canned stub. No network and no credentials, but the online paths taken.
+stubbed() {
+  local baseline="$1"
+  shift
+  PATH="$PH_BIN:$PATH" "$AUDIT" --repo "$ph_repo" --baseline "$baseline" \
+    --format json "$@" 2>/dev/null || true
+}
+ph_verdict() {
+  jq -r --arg id "$2" '.results[] | select(.id == $id) | "\(.status) \(.detail)"' <<<"$1"
+}
+ph_resolutions() { grep -c -- '--jq .default_branch' "$PH_CALLS" || true; }
+
+: >"$PH_CALLS"
+ph_out="$(stubbed "$ph_probe")"
+claim baseline/SCHEMA.md '`gh_api` `check.path` and a `command` `check.cmd`' \
+  "pass" "$(ph_verdict "$ph_out" probe.cmd-placeholders | cut -d' ' -f1)"
+assert_eq "[baseline/SCHEMA.md] ...and into the gh_api path, verbatim" "pass" \
+  "$(ph_verdict "$ph_out" probe.path-placeholders | cut -d' ' -f1)"
+claim baseline/SCHEMA.md 'costs one `gh api` call per run' "1" "$(ph_resolutions)"
+
+: >"$PH_CALLS"
+stubbed "$ph_no_token" >/dev/null
+claim baseline/SCHEMA.md 'makes no call and does not need `gh` on `PATH` at all' \
+  "0" "$(ph_resolutions)"
+
+# Two of the four ways it goes unresolved, one per documented detail string.
+# --offline is here; the failed call is in the branch-rule section below.
+claim baseline/SCHEMA.md 'reports `status: skip` with detail' \
+  "skip default branch unknown" \
+  "$(ph_verdict "$(stubbed "$ph_probe" --offline)" probe.cmd-placeholders)"
+
+ph_slugless="$WORK/ph-slugless"
+mkdir -p "$ph_slugless"
+git -C "$ph_slugless" init -q
+claim baseline/SCHEMA.md '`no github remote` or `default branch unknown`' \
+  "skip no github remote" \
+  "$(ph_verdict "$("$AUDIT" --repo "$ph_slugless" --baseline "$ph_probe" \
+    --offline --format json 2>/dev/null || true)" probe.slugless)"
+
+# A branch name outside the documented set is refused rather than escaped.
+cat >"$PH_BIN/gh" <<'STUB'
+#!/usr/bin/env bash
+echo 'a";id;"b'
+STUB
+chmod +x "$PH_BIN/gh"
+claim baseline/SCHEMA.md 'when the branch name falls outside `[A-Za-z0-9._/-]`' \
+  "skip default branch unknown" \
+  "$(ph_verdict "$(stubbed "$ph_probe")" probe.cmd-placeholders)"
+
+# A remedy.cmd is NOT substituted. Measured by running one and reading what
+# it wrote: the literal token, not the slug.
+readonly APPLY="$SCRIPT_DIR/../bin/ccg-apply"
+ph_remedy_baseline="$WORK/ph-remedy-baseline"
+mkdir -p "$ph_remedy_baseline"
+cat >"$ph_remedy_baseline/core.yaml" <<'YAML'
+version: 1
+rules:
+  - id: probe.remedy-unexpanded
+    category: github
+    severity: recommended
+    check: {type: file_exists, path: ccg-remedy-probe.txt}
+    remedy: {type: command, cmd: 'printf "%s" "{owner_repo}" >ccg-remedy-probe.txt'}
+    rationale: "Proves a remedy.cmd reaches bash -c exactly as written."
+YAML
+ph_remedy_repo="$WORK/ph-remedy-repo"
+mkdir -p "$ph_remedy_repo"
+git -C "$ph_remedy_repo" init -q
+git -C "$ph_remedy_repo" remote add origin "git@github.com:ccg/ph-remedy.git"
+"$APPLY" --repo "$ph_remedy_repo" --baseline "$ph_remedy_baseline" --offline >/dev/null 2>&1 || true
+claim baseline/SCHEMA.md 'it reaches `bash -c` exactly as written' \
+  "{owner_repo}" "$(cat "$ph_remedy_repo/ccg-remedy-probe.txt" 2>/dev/null || echo "<no file>")"
+
+echo "Testing documented claims — the origin forms the engine parses"
+
+# Each documented form, measured. The ssh:// one is the form that used to
+# yield no slug at all, which skipped all sixteen github rules in silence.
+origin_slug() {
+  local d="$WORK/origin-$2"
+  mkdir -p "$d"
+  git -C "$d" init -q
+  git -C "$d" remote add origin "$1"
+  "$AUDIT" --repo "$d" --baseline "$BASELINE" --offline --format json 2>/dev/null |
+    jq -r .repo || true
+}
+claim baseline/SCHEMA.md 'git@github.com:owner/repo.git' \
+  "owner/repo" "$(origin_slug "git@github.com:owner/repo.git" scp)"
+claim baseline/SCHEMA.md 'https://github.com/owner/repo.git' \
+  "owner/repo" "$(origin_slug "https://github.com/owner/repo.git" https)"
+claim baseline/SCHEMA.md 'ssh://git@github.com/owner/repo.git' \
+  "owner/repo" "$(origin_slug "ssh://git@github.com/owner/repo.git" sshurl)"
+assert_eq "[baseline/SCHEMA.md] ...and the same three without the .git suffix" \
+  "owner/repo owner/repo owner/repo" \
+  "$(origin_slug "git@github.com:owner/repo" scp2) $(origin_slug "https://github.com/owner/repo" https2) $(origin_slug "ssh://git@github.com/owner/repo" sshurl2)"
+claim baseline/SCHEMA.md 'Both halves of the slug must match `[A-Za-z0-9_.-]+`' \
+  "null" "$(origin_slug 'https://github.com/owner/repo";id;"x' hostile)"
+claim baseline/SCHEMA.md 'yields an empty slug, which reports `"repo": null`' \
+  "null" "$(origin_slug "git@gitlab.com:owner/repo.git" gitlab)"
+
+warn_of() {
+  local d="$WORK/warn-$2"
+  mkdir -p "$d"
+  git -C "$d" init -q
+  git -C "$d" remote add origin "$1"
+  # stderr only: stdout is discarded first, so `2>&1` lands on the capture.
+  { "$AUDIT" --repo "$d" --baseline "$BASELINE" --offline --format json >/dev/null || true; } 2>&1
+}
+claim baseline/SCHEMA.md 'writes a single line to stderr naming' \
+  "ccg-audit: origin is a github.com URL this engine cannot parse into owner/name, so every github rule will skip: git://github.com/owner/repo.git" \
+  "$(warn_of "git://github.com/owner/repo.git" githubcom)"
+assert_eq "[baseline/SCHEMA.md] ...and says nothing at all about any other host" "" \
+  "$(warn_of "https://github.example.invalid/owner/repo.git" otherhost)"
+
 echo "Testing documented claims — applies_when.online"
 
 # Every rule gated on online: true must skip under --offline even when its
@@ -238,14 +427,21 @@ jq -r "$expr" <"$file"
 STUB
 chmod +x "$STUB_BIN/gh"
 
-SCENARIO_DIR=""  # nosemgrep: constant-should-be-readonly -- reset per scenario
-SCENARIO_STUB="" # nosemgrep: constant-should-be-readonly -- reset per scenario
+SCENARIO_DIR=""    # nosemgrep: constant-should-be-readonly -- reset per scenario
+SCENARIO_STUB=""   # nosemgrep: constant-should-be-readonly -- reset per scenario
+SCENARIO_SLUG=""   # nosemgrep: constant-should-be-readonly -- reset per scenario
+SCENARIO_BRANCH="" # nosemgrep: constant-should-be-readonly -- reset per scenario
 
-# scenario <name>: a git repo whose origin is https://github.com/ccg/<name>,
-# and an empty set of canned API bodies for it.
+# scenario <name> [default branch]: a git repo whose origin is
+# https://github.com/ccg/<name>, an empty set of canned API bodies for it,
+# and the values the engine would have resolved for it — the slug from
+# `origin`, the default branch from GET /repos/{owner}/{repo}. The branch
+# defaults to `main`; pass another to model a repo that does not use one.
 scenario() {
   SCENARIO_DIR="$WORK/scenario-$1"
   SCENARIO_STUB="$WORK/scenario-$1.gh"
+  SCENARIO_SLUG="ccg/$1"
+  SCENARIO_BRANCH="${2:-main}"
   mkdir -p "$SCENARIO_DIR" "$SCENARIO_STUB"
   git -C "$SCENARIO_DIR" init -q
   git -C "$SCENARIO_DIR" remote add origin "https://github.com/ccg/$1.git"
@@ -260,10 +456,12 @@ RULE_RC=0   # nosemgrep: constant-should-be-readonly -- set by run_rule
 RULE_OUT="" # nosemgrep: constant-should-be-readonly -- set by run_rule
 
 # run_rule <id>: the rule's own cmd, from the scenario repo, exactly the way
-# _ccg_check_command runs it — plain `bash -c`, stderr folded into stdout.
+# _ccg_check_command runs it — the engine's own placeholder expansion, then a
+# plain `bash -c` with stderr folded into stdout.
 run_rule() {
   local cmd
   cmd="$(id="$1" yq -r '.rules[] | select(.id == strenv(id)) | .check.cmd' "$BASELINE/core.yaml")"
+  cmd="$(_ccg_expand_placeholders "$cmd" "$SCENARIO_SLUG" "$SCENARIO_BRANCH")"
   RULE_RC=0
   RULE_OUT="$(cd "$SCENARIO_DIR" &&
     PATH="$STUB_BIN:$PATH" GH_STUB="$SCENARIO_STUB" bash -c "$cmd" 2>&1)" || RULE_RC=$?
@@ -278,47 +476,67 @@ says() {
 
 # A default branch that is not `main`. Measured against torvalds/linux:
 # `rules/branches/main` answers `[]` with exit 0 for a branch that does not
-# exist, so "the list came back empty" cannot be read as "no such branch" —
-# the rules have to ask what the default branch is.
-scenario master-default
-api "repos/ccg/master-default" '{"default_branch": "master"}'
-api "repos/ccg/master-default/rules/branches/main" '[]'
+# exist, identically to a real branch carrying no rules, so nothing
+# downstream can catch a hard-coded `main` — the rules have to be handed the
+# branch that actually exists. Here the engine resolved `master`, and every
+# sentence the three rules produce is about `master`.
+scenario other-default master
+api "repos/ccg/other-default/rules/branches/master" '[]'
 
-readonly WRONG_DEFAULT="the default branch is master, not main; this rule only reads main, so protection on master is unverified."
 run_rule gh.linear-history
-claim references/github.md "$WRONG_DEFAULT" "$WRONG_DEFAULT" "$RULE_OUT"
+claim references/github.md 'All three follow the actual default branch' \
+  "master does not require linear history: no required_linear_history ruleset rule, and classic protection does not require it either." \
+  "$RULE_OUT"
 
 for id in gh.branch-protection gh.linear-history gh.no-force-push; do
   run_rule "$id"
-  assert_eq "[references/github.md] $id fails on a repo whose default branch is not main" \
+  assert_eq "[references/github.md] $id evaluates a non-main-default repo" \
     "1" "$RULE_RC"
-  assert_eq "[references/github.md] $id names the real default branch" \
-    "$WRONG_DEFAULT" "$RULE_OUT"
-  # The bar for that detail: it must not assert anything at all about a
-  # branch the repository does not have.
-  for falsehood in "main is unprotected" "does not require linear history" \
-    "allows force pushes" "could not read"; do
-    assert_eq "[references/github.md] $id claims nothing about a missing main: '$falsehood'" \
-      "no" "$(says "$falsehood")"
-  done
+  assert_eq "[references/github.md] $id names master, the branch that exists" \
+    "yes" "$(says "master")"
+  # The bar, unchanged: it must not assert anything at all about a branch the
+  # repository does not have. `main` must not appear in the output at all.
+  assert_eq "[references/github.md] $id says nothing whatever about main" \
+    "no" "$(says "main")"
 done
 
-# A repo the caller cannot read at all — a dead remote, a typo, no auth.
-# Every one of the three has to say so rather than guess at protection.
-scenario ghost
+# The repository reads, but the rules endpoint does not — a transient, or a
+# token that can see the repo and not its rules. The engine got far enough to
+# resolve the default branch, so the rules must say which call failed rather
+# than guess at protection.
+scenario unreadable-rules
 for id in gh.branch-protection gh.linear-history gh.no-force-push; do
   run_rule "$id"
-  assert_eq "[references/github.md] $id fails on an unreadable repository" "1" "$RULE_RC"
-  assert_eq "[references/github.md] $id names the repository it could not read" \
-    "yes" "$(says "could not read repos/ccg/ghost —")"
+  assert_eq "[references/github.md] $id fails when the rules endpoint is unreadable" "1" "$RULE_RC"
+  assert_eq "[references/github.md] $id names the call it could not make" \
+    "yes" "$(says "could not read repos/ccg/unreadable-rules/rules/branches/main,")"
 done
+
+# ...and one level up: when the engine itself cannot read the default branch,
+# the three rules are not evaluated at all. Not a guess, and not a fail —
+# `main` is exactly the guess that produced two untrue `required` failures on
+# every master-default repo. Run against the canned-body stub with no bodies
+# at all, so every call 404s the way an expired token or a typo'd remote
+# does. Offline in the only sense that matters: nothing touches the network.
+unreadable_repo="$WORK/unreadable-repo"
+mkdir -p "$unreadable_repo" "$WORK/empty.gh"
+git -C "$unreadable_repo" init -q
+git -C "$unreadable_repo" remote add origin "https://github.com/ccg/unreadable.git"
+unreadable_out="$(PATH="$STUB_BIN:$PATH" GH_STUB="$WORK/empty.gh" \
+  "$AUDIT" --repo "$unreadable_repo" --baseline "$BASELINE" --format json 2>/dev/null || true)"
+claim references/github.md 'reports `skip: default branch unknown` rather than guessing' \
+  "skip default branch unknown" \
+  "$(jq -r '.results[] | select(.id == "gh.linear-history")
+            | "\(.status) \(.detail)"' <<<"$unreadable_out")"
+assert_eq "[references/github.md] a rule skipped for an unknown branch is not scored" "0" \
+  "$(jq -r '[.results[] | select(.id == "gh.linear-history" or .id == "gh.no-force-push")
+            | select(.status == "pass" or .status == "fail")] | length' <<<"$unreadable_out")"
 
 # Ruleset-protected, the shape 12 of 16 CCG-Labs repos are in. The ruleset
 # body below is a real `GET /repos/{o}/{r}/rulesets/{id}` response with its
 # rule list trimmed; the two variants after it are derived from it with jq.
 scenario ruleset-protected
 readonly REAL_RULESET='{"id":42,"name":"Protect Main","target":"branch","source_type":"Repository","source":"ccg/ruleset-protected","enforcement":"active","bypass_actors":[],"conditions":{"ref_name":{"exclude":[],"include":["~DEFAULT_BRANCH"]}},"rules":[{"type":"deletion"},{"type":"non_fast_forward"},{"type":"pull_request"}]}'
-api "repos/ccg/ruleset-protected" '{"default_branch": "main"}'
 api "repos/ccg/ruleset-protected/rules/branches/main" \
   '[{"type":"deletion","ruleset_id":42},{"type":"non_fast_forward","ruleset_id":42},{"type":"pull_request","ruleset_id":42}]'
 api "repos/ccg/ruleset-protected/rulesets/42" "$REAL_RULESET"
@@ -350,7 +568,6 @@ assert_eq "gh.branch-protection reports the withheld field rather than passing" 
 
 # Classic protection alone still answers all three without a ruleset.
 scenario classic-protected
-api "repos/ccg/classic-protected" '{"default_branch": "main"}'
 api "repos/ccg/classic-protected/rules/branches/main" '[]'
 api "repos/ccg/classic-protected/branches/main/protection" \
   '{"enforce_admins": {"enabled": true}, "required_linear_history": {"enabled": true}, "allow_force_pushes": {"enabled": false}}'
@@ -361,7 +578,6 @@ done
 
 # ...and a genuinely unprotected repo still fails, with the detail that says so.
 scenario unprotected
-api "repos/ccg/unprotected" '{"default_branch": "main"}'
 api "repos/ccg/unprotected/rules/branches/main" '[]'
 run_rule gh.branch-protection
 assert_eq "gh.branch-protection fails on a genuinely unprotected main" "1" "$RULE_RC"

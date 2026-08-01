@@ -39,6 +39,38 @@ assert_eq "offline skips gh_api" "skip" \
   "$(status_of "$(CCG_OFFLINE=1 run_check "$r" "$REPO" "CCG-Labs/x")")"
 assert_eq "no remote skips gh_api" "skip" "$(status_of "$(run_check "$r" "$REPO" "")")"
 
+# Placeholder expansion. Both checks that can carry a placeholder expand the
+# same two, and neither may run against a placeholder it could not resolve —
+# an empty {owner_repo} asks about `repos//...` and a guessed {default_branch}
+# reports on a branch the repository may not have.
+r='{"id":"t","check":{"type":"command","cmd":"echo {owner_repo} {default_branch}","expect":"o/r dev"}}'
+assert_eq "a command cmd expands both placeholders" "pass" \
+  "$(status_of "$(run_check "$r" "$REPO" "o/r" "dev")")"
+
+r='{"id":"t","check":{"type":"command","cmd":"echo {default_branch}"}}'
+result="$(run_check "$r" "$REPO" "o/r" "")"
+assert_eq "a command cmd skips on an unknown default branch" "skip" "$(status_of "$result")"
+assert_eq "...and names the missing value" "default branch unknown" \
+  "$(jq -r .detail <<<"$result")"
+
+r='{"id":"t","check":{"type":"command","cmd":"echo {owner_repo}"}}'
+result="$(run_check "$r" "$REPO" "" "")"
+assert_eq "a command cmd skips with no github remote" "skip" "$(status_of "$result")"
+assert_eq "...and names that as the reason" "no github remote" \
+  "$(jq -r .detail <<<"$result")"
+
+# No {default_branch} in the string, no requirement for one: an unresolved
+# branch must not take out checks that never asked about it.
+r='{"id":"t","check":{"type":"command","cmd":"true"}}'
+assert_eq "a command cmd with no placeholder is unaffected by an unknown branch" "pass" \
+  "$(status_of "$(run_check "$r" "$REPO" "" "")")"
+
+# Not a network call: the expansion is tested before gh is reached, which is
+# what keeps this assertion offline.
+r='{"id":"t","check":{"type":"gh_api","path":"repos/{owner_repo}/branches/{default_branch}","expect":"x"}}'
+assert_eq "a gh_api path skips on an unknown default branch" "skip" \
+  "$(status_of "$(run_check "$r" "$REPO" "o/r" "")")"
+
 r='{"id":"t","check":{"type":"manual","reference":"references/github.md#iam"}}'
 result="$(run_check "$r" "$REPO" "")"
 assert_eq "manual check reports manual" "manual" "$(status_of "$result")"

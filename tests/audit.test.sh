@@ -359,7 +359,7 @@ PATH="$vis_count_dir:$PATH" "$AUDIT" --repo "$vis_count_repo" \
 assert_eq "no gh call at all when no loaded rule gates on visibility" "0" \
   "$(wc -l <"$vis_gh_calls" | tr -d '[:space:]')"
 
-# _ccg_repo_slug parsing: exercised end-to-end via git-init'ed temp repos with
+# _ccg_slug_from_url parsing: exercised end-to-end via git-init'ed temp repos with
 # each remote form it needs to handle, since it is a private function inside
 # the ccg-audit executable rather than a sourceable library function.
 ssh_repo="$(mktemp -d)"
@@ -393,5 +393,257 @@ git -C "$non_github_repo" remote add origin "git@gitlab.com:Example-Org/example-
 non_github_report="$(run_audit "$non_github_repo" || true)"
 assert_eq "non-github remote reports null repo" "null" \
   "$(jq -r .repo <<<"$non_github_report")"
+
+# ssh:// is a legitimate GitHub remote form — it is what `git clone ssh://...`
+# and several credential helpers write. Before this it yielded an empty slug,
+# and an empty slug takes the whole github category out at once:
+# applies_when.remote skips every one of the sixteen rules, silently.
+for url in \
+  "ssh://git@github.com/CCG-Labs/thing.git" \
+  "ssh://git@github.com/CCG-Labs/thing"; do
+  d="$(mktemp -d)"
+  TMP_DIRS+=("$d")
+  git -C "$d" init -q
+  git -C "$d" remote add origin "$url"
+  assert_eq "ssh:// origin resolves ($url)" "CCG-Labs/thing" \
+    "$(jq -r .repo <<<"$(run_audit "$d" || true)")"
+done
+
+# ...and the same origin must actually drive the category, not merely
+# populate .repo. That is the half of the debt that mattered: .repo was null
+# AND all sixteen github rules skipped as "no remote", and only the second
+# was expensive. Pinned against the https form rather than a count, so it
+# stays true as the category grows.
+github_shape() {
+  "$AUDIT" --repo "$1" --baseline "$BASELINE" --offline --format json |
+    jq -c '[.results[] | select(.category == "github") | {id, status, detail}]'
+}
+ssh_url_repo="$(mktemp -d)"
+TMP_DIRS+=("$ssh_url_repo")
+git -C "$ssh_url_repo" init -q
+git -C "$ssh_url_repo" remote add origin "ssh://git@github.com/CCG-Labs/thing.git"
+assert_eq "an ssh:// origin drives the github category exactly as an https one does" \
+  "$(github_shape "$https_git_repo")" "$(github_shape "$ssh_url_repo")"
+
+# A github.com origin the parser cannot turn into owner/name must say so on
+# stderr. Silence here is the worst outcome: the operator sees sixteen skips
+# and nothing that explains them. "Looks like GitHub" is defined narrowly —
+# the origin's *host* is github.com — so the warning cannot be satisfied by
+# any old URL with the word "github" in it.
+unparseable_repo="$(mktemp -d)"
+TMP_DIRS+=("$unparseable_repo")
+git -C "$unparseable_repo" init -q
+git -C "$unparseable_repo" remote add origin "git://github.com/CCG-Labs/thing.git"
+assert_eq "a github.com origin the parser cannot handle still yields a null repo" "null" \
+  "$(jq -r .repo <<<"$(run_audit "$unparseable_repo" || true)")"
+assert_eq "a github.com origin the parser cannot handle warns, once, naming the URL" \
+  "ccg-audit: origin is a github.com URL this engine cannot parse into owner/name, so every github rule will skip: git://github.com/CCG-Labs/thing.git" \
+  "$("$AUDIT" --repo "$unparseable_repo" --baseline "$BASELINE" --offline \
+    --format json 2>&1 >/dev/null || true)"
+
+# A host that merely contains the word "github" is not github.com, and the
+# engine has nothing to say about it — exactly as it has nothing to say about
+# gitlab.com. If this ever starts warning, the "looks like GitHub" test has
+# decayed into a substring match.
+foreign_repo="$(mktemp -d)"
+TMP_DIRS+=("$foreign_repo")
+git -C "$foreign_repo" init -q
+git -C "$foreign_repo" remote add origin "https://github.example.invalid/o/r.git"
+assert_eq "an unparseable origin still yields a null repo" "null" \
+  "$(jq -r .repo <<<"$(run_audit "$foreign_repo" || true)")"
+assert_eq "a host that is not github.com is not warned about" "" \
+  "$("$AUDIT" --repo "$foreign_repo" --baseline "$BASELINE" --offline \
+    --format json 2>&1 >/dev/null || true)"
+assert_eq "a gitlab origin is not warned about either" "" \
+  "$("$AUDIT" --repo "$non_github_repo" --baseline "$BASELINE" --offline \
+    --format json 2>&1 >/dev/null || true)"
+
+# A slug outside GitHub's own owner/name character set is not a slug. It is
+# also about to be interpolated into a `command` check's shell string, so
+# "unparseable" is the only safe reading of it.
+hostile_repo="$(mktemp -d)"
+TMP_DIRS+=("$hostile_repo")
+git -C "$hostile_repo" init -q
+git -C "$hostile_repo" remote add origin 'https://github.com/o/r";id;"x'
+assert_eq "a slug outside GitHub's character set is not accepted" "null" \
+  "$(jq -r .repo <<<"$(run_audit "$hostile_repo" || true)")"
+
+# --- {default_branch} -----------------------------------------------------
+#
+# The same guarantee applies_when.visibility carries, for the same reasons:
+# resolved once per run, only when a loaded rule actually asks for it, never
+# guessed. The call counting is not optional detail — the visibility version
+# of this shipped twice broken (a cache inside a $() subshell, then an eager
+# resolve) and only a PATH-injected gh that counts invocations caught either.
+
+db_bin="$(mktemp -d)"
+TMP_DIRS+=("$db_bin")
+db_calls="$db_bin/gh-calls"
+: >"$db_calls"
+# Answers `.default_branch` with "trunk" and echoes the requested path back
+# for anything else, so a gh_api check's own call proves what path it built.
+cat >"$db_bin/gh" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >>"$db_calls"
+case "\$*" in
+  *"--jq .default_branch") echo trunk ;;
+  *) printf '%s\n' "\$2" ;;
+esac
+EOF
+chmod +x "$db_bin/gh"
+
+db_resolutions() { grep -c -- '--jq .default_branch' "$db_calls" || true; }
+
+db_repo="$(mktemp -d)"
+TMP_DIRS+=("$db_repo")
+git -C "$db_repo" init -q
+git -C "$db_repo" remote add origin "git@github.com:Example-Org/db-repo.git"
+
+db_baseline="$(mktemp -d)"
+TMP_DIRS+=("$db_baseline")
+cat >"$db_baseline/core.yaml" <<'EOF'
+version: 1
+rules:
+  - id: db.count-1
+    category: github
+    severity: recommended
+    applies_when: {remote: github}
+    check: {type: command, cmd: 'test -n "{default_branch}"'}
+    rationale: "call-counter fixture rule 1"
+  - id: db.count-2
+    category: github
+    severity: recommended
+    applies_when: {remote: github}
+    check: {type: command, cmd: 'test -n "{default_branch}"'}
+    rationale: "call-counter fixture rule 2"
+  - id: db.count-3
+    category: github
+    severity: recommended
+    applies_when: {remote: github}
+    check: {type: command, cmd: 'test -n "{default_branch}"'}
+    rationale: "call-counter fixture rule 3"
+EOF
+
+: >"$db_calls"
+PATH="$db_bin:$PATH" "$AUDIT" --repo "$db_repo" \
+  --baseline "$db_baseline" --format json >/dev/null
+assert_eq "the default branch is resolved once per run, not once per rule" "1" \
+  "$(db_resolutions)"
+
+: >"$db_calls"
+PATH="$db_bin:$PATH" "$AUDIT" --repo "$db_repo" \
+  --baseline "$vis_no_gate_baseline" --format json >/dev/null
+assert_eq "no gh call at all when no loaded rule uses {default_branch}" "0" \
+  "$(db_resolutions)"
+
+: >"$db_calls"
+PATH="$db_bin:$PATH" "$AUDIT" --repo "$db_repo" \
+  --baseline "$db_baseline" --offline --format json >/dev/null
+assert_eq "no gh call at all under --offline" "0" "$(db_resolutions)"
+
+# Offline the branch is unknowable, and a rule that needs it must say so
+# rather than run against a guess. A `command` check has no offline exit of
+# its own, so without this it would run with the placeholder still in it.
+db_offline="$(PATH="$db_bin:$PATH" "$AUDIT" --repo "$db_repo" \
+  --baseline "$db_baseline" --offline --format json)"
+assert_eq "a rule needing the default branch skips when it is unknown" "skip" \
+  "$(jq -r '.results[] | select(.id == "db.count-1") | .status' <<<"$db_offline")"
+assert_eq "...and says which value it was missing" "default branch unknown" \
+  "$(jq -r '.results[] | select(.id == "db.count-1") | .detail' <<<"$db_offline")"
+
+# Substitution, in both places it applies. The expectations are exact
+# strings, so a placeholder left unexpanded — or expanded to the wrong
+# value — is a fail rather than a pass.
+db_subst_baseline="$(mktemp -d)"
+TMP_DIRS+=("$db_subst_baseline")
+cat >"$db_subst_baseline/core.yaml" <<'EOF'
+version: 1
+rules:
+  - id: db.in-cmd
+    category: github
+    severity: recommended
+    applies_when: {remote: github}
+    check:
+      type: command
+      cmd: 'echo "{owner_repo} {default_branch}"'
+      expect: "Example-Org/db-repo trunk"
+    rationale: "both placeholders inside a command check's cmd"
+  - id: db.in-path
+    category: github
+    severity: recommended
+    applies_when: {remote: github}
+    check:
+      type: gh_api
+      path: "repos/{owner_repo}/branches/{default_branch}/protection"
+      jq: "."
+      expect: "repos/Example-Org/db-repo/branches/trunk/protection"
+    rationale: "both placeholders inside a gh_api check's path"
+EOF
+
+db_subst="$(PATH="$db_bin:$PATH" "$AUDIT" --repo "$db_repo" \
+  --baseline "$db_subst_baseline" --format json || true)"
+assert_eq "{owner_repo} and {default_branch} expand inside a command cmd" "pass" \
+  "$(jq -r '.results[] | select(.id == "db.in-cmd") | .status' <<<"$db_subst")"
+assert_eq "{owner_repo} and {default_branch} expand inside a gh_api path" "pass" \
+  "$(jq -r '.results[] | select(.id == "db.in-path") | .status' <<<"$db_subst")"
+
+# {owner_repo} in a command check with no GitHub remote is the same class of
+# unknown, and gets the same answer.
+db_no_remote_repo="$(mktemp -d)"
+TMP_DIRS+=("$db_no_remote_repo")
+git -C "$db_no_remote_repo" init -q
+db_no_remote_baseline="$(mktemp -d)"
+TMP_DIRS+=("$db_no_remote_baseline")
+cat >"$db_no_remote_baseline/core.yaml" <<'EOF'
+version: 1
+rules:
+  - id: db.slugless
+    category: github
+    severity: required
+    check: {type: command, cmd: 'echo {owner_repo}'}
+    rationale: "a command check wanting a slug this repo has not got"
+EOF
+db_no_remote="$("$AUDIT" --repo "$db_no_remote_repo" --baseline "$db_no_remote_baseline" \
+  --offline --format json)"
+assert_eq "a command check needing {owner_repo} skips without a github remote" "skip" \
+  "$(jq -r '.results[0].status' <<<"$db_no_remote")"
+assert_eq "...naming that as the reason" "no github remote" \
+  "$(jq -r '.results[0].detail' <<<"$db_no_remote")"
+
+# The three ways the lookup can come back unusable. None of them may become a
+# guess, and none may become a branch literally named "null".
+db_bad_bin="$(mktemp -d)"
+TMP_DIRS+=("$db_bad_bin")
+db_bad_status() {
+  printf '#!/usr/bin/env bash\n%s\n' "$1" >"$db_bad_bin/gh"
+  chmod +x "$db_bad_bin/gh"
+  PATH="$db_bad_bin:$PATH" "$AUDIT" --repo "$db_repo" --baseline "$db_baseline" \
+    --format json 2>/dev/null |
+    jq -r '.results[] | select(.id == "db.count-1") | .status'
+}
+assert_eq "a failed default-branch lookup skips rather than guessing main" "skip" \
+  "$(db_bad_status 'exit 1')"
+assert_eq "a missing default_branch field is unknown, not a branch named null" "skip" \
+  "$(db_bad_status 'echo null')"
+assert_eq "a branch name outside git's safe character set is refused" "skip" \
+  "$(db_bad_status "echo 'a\";id;\"b'")"
+
+# A required rule skipped for an unknown default branch must not fail the run:
+# skip is scored as neither pass nor fail, and pretending otherwise would make
+# every credential-less run a red CI gate.
+db_required_baseline="$(mktemp -d)"
+TMP_DIRS+=("$db_required_baseline")
+cat >"$db_required_baseline/core.yaml" <<'EOF'
+version: 1
+rules:
+  - id: db.required
+    category: github
+    severity: required
+    applies_when: {remote: github}
+    check: {type: command, cmd: 'false # {default_branch}'}
+    rationale: "a required rule that cannot be evaluated without the branch"
+EOF
+assert_exit_code "a required rule skipped for an unknown branch still exits 0" 0 \
+  "$AUDIT" --repo "$db_repo" --baseline "$db_required_baseline" --offline
 
 finish_tests
