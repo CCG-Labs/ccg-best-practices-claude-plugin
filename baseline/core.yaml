@@ -136,3 +136,151 @@ rules:
       A bug report with no repro steps or environment details bounces back
       to the reporter for clarification before anyone can act on it,
       turning one triage pass into two.
+
+  # --- quality ---
+  - id: quality.gitignore
+    category: quality
+    severity: required
+    check:
+      type: file_exists
+      path: .gitignore
+    remedy:
+      type: copy_asset
+      src: core/gitignore
+      dest: .gitignore
+    rationale: >-
+      With no .gitignore, the first careless `git add .` commits build
+      output, editor state, or a local secrets file straight into history,
+      where it stays even after the next commit deletes it.
+
+  - id: quality.editorconfig
+    category: quality
+    severity: recommended
+    check:
+      type: file_exists
+      path: .editorconfig
+    remedy:
+      type: copy_asset
+      src: core/editorconfig
+      dest: .editorconfig
+    rationale: >-
+      Without a shared .editorconfig, indentation and line-ending style
+      drift per contributor's editor defaults, and every diff carries
+      whitespace noise that has nothing to do with the actual change.
+
+  - id: quality.pre-commit-config
+    category: quality
+    severity: recommended
+    check:
+      type: file_exists
+      path: .pre-commit-config.yaml
+    remedy:
+      type: copy_asset
+      src: core/pre-commit-config.yaml
+      dest: .pre-commit-config.yaml
+    rationale: >-
+      Without pre-commit hooks, lint and formatting problems are caught by
+      CI at the earliest — minutes after the push instead of before the
+      commit — and a leaked credential is caught only if something
+      downstream happens to be watching for it.
+
+  - id: quality.dependabot
+    category: quality
+    severity: required
+    check:
+      type: file_exists
+      path: .github/dependabot.yml
+    remedy:
+      type: copy_asset
+      src: core/dependabot.yml
+      dest: .github/dependabot.yml
+    rationale: >-
+      Action versions left unpinned to Dependabot's watch never get flagged
+      when a dependency ships a fix for a known vulnerability, so the repo
+      quietly runs known-broken or known-compromised code indefinitely.
+
+  # No applies_when: this is the rule that notices .github/workflows/ is
+  # missing entirely. The three rules below inspect what a workflow
+  # contains and are gated on path_exists so a CI-less repo collects this
+  # one finding instead of three more about content that does not exist.
+  - id: quality.ci-workflow
+    category: quality
+    severity: required
+    check:
+      type: command
+      cmd: 'find .github/workflows -mindepth 1 -maxdepth 1 -type f 2>/dev/null | grep -q .'
+    remedy:
+      type: manual
+      text: >-
+        Add a CI workflow under .github/workflows/ that runs this project's
+        lint and test suite on every push and pull request.
+    rationale: >-
+      With no CI workflow at all, a broken build reaches main the moment
+      someone forgets to run tests locally, and nothing catches it before
+      the next person pulls.
+
+  # A command check whose grep target is missing exits 2, and a leading `!`
+  # inverts that to a pass — the exact failure mode that let a prior rule in
+  # this baseline report "pass" on the worst repos. applies_when.path_exists
+  # is the fix: it is the only thing making this vacuously true rather than
+  # accidentally true on a repo with no .github/workflows/ directory.
+  - id: quality.ci-permissions
+    category: quality
+    severity: required
+    applies_when: {path_exists: .github/workflows}
+    check:
+      type: command
+      cmd: '! grep -rLE "^permissions:" .github/workflows/ | grep -q .'
+    remedy:
+      type: manual
+      text: >-
+        Add a top-level `permissions:` block to every workflow file,
+        scoped to only what each job needs (`contents: read` at minimum).
+    rationale: >-
+      A workflow with no explicit permissions block inherits the default
+      GITHUB_TOKEN scope, which on many orgs is read-write to contents and
+      packages — full write access handed to every job, including ones
+      that only need to read.
+
+  # The plan's worked example for this cmd omitted a trailing boundary after
+  # the version alternation, so "uses: foo@11d5960a...(40 hex chars)" matched
+  # "@v?[0-9]" on the ref's leading digit alone and was misreported as
+  # tag-pinned — a false positive against this repo's OWN sha-pinned
+  # actions/checkout line, caught by the compliant fixture using that exact
+  # SHA. The ([[:space:]]|#|$) boundary requires the whole tag-like token,
+  # not just its first character, to end where a real tag would.
+  - id: quality.actions-sha-pinned
+    category: quality
+    severity: required
+    applies_when: {path_exists: .github/workflows}
+    check:
+      type: command
+      cmd: >-
+        ! grep -rEq
+        "uses:[[:space:]]*[^#[:space:]]+@(v?[0-9][0-9.]*|main|master|latest)([[:space:]]|#|$)"
+        .github/workflows/
+    remedy:
+      type: manual
+      text: >-
+        Pin every `uses:` to a full commit SHA. `pinact run` rewrites them in
+        place; it is a Go binary from GitHub releases, not an npm package.
+    rationale: >-
+      Tags are mutable. The tj-actions compromise in March 2025 moved a
+      popular action's tag to malicious code; SHA-pinned repos were unaffected
+      and everyone else shipped it.
+
+  - id: quality.no-static-aws-keys
+    category: quality
+    severity: required
+    applies_when: {path_exists: .github/workflows}
+    check:
+      type: command
+      cmd: '! grep -rEq "AWS_SECRET_ACCESS_KEY|AWS_ACCESS_KEY_ID" .github/workflows/'
+    remedy:
+      type: manual
+      text: >-
+        Replace static keys with OIDC role assumption. See references/quality.md.
+    rationale: >-
+      Static keys are long-lived and exfiltrable from a compromised workflow.
+      OIDC tokens last fifteen minutes and are scoped to one repo and ref, so a
+      stolen one is worth almost nothing.

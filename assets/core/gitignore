@@ -1,0 +1,19 @@
+# OS cruft
+.DS_Store
+Thumbs.db
+
+# Editors
+.idea/
+.vscode/
+*.swp
+
+# Dependencies and build output
+node_modules/
+.venv/
+dist/
+
+# Logs
+*.log
+
+# Local-only Claude Code settings
+.claude/settings.local.json

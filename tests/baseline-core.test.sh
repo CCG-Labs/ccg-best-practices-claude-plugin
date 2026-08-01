@@ -37,6 +37,8 @@ echo "Testing core baseline — docs"
 readonly FILE_RULE_IDS=(
   docs.readme docs.security-policy docs.contributing
   docs.pr-template docs.issue-template
+  quality.gitignore quality.editorconfig quality.pre-commit-config
+  quality.dependabot
 )
 
 for id in "${FILE_RULE_IDS[@]}"; do
@@ -74,5 +76,33 @@ assert_eq "a real README is not flagged" "pass" \
   "$(status_of "$DATA/compliant" docs.readme-not-placeholder)"
 assert_eq "a real SECURITY.md is not flagged" "pass" \
   "$(status_of "$DATA/compliant" docs.security-policy-configured)"
+
+echo "Testing core baseline — quality"
+
+# quality.ci-workflow notices the absence of any workflow at all, so unlike
+# the file-based rules above it has no copy_asset remedy and is asserted on
+# its own rather than folded into FILE_RULE_IDS's apply loop.
+assert_eq "quality.ci-workflow fails on a bare repo" "fail" \
+  "$(status_of "$DATA/bare" quality.ci-workflow)"
+assert_eq "quality.ci-workflow passes on the compliant fixture" "pass" \
+  "$(status_of "$DATA/compliant" quality.ci-workflow)"
+
+# The three negative CI rules are gated on applies_when.path_exists, so a
+# repo with no .github/workflows at all must skip them rather than report a
+# vacuous pass.
+for id in quality.ci-permissions quality.actions-sha-pinned quality.no-static-aws-keys; do
+  assert_eq "$id skips when there are no workflows" "skip" \
+    "$(status_of "$DATA/bare" "$id")"
+  assert_eq "$id passes on the compliant fixture" "pass" \
+    "$(status_of "$DATA/compliant" "$id")"
+  assert_eq "$id fails on the bad-ci fixture" "fail" \
+    "$(status_of "$DATA/bad-ci" "$id")"
+done
+
+# A repo with no CI collects exactly one finding about it, not four.
+assert_eq "a CI-less repo reports one workflow finding" "1" \
+  "$("$AUDIT" --repo "$DATA/bare" --baseline "$BASELINE" --offline --format json |
+    jq '[.results[] | select(.category == "quality" and .status == "fail"
+           and (.id | startswith("quality.ci") or . == "quality.actions-sha-pinned"))] | length')"
 
 finish_tests
