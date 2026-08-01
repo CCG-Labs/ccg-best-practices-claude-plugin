@@ -1,1 +1,0 @@
-# Compliant fixture

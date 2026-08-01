@@ -8,6 +8,15 @@ readonly SCRIPT_DIR
 readonly AUDIT="$SCRIPT_DIR/../bin/ccg-audit"
 readonly BASELINE="$SCRIPT_DIR/../baseline"
 readonly DATA="$SCRIPT_DIR/testdata/audit"
+# The one "compliant" fixture, shared with tests/baseline-core.test.sh
+# rather than duplicated: this file's own end-to-end assertions below
+# ("compliant repo has no required failures", "compliant repo exits 0") run
+# against the live, growing baseline/ — the same real manifest
+# tests/baseline-core.test.sh exercises rule-by-rule — so a fixture that
+# satisfied it once needs to keep satisfying it as new required rules are
+# added. Tasks 4 and 5 extend this one fixture; there is no second
+# "compliant" to fall out of sync with it.
+readonly COMPLIANT="$SCRIPT_DIR/testdata/baseline/compliant"
 # A manifest frozen at 2 required + 2 recommended rules, used only for the
 # score.* assertions below so they never again need recomputing as
 # baseline/core.yaml's real rule count grows. See its own header comment.
@@ -18,12 +27,14 @@ source "$SCRIPT_DIR/helpers.sh"
 # The fixture repos live inside this project's own git working tree and have
 # no .git of their own, so without a discovery ceiling `git -C <fixture>
 # remote get-url origin` would walk up and report *this* repo's origin
-# instead of "no remote". Cap discovery at the fixture root so the fixtures
-# behave like the remote-less repos they are meant to simulate. Also unset
-# GIT_DIR/GIT_WORK_TREE: either would override the ceiling and point git at
-# whatever repo a calling process (a hook, `git rebase --exec`, ...) had
-# active, defeating the isolation for both this and the temp-repo tests below.
-export GIT_CEILING_DIRECTORIES="$DATA"
+# instead of "no remote". Cap discovery at testdata/, the common ancestor of
+# both testdata/audit (this file's own fixtures) and testdata/baseline (the
+# shared $COMPLIANT fixture), so the fixtures behave like the remote-less
+# repos they are meant to simulate. Also unset GIT_DIR/GIT_WORK_TREE: either
+# would override the ceiling and point git at whatever repo a calling
+# process (a hook, `git rebase --exec`, ...) had active, defeating the
+# isolation for both this and the temp-repo tests below.
+export GIT_CEILING_DIRECTORIES="$SCRIPT_DIR/testdata"
 unset GIT_DIR GIT_WORK_TREE
 
 TMP_DIRS=()
@@ -50,17 +61,17 @@ echo "Testing ccg-audit"
 # which aborts the whole script right here with no assertion ever printed —
 # fixture drift must surface as a named failing assert_eq, not a silent
 # abort of everything after this line.
-ok="$(run_audit "$DATA/compliant" || true)"
+ok="$(run_audit "$COMPLIANT" || true)"
 assert_eq "schema version is 1" "1" "$(jq -r .schema <<<"$ok")"
 assert_eq "compliant repo has no required failures" "0" \
   "$(jq -r .score.required.fail <<<"$ok")"
 assert_eq "no github remote reports null repo" "null" "$(jq -r .repo <<<"$ok")"
 assert_exit_code "compliant repo exits 0" 0 \
-  "$AUDIT" --repo "$DATA/compliant" --baseline "$BASELINE" --offline
+  "$AUDIT" --repo "$COMPLIANT" --baseline "$BASELINE" --offline
 
 # Score aggregation, pinned against the frozen 2-required/2-recommended
 # fixture manifest rather than the real baseline — see SCORE_BASELINE above.
-score_ok="$(run_score_audit "$DATA/compliant" || true)"
+score_ok="$(run_score_audit "$COMPLIANT" || true)"
 assert_eq "compliant repo passes every required rule (frozen scoring fixture)" "2" \
   "$(jq -r .score.required.pass <<<"$score_ok")"
 assert_eq "compliant repo passes every recommended rule (frozen scoring fixture)" "2" \
@@ -133,15 +144,15 @@ rules:
     rationale: "scratch fixture: file_matches with neither pattern nor query"
 EOF
 
-unassertable_out="$("$AUDIT" --repo "$DATA/compliant" --baseline "$unassertable_baseline" \
+unassertable_out="$("$AUDIT" --repo "$COMPLIANT" --baseline "$unassertable_baseline" \
   --offline --format json 2>/dev/null || true)"
 assert_eq "a file_matches that asserts nothing scores nothing at all" "" "$unassertable_out"
-unassertable_err="$("$AUDIT" --repo "$DATA/compliant" --baseline "$unassertable_baseline" \
+unassertable_err="$("$AUDIT" --repo "$COMPLIANT" --baseline "$unassertable_baseline" \
   --offline --format json 2>&1 >/dev/null || true)"
 assert_contains "a file_matches that asserts nothing names the offending rule" \
   "$unassertable_err" "bad.file_matches: check requires exactly one of pattern or query"
 assert_exit_code "a file_matches that asserts nothing exits 2 rather than failing quietly" 2 \
-  "$AUDIT" --repo "$DATA/compliant" --baseline "$unassertable_baseline" --offline
+  "$AUDIT" --repo "$COMPLIANT" --baseline "$unassertable_baseline" --offline
 
 # With that closed, no manifest can drive a result to status: error any
 # more. run_check emits it in exactly two places — an unknown check type,
@@ -162,11 +173,11 @@ rules:
     rationale: "scratch fixture: a check type the engine cannot run"
 EOF
 
-unknown_type_out="$("$AUDIT" --repo "$DATA/compliant" --baseline "$unknown_type_baseline" \
+unknown_type_out="$("$AUDIT" --repo "$COMPLIANT" --baseline "$unknown_type_baseline" \
   --offline --format json 2>/dev/null || true)"
 assert_eq "an unknown check type never reaches run_check" "" "$unknown_type_out"
 assert_exit_code "an unknown check type exits 2 at load time" 2 \
-  "$AUDIT" --repo "$DATA/compliant" --baseline "$unknown_type_baseline" --offline
+  "$AUDIT" --repo "$COMPLIANT" --baseline "$unknown_type_baseline" --offline
 
 # End to end, the case that motivated the per-check-type required-field
 # table: a file_exists with an empty path used to resolve to the repo
@@ -187,11 +198,11 @@ rules:
     rationale: "scratch fixture: file_exists with an empty path"
 EOF
 
-empty_path_out="$("$AUDIT" --repo "$DATA/compliant" --baseline "$empty_path_baseline" \
+empty_path_out="$("$AUDIT" --repo "$COMPLIANT" --baseline "$empty_path_baseline" \
   --offline --format json 2>/dev/null || true)"
 assert_eq "an empty check.path scores nothing at all" "" "$empty_path_out"
 assert_exit_code "an empty check.path exits 2 rather than passing" 2 \
-  "$AUDIT" --repo "$DATA/compliant" --baseline "$empty_path_baseline" --offline
+  "$AUDIT" --repo "$COMPLIANT" --baseline "$empty_path_baseline" --offline
 
 # A rule with no remedy at all must report remedy: null, not an object with
 # null fields — consumers branch on the whole descriptor being absent.
@@ -209,7 +220,7 @@ rules:
     rationale: "scratch fixture: a rule with no remedy block"
 EOF
 
-no_remedy_report="$("$AUDIT" --repo "$DATA/compliant" --baseline "$no_remedy_baseline" \
+no_remedy_report="$("$AUDIT" --repo "$COMPLIANT" --baseline "$no_remedy_baseline" \
   --offline --format json)"
 assert_eq "a rule with no remedy reports a null remedy" "null" \
   "$(jq -c '.results[0].remedy' <<<"$no_remedy_report")"
@@ -236,11 +247,11 @@ rules:
     rationale: "scratch fixture: does a command check see CCG_OFFLINE?"
 EOF
 
-offline_report="$("$AUDIT" --repo "$DATA/compliant" --baseline "$offline_baseline" \
+offline_report="$("$AUDIT" --repo "$COMPLIANT" --baseline "$offline_baseline" \
   --offline --format json)"
 assert_eq "--offline exports CCG_OFFLINE=1 into command checks" "pass" \
   "$(jq -r '.results[0].status' <<<"$offline_report")"
-online_report="$("$AUDIT" --repo "$DATA/compliant" --baseline "$offline_baseline" \
+online_report="$("$AUDIT" --repo "$COMPLIANT" --baseline "$offline_baseline" \
   --format json || true)"
 assert_contains "without --offline the variable is unset" \
   "$(jq -r '.results[0].detail' <<<"$online_report")" "unset"

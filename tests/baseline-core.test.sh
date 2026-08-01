@@ -99,10 +99,57 @@ for id in quality.ci-permissions quality.actions-sha-pinned quality.no-static-aw
     "$(status_of "$DATA/bad-ci" "$id")"
 done
 
-# A repo with no CI collects exactly one finding about it, not four.
+# A repo with no CI collects exactly one finding about it, not four. An
+# explicit id list, not a prefix/equality guess: an earlier version of this
+# filter (startswith("quality.ci") or . == "quality.actions-sha-pinned")
+# quietly never matched quality.no-static-aws-keys at all, so it happened
+# to give the right count only because that rule is never the one that
+# fails on a bare repo — it would have kept passing even if the filter
+# were wrong in a way that mattered.
+readonly CI_FINDING_IDS='["quality.ci-workflow","quality.ci-permissions","quality.actions-sha-pinned","quality.no-static-aws-keys"]'
 assert_eq "a CI-less repo reports one workflow finding" "1" \
   "$("$AUDIT" --repo "$DATA/bare" --baseline "$BASELINE" --offline --format json |
-    jq '[.results[] | select(.category == "quality" and .status == "fail"
-           and (.id | startswith("quality.ci") or . == "quality.actions-sha-pinned"))] | length')"
+    jq --argjson ids "$CI_FINDING_IDS" \
+      '[.results[] | select(.category == "quality" and .status == "fail" and (.id as $i | $ids | index($i)))] | length')"
+
+# quality.actions-sha-pinned has been wrong in both directions (see the
+# comment above the rule in baseline/core.yaml), so its regex is pinned
+# down here with one fixture per shape rather than folded into the
+# three-rule loop above, which only proves "at least one bad ref in the
+# file was caught" — not that each individual syntax form still is.
+#
+# Good forms that must NOT be flagged: a digit-leading SHA, a
+# letter-leading SHA, and both quote styles, all in one fixture — if a
+# future edit re-narrows the regex, any one of these being wrongly flagged
+# fails the file as a whole.
+assert_eq "actions-sha-pinned passes a digit-leading, letter-leading, and quoted SHA" "pass" \
+  "$(status_of "$DATA/sha-edge-cases" quality.actions-sha-pinned)"
+
+# Bad forms that must be flagged, each in its own fixture so a regression
+# that stops catching exactly one of them cannot hide behind the others.
+for id_dir in tag-quoted-double tag-quoted-single tag-prerelease tag-suffix; do
+  assert_eq "actions-sha-pinned fails a $id_dir uses: ref" "fail" \
+    "$(status_of "$DATA/$id_dir" quality.actions-sha-pinned)"
+done
+
+# All four workflow-content rules restrict their search to *.yml/*.yaml
+# files directly under .github/workflows/, so a README or a colocated
+# helper script cannot be misread as a workflow. Two shapes worth pinning
+# down: a workflows/ directory holding only documentation (must still fail
+# quality.ci-workflow — there is no real workflow — while the three content
+# rules pass vacuously, since there is nothing of theirs to inspect), and a
+# real, compliant workflow sitting alongside a README and a nested script
+# that would have tripped the old bare `grep -r` (must pass all four).
+assert_eq "ci-workflow fails when the directory holds only a README" "fail" \
+  "$(status_of "$DATA/workflows-readme-only" quality.ci-workflow)"
+for id in quality.ci-permissions quality.actions-sha-pinned quality.no-static-aws-keys; do
+  assert_eq "$id passes vacuously when the directory holds only a README" "pass" \
+    "$(status_of "$DATA/workflows-readme-only" "$id")"
+done
+
+for id in quality.ci-workflow quality.ci-permissions quality.actions-sha-pinned quality.no-static-aws-keys; do
+  assert_eq "$id ignores a colocated README and helper script" "pass" \
+    "$(status_of "$DATA/workflows-with-extras" "$id")"
+done
 
 finish_tests

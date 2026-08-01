@@ -195,20 +195,35 @@ rules:
       src: core/dependabot.yml
       dest: .github/dependabot.yml
     rationale: >-
-      Action versions left unpinned to Dependabot's watch never get flagged
-      when a dependency ships a fix for a known vulnerability, so the repo
-      quietly runs known-broken or known-compromised code indefinitely.
+      Without Dependabot watching .github/workflows/, a pinned action with a
+      disclosed CVE stays pinned to the vulnerable SHA indefinitely —
+      nothing else in this baseline re-checks a SHA once it is pinned.
 
   # No applies_when: this is the rule that notices .github/workflows/ is
   # missing entirely. The three rules below inspect what a workflow
   # contains and are gated on path_exists so a CI-less repo collects this
   # one finding instead of three more about content that does not exist.
+  #
+  # All four rules in this group scope their `find` to -maxdepth 1 and
+  # *.yml/*.yaml: GitHub itself only ever runs top-level workflow files
+  # under .github/workflows/, never a nested path and never a non-YAML
+  # file. An earlier version used a bare `grep -r`/`find -type f` over the
+  # whole directory, which meant a colocated .github/workflows/README.md or
+  # a helper script under .github/workflows/scripts/ was read as if it were
+  # a workflow: quality.ci-permissions and quality.no-static-aws-keys could
+  # fail on prose that merely *documents* the policy ("never set
+  # AWS_SECRET_ACCESS_KEY here"), and quality.ci-workflow could report a
+  # CI-less repo as having CI because a README happened to sit in the
+  # directory. Restricting to real workflow files at the top level fixes
+  # all three false positives at once.
   - id: quality.ci-workflow
     category: quality
     severity: required
     check:
       type: command
-      cmd: 'find .github/workflows -mindepth 1 -maxdepth 1 -type f 2>/dev/null | grep -q .'
+      cmd: >-
+        find .github/workflows -maxdepth 1 -type f
+        \( -name "*.yml" -o -name "*.yaml" \) 2>/dev/null | grep -q .
     remedy:
       type: manual
       text: >-
@@ -222,15 +237,23 @@ rules:
   # A command check whose grep target is missing exits 2, and a leading `!`
   # inverts that to a pass — the exact failure mode that let a prior rule in
   # this baseline report "pass" on the worst repos. applies_when.path_exists
-  # is the fix: it is the only thing making this vacuously true rather than
-  # accidentally true on a repo with no .github/workflows/ directory.
+  # closes that specific blind spot: it is what makes this vacuously true,
+  # rather than accidentally true, on a repo with no .github/workflows/
+  # directory at all. It does not close every blind spot a `!grep` can have:
+  # a workflow file with no read permission (mode 000) is invisible to grep
+  # entirely, so it still scores this rule "pass" without ever being
+  # inspected — a residual gap inherent to text-scanning with grep, not
+  # specific to this rule or fixed by this baseline.
   - id: quality.ci-permissions
     category: quality
     severity: required
     applies_when: {path_exists: .github/workflows}
     check:
       type: command
-      cmd: '! grep -rLE "^permissions:" .github/workflows/ | grep -q .'
+      cmd: >-
+        ! find .github/workflows -maxdepth 1 -type f
+        \( -name "*.yml" -o -name "*.yaml" \) -print0 2>/dev/null
+        | xargs -0r grep -LE "^permissions:" | grep -q .
     remedy:
       type: manual
       text: >-
@@ -242,23 +265,47 @@ rules:
       packages — full write access handed to every job, including ones
       that only need to read.
 
-  # The plan's worked example for this cmd omitted a trailing boundary after
-  # the version alternation, so "uses: foo@11d5960a...(40 hex chars)" matched
-  # "@v?[0-9]" on the ref's leading digit alone and was misreported as
-  # tag-pinned — a false positive against this repo's OWN sha-pinned
-  # actions/checkout line, caught by the compliant fixture using that exact
-  # SHA. The ([[:space:]]|#|$) boundary requires the whole tag-like token,
-  # not just its first character, to end where a real tag would.
+  # This check has been wrong twice, in opposite directions, and both times
+  # a fixture caught it before this repo's own CI would have.
+  #
+  # First (the plan's worked example): a version-tag alternation with no
+  # trailing boundary, `@(v?[0-9]|main|master|latest)`, matches as soon as
+  # the ref's *first character* looks like a tag. A full commit SHA that
+  # happens to start with a digit — this repo's own
+  # `actions/checkout@11d5960a...` pin — satisfied `@[0-9]` on that one
+  # digit and was misreported as tag-pinned. Fails closed (a compliant repo
+  # reads as broken): annoying, but safe.
+  #
+  # Second (the boundary fix that followed): adding `([[:space:]]|#|$)`
+  # after the alternation stopped the false positive above, but a
+  # tag-shape enumeration is still trying to list every way a *bad* ref can
+  # look, and it undercounted. `uses: "actions/checkout@v4"` (quoted — valid
+  # YAML and common in real workflows), `uses: actions/checkout@v1.0.0-rc.1`
+  # (a pre-release tag, exactly what gets pinned mid-upgrade), and
+  # `uses: actions/checkout@v2-beta` all read as compliant under the
+  # boundary-fixed regex, because none of them is exactly `v?[0-9][0-9.]*`
+  # followed by a boundary. Fails open (a tag-pinned repo reads as
+  # compliant) on a required supply-chain rule: worse than the false
+  # positive it replaced.
+  #
+  # The fix is to stop enumerating tag shapes and assert the one thing that
+  # is actually required: every `uses:` ref, unwrapped from optional quotes,
+  # must be exactly 40 lowercase hex characters. Anything else — a tag, a
+  # branch, `./local`, `docker://alpine:3.18` — is not a commit SHA and
+  # fails. See tests/testdata/baseline/sha-edge-cases (good refs, including
+  # both a digit-leading and a letter-leading SHA and both quote styles)
+  # and tests/testdata/baseline/tag-* (each bad form in isolation) for the
+  # fixtures this history left behind.
   - id: quality.actions-sha-pinned
     category: quality
     severity: required
     applies_when: {path_exists: .github/workflows}
     check:
       type: command
-      cmd: >-
-        ! grep -rEq
-        "uses:[[:space:]]*[^#[:space:]]+@(v?[0-9][0-9.]*|main|master|latest)([[:space:]]|#|$)"
-        .github/workflows/
+      cmd: |
+        ! find .github/workflows -maxdepth 1 -type f \( -name "*.yml" -o -name "*.yaml" \) -print0 2>/dev/null \
+          | xargs -0r grep -hoE "uses:[[:space:]]*['\"]?[^#[:space:]'\"]+@[^[:space:]'\"#]+" \
+          | grep -qvE '@[0-9a-f]{40}$'
     remedy:
       type: manual
       text: >-
@@ -275,7 +322,10 @@ rules:
     applies_when: {path_exists: .github/workflows}
     check:
       type: command
-      cmd: '! grep -rEq "AWS_SECRET_ACCESS_KEY|AWS_ACCESS_KEY_ID" .github/workflows/'
+      cmd: >-
+        ! find .github/workflows -maxdepth 1 -type f
+        \( -name "*.yml" -o -name "*.yaml" \) -print0 2>/dev/null
+        | xargs -0r grep -lE "AWS_SECRET_ACCESS_KEY|AWS_ACCESS_KEY_ID" | grep -q .
     remedy:
       type: manual
       text: >-
