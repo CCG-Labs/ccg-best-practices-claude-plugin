@@ -263,6 +263,39 @@ assert_eq "append_unique dedupes a scalar array without a key" "3" \
 assert_eq "append_unique on scalars adds the new distinct value" "gamma" \
   "$(yq '.tags[2]' "$WORK/scal/tags.yaml")"
 
+# A keyed append_unique against an array of scalars must fail, not claim a
+# merge it did not perform. yq indexes leniently, so `.["id"]` is null on
+# every scalar element, every candidate compares equal to an existing null,
+# nothing is appended -- and the remedy printed "merged ... (append_unique)"
+# and returned 0 while the file was byte-for-byte unchanged. That is worse
+# than a plain no-op: ccg-apply reported a fix and the re-audit immediately
+# reported the same rule still failing. Plan 2 uses append_unique for
+# .pre-commit-config.yaml and dependabot.yml, where a mistyped key or a
+# target that legitimately holds scalars lands exactly here.
+mkdir -p "$WORK/keyscal"
+printf 'tags:\n  - alpha\n' >"$WORK/keyscal/tags.yaml"
+cp "$WORK/keyscal/tags.yaml" "$WORK/keyscal/tags.yaml.orig"
+rule='{"id":"t","remedy":{"type":"merge_asset","src":"core/tags-fragment.yaml",
+  "dest":"tags.yaml","strategy":"append_unique","path":".tags","key":"id"}}'
+assert_exit_code "keyed append_unique against a scalar array returns non-zero" 1 \
+  apply_remedy "$rule" "$WORK/keyscal" "$ASSETS" 0
+assert_exit_code "the scalar-array target is left byte-for-byte unchanged" 0 \
+  cmp "$WORK/keyscal/tags.yaml.orig" "$WORK/keyscal/tags.yaml"
+assert_eq "no stray .ccg-merge temp file is left behind" "0" \
+  "$(find "$WORK/keyscal" -maxdepth 1 -name '.ccg-merge.*' | wc -l)"
+
+# The JSON branch gets the same guard. jq is strict enough that indexing a
+# string raises an error, so this already failed -- but with a message
+# blaming the parser ("could not parse ... as JSON") rather than the real
+# cause, and only by accident of jq's strictness.
+mkdir -p "$WORK/keyscaljson"
+printf '{"items":["alpha"]}\n' >"$WORK/keyscaljson/list.json"
+rule='{"id":"t","remedy":{"type":"merge_asset","src":"core/list-fragment.json",
+  "dest":"list.json","strategy":"append_unique","path":".items","key":"id"}}'
+err="$(apply_remedy "$rule" "$WORK/keyscaljson" "$ASSETS" 0 2>&1 >/dev/null || true)"
+assert_contains "keyed append_unique on a scalar JSON array names the real cause" \
+  "$err" "array of mappings"
+
 # A merge target the parser cannot read must be left byte-for-byte
 # untouched and must return non-zero — not silently truncated to empty
 # with a reported success (the exact failure mode this task's review found).
@@ -327,5 +360,37 @@ mkdir -p "$WORK/e2e"
 printf '#!/usr/bin/env bash\necho hi\n' >"$WORK/e2e/script.sh"
 "$APPLY" --repo "$WORK/e2e" --baseline "$BASELINE" --assets "$ASSETS" --offline >/dev/null || true
 assert_exit_code "apply fixes the required README rule" 0 test -f "$WORK/e2e/README.md"
+
+# An audit that failed outright is not a clean audit. With an invalid
+# manifest or a missing baseline directory ccg-audit exits 2 having written
+# nothing to stdout; ccg-apply discarded that, found no failing ids in the
+# empty report, printed "Nothing to fix — no failing rules", and only then
+# exited non-zero from the re-audit. The user was told the repo was fine.
+mkdir -p "$WORK/badmanifest"
+bad_out="$("$APPLY" --repo "$WORK/badmanifest" --baseline "$SCRIPT_DIR/testdata/baseline-bad" \
+  --assets "$ASSETS" --offline 2>&1 || true)"
+assert_eq "an invalid manifest never claims there is nothing to fix" "0" \
+  "$(grep -c 'Nothing to fix' <<<"$bad_out" || true)"
+assert_contains "an invalid manifest produces a diagnostic" "$bad_out" "ccg-apply:"
+assert_exit_code "an invalid manifest exits 2" 2 \
+  "$APPLY" --repo "$WORK/badmanifest" --baseline "$SCRIPT_DIR/testdata/baseline-bad" \
+  --assets "$ASSETS" --offline
+assert_exit_code "an invalid manifest applies nothing" 1 test -e "$WORK/badmanifest/README.md"
+# --dry-run returns before the re-audit, so it used to exit 0 outright:
+# the run reported a clean repo and a success status on a manifest the
+# engine could not even load.
+assert_exit_code "an invalid manifest exits 2 even under --dry-run" 2 \
+  "$APPLY" --repo "$WORK/badmanifest" --baseline "$SCRIPT_DIR/testdata/baseline-bad" \
+  --assets "$ASSETS" --offline --dry-run
+
+mkdir -p "$WORK/nobaseline"
+missing_out="$("$APPLY" --repo "$WORK/nobaseline" --baseline "$SCRIPT_DIR/nope" \
+  --assets "$ASSETS" --offline 2>&1 || true)"
+assert_eq "a missing baseline never claims there is nothing to fix" "0" \
+  "$(grep -c 'Nothing to fix' <<<"$missing_out" || true)"
+assert_exit_code "a missing baseline directory exits 2" 2 \
+  "$APPLY" --repo "$WORK/nobaseline" --baseline "$SCRIPT_DIR/nope" \
+  --assets "$ASSETS" --offline
+assert_exit_code "a missing baseline applies nothing" 1 test -e "$WORK/nobaseline/README.md"
 
 finish_tests

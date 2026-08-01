@@ -148,6 +148,23 @@ _ccg_target_mode() {
   stat -Lc '%a' "$1"
 }
 
+# Returns 0 only when every element already at $path in $file is a mapping.
+# A keyed append_unique dedupes objects by that key; against an array of
+# scalars yq's lenient indexing makes .[key] null on every element, so every
+# candidate compares equal to an existing null, nothing is appended, and the
+# merge reports success on an unchanged file. Refusing up front turns that
+# silent lie into a diagnostic. $path has already been validated against a
+# strict dot-path pattern by the caller before it is spliced in here.
+_ccg_array_is_all_mappings() {
+  local file="$1" path="$2" json
+  case "$file" in
+    *.json) json="$(cat "$file")" || return 1 ;;
+    *) json="$(yq -o=json -I=0 '.' "$file")" || return 1 ;;
+  esac
+  jq -e "[(${path} // [])[] | select(type != \"object\")] | length == 0" \
+    <<<"$json" >/dev/null 2>&1
+}
+
 _ccg_remedy_merge_asset() {
   local rule="$1" repo="$2" assets="$3" dry="$4"
   local src dest strategy path key target tmp mode program
@@ -229,6 +246,12 @@ _ccg_remedy_merge_asset() {
       if [ -n "$key" ] && ! [[ "$key" =~ ^[A-Za-z0-9_-]+$ ]]; then
         rm -f "$tmp"
         echo "ccg: invalid append_unique key: $key" >&2
+        return 1
+      fi
+      if [ -n "$key" ] && ! _ccg_array_is_all_mappings "$target" "$path"; then
+        rm -f "$tmp"
+        echo "ccg: append_unique with key '$key' needs $path in $dest to be an" \
+          "array of mappings" >&2
         return 1
       fi
 
