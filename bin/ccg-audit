@@ -97,6 +97,22 @@ _ccg_repo_slug() {
   printf '%s\n' "${url%.git}"
 }
 
+# Repo visibility, fetched at most once per run. Prints "public", "private",
+# or nothing when it cannot be determined (offline, no remote, gh failure).
+_ccg_repo_visibility() {
+  local slug="$1"
+  if [ -n "${_CCG_VISIBILITY_CACHED:-}" ]; then
+    printf '%s\n' "$_CCG_VISIBILITY_CACHE"
+    return 0
+  fi
+  _CCG_VISIBILITY_CACHED=1
+  _CCG_VISIBILITY_CACHE=""
+  if [ "${CCG_OFFLINE:-0}" != "1" ] && [ -n "$slug" ]; then
+    _CCG_VISIBILITY_CACHE="$(gh api "repos/$slug" --jq .visibility 2>/dev/null || true)"
+  fi
+  printf '%s\n' "$_CCG_VISIBILITY_CACHE"
+}
+
 # Returns 0 if the rule's applies_when preconditions hold.
 _ccg_rule_applies() {
   local rule="$1" repo="$2" slug="$3" want path
@@ -106,6 +122,12 @@ _ccg_rule_applies() {
   if [ -n "$path" ] && [ ! -e "$repo/$path" ]; then return 1; fi
   path="$(jq -r '.applies_when.path_absent // ""' <<<"$rule")"
   if [ -n "$path" ] && [ -e "$repo/$path" ]; then return 1; fi
+  want="$(jq -r '.applies_when.visibility // ""' <<<"$rule")"
+  if [ -n "$want" ]; then
+    local actual
+    actual="$(_ccg_repo_visibility "$slug")"
+    if [ "$actual" != "$want" ]; then return 1; fi
+  fi
   return 0
 }
 

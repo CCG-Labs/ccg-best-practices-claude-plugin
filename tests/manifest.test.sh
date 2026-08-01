@@ -75,6 +75,25 @@ assert_contains "unknown top-level rule key reported" "$errors" \
 assert_contains "unhonorable applies_when.remote reported" "$errors" \
   "bad.remote: invalid applies_when.remote gitlab"
 
+# applies_when.visibility gates public-only rules (secret scanning push
+# protection, private vulnerability reporting, CodeQL) that are free on
+# public repos and unavailable or licence-gated on private ones.
+#
+# NOTE: uses vis_rules rather than the brief's suggested `rules`, which would
+# clobber the top-level $rules variable the "real baseline still validates
+# cleanly" assertion below reads.
+vis_rules='[{"id":"v.ok","category":"github","severity":"recommended",
+  "applies_when":{"visibility":"public"},
+  "check":{"type":"file_exists","path":"X"},"rationale":"r"}]'
+assert_exit_code "applies_when.visibility validates" 0 validate_rules "$vis_rules"
+
+vis_rules='[{"id":"v.bad","category":"github","severity":"recommended",
+  "applies_when":{"visibility":"invisible"},
+  "check":{"type":"file_exists","path":"X"},"rationale":"r"}]'
+errors="$(validate_rules "$vis_rules" 2>&1 || true)"
+assert_contains "invalid visibility value reported" "$errors" "v.bad"
+assert_exit_code "invalid visibility rejected" 2 validate_rules "$vis_rules"
+
 # The valid manifest must survive all of the above unscathed: a required-
 # field table that rejects everything would pass every assertion here.
 assert_eq "the real baseline still validates cleanly" "" \

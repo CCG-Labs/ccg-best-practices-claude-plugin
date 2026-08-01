@@ -226,6 +226,29 @@ online_report="$("$AUDIT" --repo "$DATA/compliant" --baseline "$offline_baseline
 assert_contains "without --offline the variable is unset" \
   "$(jq -r '.results[0].detail' <<<"$online_report")" "unset"
 
+# A visibility-gated rule cannot be evaluated without asking GitHub, so
+# --offline must skip it rather than guess.
+vis_baseline="$(mktemp -d)"
+TMP_DIRS+=("$vis_baseline")
+cat >"$vis_baseline/core.yaml" <<'EOF'
+version: 1
+rules:
+  - id: vis.public-only
+    category: github
+    severity: required
+    applies_when: {visibility: public}
+    check: {type: file_exists, path: NOPE.md}
+    rationale: "gated on visibility"
+EOF
+
+out="$("$AUDIT" --repo "$DATA/broken" --baseline "$vis_baseline" --offline --format json)"
+assert_eq "visibility rule skips when offline" "skip" \
+  "$(jq -r '.results[] | select(.id == "vis.public-only") | .status' <<<"$out")"
+assert_eq "a skipped visibility rule is not scored" "0" \
+  "$(jq -r '.score.required.fail' <<<"$out")"
+assert_exit_code "a skipped required rule still exits 0" 0 \
+  "$AUDIT" --repo "$DATA/broken" --baseline "$vis_baseline" --offline
+
 # _ccg_repo_slug parsing: exercised end-to-end via git-init'ed temp repos with
 # each remote form it needs to handle, since it is a private function inside
 # the ccg-audit executable rather than a sourceable library function.

@@ -38,9 +38,10 @@ readonly CCG_REMEDY_SCHEMA='{
   "manual":      {"required": ["text"],        "optional": []}
 }'
 readonly CCG_RULE_KEYS='["id","category","severity","applies_when","check","remedy","rationale","stack"]'
-readonly CCG_APPLIES_WHEN_KEYS='["remote","path_exists","path_absent"]'
+readonly CCG_APPLIES_WHEN_KEYS='["remote","path_exists","path_absent","visibility"]'
 readonly CCG_MERGE_STRATEGIES='["deep_merge","append_unique"]'
 readonly CCG_REMOTES='["github"]'
+readonly CCG_VISIBILITIES='["public","private"]'
 readonly CCG_CATEGORIES='["github","quality","agent","docs"]'
 readonly CCG_SEVERITIES='["required","recommended"]'
 
@@ -79,6 +80,7 @@ validate_rules() {
     --argjson aw "$CCG_APPLIES_WHEN_KEYS" \
     --argjson ms "$CCG_MERGE_STRATEGIES" \
     --argjson rmt "$CCG_REMOTES" \
+    --argjson vis "$CCG_VISIBILITIES" \
     --argjson cat "$CCG_CATEGORIES" \
     --argjson sev "$CCG_SEVERITIES" '
     # Present, not null, and — for strings — not empty. An empty string is
@@ -154,7 +156,9 @@ validate_rules() {
             | select($aw | index($k) | not)
             | "\($id): unknown applies_when key \($k)" ),
           ( select(($a | has("remote")) and ($rmt | index($a.remote) | not))
-            | "\($id): invalid applies_when.remote \($a.remote)" )
+            | "\($id): invalid applies_when.remote \($a.remote)" ),
+          ( select(($a | has("visibility")) and ($vis | index($a.visibility) | not))
+            | "\($id): invalid applies_when.visibility \($a.visibility)" )
         end;
 
     [ ( .[]
