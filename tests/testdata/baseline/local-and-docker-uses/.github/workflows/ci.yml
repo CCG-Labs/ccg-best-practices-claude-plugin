@@ -1,0 +1,15 @@
+name: CI
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    steps:
+      # Intended pass: a local action is reviewed in the same diff as the
+      # workflow and has no ref to pin.
+      - uses: ./local
+      # KNOWN GAP: a mutable container tag the required rule does not catch,
+      # because the extractor requires an `@` and a docker tag uses `:`.
+      - uses: docker://alpine:3.18

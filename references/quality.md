@@ -73,15 +73,42 @@ boundary. Fails open on a required supply-chain rule — a tag-pinned repo
 reads as compliant — which is worse than the false positive it replaced.
 
 The version that ships asserts the positive instead: strip any wrapping
-quotes from each `uses:` ref and require what is actually required —
-exactly 40 lowercase hex characters, nothing else. A tag, a branch,
-`./local`, `docker://alpine:3.18` — none of those is a 40-character hex
-string, so all of them fail regardless of shape, and the only way to pass
-is to be a full commit SHA. Remediate with
+quotes from each `uses:` ref that carries an `@` and require what is
+actually required — exactly 40 lowercase hex characters, nothing else. A
+tag or a branch is not, so both fail regardless of shape, and the only way
+to pass is to be a full commit SHA. Remediate with
 [`pinact`](https://github.com/suzuki-shunsuke/pinact) (`pinact run`), a Go
 binary distributed via GitHub releases; it resolves every `uses:` tag to its
 current SHA and rewrites the workflow in place, appending the original tag
 as a trailing comment exactly like the worked example above.
+
+**What the check does not extract, and why it matters which.** The
+extractor keys on the `@` that separates an action from its ref, so a `uses:`
+value with no `@` is never examined at all. Two real shapes land there, and
+they are not the same case. Both are measured against
+`tests/testdata/baseline/local-and-docker-uses`, where the rule reports
+`pass`:
+
+- `uses: ./local` — **intended.** A local action lives in this repository, is
+  checked out with it, and is reviewed in the same diff as the workflow that
+  calls it. There is no mutable pointer to a third party's code, which is the
+  entire risk SHA pinning closes, and there is no ref to pin even if there
+  were. Passing is the correct answer.
+- `uses: docker://alpine:3.18` — **a known gap, not coverage.** A docker tag
+  is exactly as mutable as `actions/checkout@v4`: the publisher can move
+  `3.18` to a new image whenever they like, and this `required` rule will not
+  notice. It is not caught because the ref is separated by `:` rather than
+  `@`. Pinning it means using a digest — `docker://alpine@sha256:...` —
+  which this rule would then check like any other ref, but detecting the
+  unpinned form is a separate assertion and is left to a later plan. Do not
+  read a green `quality.actions-sha-pinned` as a statement about container
+  references.
+
+**Comment lines are stripped before extraction.** Without that,
+`# - uses: actions/setup-node@v4` — the ordinary way a step gets temporarily
+disabled — failed this `required` rule in a workflow whose every live step
+was correctly pinned. A commented-out step is not a dependency, because
+GitHub never runs it. `tests/testdata/baseline/commented-uses` pins the fix.
 
 ### `quality.ci-permissions`
 
@@ -95,6 +122,42 @@ write access to the repo for the duration of the run. An explicit
 where a job genuinely writes something) means a compromised or careless
 action step can read code, not push to it, cut a release, or publish a
 package.
+
+**The check parses the workflow; it used to grep it, and the grep was wrong
+in both directions.** `grep -LE "^permissions:"` tested for the key's
+*presence*, which is not the assertion. Measured against the two inputs that
+matter most:
+
+| Input | Old check | Now |
+|---|---|---|
+| `permissions: write-all` | **pass** | fail |
+| job-level `{contents: read}`, no top-level block | **fail** | pass |
+
+The first is the worse miss. `write-all` grants every scope explicitly —
+strictly worse than the inherited default that this rule's entire rationale
+is about — and a rule that only looks for the key waved it through. The
+second failed a legitimate, often *stricter* configuration as `required`.
+
+**The job-level-only case is a deliberate pass**, and this is the decision
+worth recording. Per-job `permissions:` is exactly what the remedy text asks
+for ("elevated per-job only where a job genuinely writes something"), and a
+workflow where *every* job scopes itself leaves no job inheriting the org
+default — which is the only thing the rule is protecting against. Failing it
+would have meant a `required` rule that blocks CI on a repository more
+careful than the one it passes. What is not accepted is the partial case: if
+there is no top-level block and *any* job lacks one, that job inherits the
+default and the rule fails, naming the jobs.
+
+So the shipped assertion is: **no job inherits the org default
+`GITHUB_TOKEN` scope, and no `permissions:` value anywhere in the file is
+`write-all`.** A workflow passes with a top-level block, or with a job-level
+block on every job. `write-all` fails wherever it appears, top-level or
+per-job, because a job-level `write-all` under a restrictive top-level block
+is an escalation, not a scoping.
+
+Both shapes have fixtures — `tests/testdata/baseline/permissions-write-all`
+and `tests/testdata/baseline/permissions-job-level` — because neither was
+tested when the grep version shipped, and that is why it shipped.
 
 ### `quality.no-static-aws-keys`
 

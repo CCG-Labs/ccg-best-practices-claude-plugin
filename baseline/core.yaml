@@ -251,9 +251,12 @@ rules:
     severity: recommended
     check:
       type: command
-      cmd: >-
-        find .github/workflows -maxdepth 1 -type f
-        \( -name "*.yml" -o -name "*.yaml" \) 2>/dev/null | grep -q .
+      cmd: |
+        if ! find .github/workflows -maxdepth 1 -type f \
+          \( -name "*.yml" -o -name "*.yaml" \) 2>/dev/null | grep -q .; then
+          echo "No workflow file under .github/workflows/ — nothing runs lint or tests on push or pull request."
+          exit 1
+        fi
     remedy:
       type: manual
       text: >-
@@ -269,31 +272,77 @@ rules:
   # this baseline report "pass" on the worst repos. applies_when.path_exists
   # closes that specific blind spot: it is what makes this vacuously true,
   # rather than accidentally true, on a repo with no .github/workflows/
-  # directory at all. It does not close every blind spot a `!grep` can have:
-  # a workflow file with no read permission (mode 000) is invisible to grep
-  # entirely, so it still scores this rule "pass" without ever being
-  # inspected — a residual gap inherent to text-scanning with grep, not
-  # specific to this rule or fixed by this baseline.
+  # directory at all. It does not close every blind spot a text scan can
+  # have: a workflow file with no read permission (mode 000) cannot be
+  # parsed, and is reported as unparseable rather than silently skipped.
+  #
+  # This check used to be `grep -LE "^permissions:"`, which tested for the
+  # key's *presence* and nothing else. Measured, that got both interesting
+  # inputs wrong, in opposite directions:
+  #
+  #   permissions: write-all                 -> pass. Every scope granted:
+  #     strictly worse than the inherited default this rule's rationale is
+  #     entirely about, and the rule waved it through.
+  #   job-level {contents: read}, no
+  #   top-level block                        -> fail. A legitimate and often
+  #     *stricter* configuration — per-job scoping is what the remedy text
+  #     asks for — failed as `required`.
+  #
+  # So the check parses the workflow instead of grepping it, and asserts the
+  # thing that is actually wanted: no job inherits the org default
+  # GITHUB_TOKEN scope, and nothing grants `write-all`. A workflow passes
+  # when it has a top-level `permissions:` block, or when every job declares
+  # its own; it fails when any `permissions:` value anywhere in it is
+  # `write-all`. Job-level-only was decided deliberately as a pass — see
+  # references/quality.md, which records why and the fixtures that pin both
+  # shapes down.
   - id: quality.ci-permissions
     category: quality
     severity: required
     applies_when: {path_exists: .github/workflows}
     check:
       type: command
-      cmd: >-
-        ! find .github/workflows -maxdepth 1 -type f
-        \( -name "*.yml" -o -name "*.yaml" \) -print0 2>/dev/null
-        | xargs -0r grep -LE "^permissions:" | grep -q .
+      cmd: |
+        status=0
+        while IFS= read -r -d '' f; do
+          json="$(yq -o=json -I=0 '.' "$f" 2>/dev/null)" || json=""
+          if [ -z "$json" ]; then
+            echo "$f: cannot be parsed as YAML, so its permissions cannot be checked."
+            status=1
+            continue
+          fi
+          problem="$(jq -r '
+            def jobs: (.jobs? // {}) | if type == "object" then . else {} end;
+            (.permissions? // null) as $top
+            | [jobs | to_entries[] | select((.value.permissions? // null) == null) | .key] as $unscoped
+            | ([$top] + [jobs | to_entries[] | .value.permissions?]) as $all
+            | if ($all | any(. == "write-all")) then
+                "permissions: write-all grants every scope, which is worse than the inherited default. Scope it (contents: read at minimum)."
+              elif $top != null then ""
+              elif (jobs | length) == 0 then
+                "no top-level permissions: block, so every job inherits the org default GITHUB_TOKEN scope."
+              elif ($unscoped | length) > 0 then
+                "no top-level permissions: block, and no job-level one on: " + ($unscoped | join(", ")) + "."
+              else "" end' <<<"$json")"
+          if [ -n "$problem" ]; then
+            echo "$f: $problem"
+            status=1
+          fi
+        done < <(find .github/workflows -maxdepth 1 -type f \
+          \( -name "*.yml" -o -name "*.yaml" \) -print0 2>/dev/null)
+        exit "$status"
     remedy:
       type: manual
       text: >-
-        Add a top-level `permissions:` block to every workflow file,
-        scoped to only what each job needs (`contents: read` at minimum).
+        Add a top-level `permissions:` block to every workflow file (or a
+        per-job one to every job), scoped to only what the job needs
+        (`contents: read` at minimum). Never `write-all`.
     rationale: >-
       A workflow with no explicit permissions block inherits the default
       GITHUB_TOKEN scope, which on many orgs is read-write to contents and
       packages — full write access handed to every job, including ones
-      that only need to read.
+      that only need to read. `write-all` is worse still: it opts into every
+      scope explicitly, whatever the org default happens to be.
 
   # This check has been wrong twice, in opposite directions, and both times
   # a fixture caught it before this repo's own CI would have.
@@ -319,13 +368,32 @@ rules:
   # positive it replaced.
   #
   # The fix is to stop enumerating tag shapes and assert the one thing that
-  # is actually required: every `uses:` ref, unwrapped from optional quotes,
-  # must be exactly 40 lowercase hex characters. Anything else — a tag, a
-  # branch, `./local`, `docker://alpine:3.18` — is not a commit SHA and
-  # fails. See tests/testdata/baseline/sha-edge-cases (good refs, including
-  # both a digit-leading and a letter-leading SHA and both quote styles)
-  # and tests/testdata/baseline/tag-* (each bad form in isolation) for the
+  # is actually required: every `uses:` ref that carries an `@`, unwrapped
+  # from optional quotes, must be exactly 40 lowercase hex characters. A tag
+  # or a branch is not, so both fail. See
+  # tests/testdata/baseline/sha-edge-cases (good refs, including both a
+  # digit-leading and a letter-leading SHA and both quote styles) and
+  # tests/testdata/baseline/tag-* (each bad form in isolation) for the
   # fixtures this history left behind.
+  #
+  # Two things this rule deliberately does NOT flag, both measured:
+  #
+  #   uses: ./local          A local action, checked out with the repo and
+  #     reviewed in the same diff as the workflow. It carries no
+  #     supply-chain risk of the kind SHA pinning exists to close, and it
+  #     has no ref to pin. Passing is intended, not an oversight.
+  #   uses: docker://alpine:3.18
+  #     A KNOWN GAP. The extractor requires an `@`, and a docker tag uses
+  #     `:`, so this ref is never even looked at — yet `alpine:3.18` is as
+  #     mutable as `actions/checkout@v4`. Do not read this rule as covering
+  #     container refs. Closing it means pinning to a digest
+  #     (docker://alpine@sha256:...) and is left to a later plan.
+  #
+  # Comment lines are stripped before extraction. Without that, a
+  # commented-out step — `# - uses: actions/setup-node@v4`, the ordinary way
+  # a step gets temporarily disabled — failed this `required` rule in an
+  # otherwise fully pinned workflow. Measured, and pinned down by
+  # tests/testdata/baseline/commented-uses.
   - id: quality.actions-sha-pinned
     category: quality
     severity: required
@@ -333,9 +401,20 @@ rules:
     check:
       type: command
       cmd: |
-        ! find .github/workflows -maxdepth 1 -type f \( -name "*.yml" -o -name "*.yaml" \) -print0 2>/dev/null \
-          | xargs -0r grep -hoE "uses:[[:space:]]*['\"]?[^#[:space:]'\"]+@[^[:space:]'\"#]+" \
-          | grep -qvE '@[0-9a-f]{40}$'
+        status=0
+        while IFS= read -r -d '' f; do
+          bad="$(sed 's/#.*//' "$f" \
+            | grep -oE "uses:[[:space:]]*['\"]?[^#[:space:]'\"]+@[^[:space:]'\"#]+" \
+            | grep -vE '@[0-9a-f]{40}$' \
+            | sed -E "s/^uses:[[:space:]]*['\"]?//" \
+            | tr '\n' ' ')"
+          if [ -n "$bad" ]; then
+            echo "$f: not pinned to a full commit SHA: $bad"
+            status=1
+          fi
+        done < <(find .github/workflows -maxdepth 1 -type f \
+          \( -name "*.yml" -o -name "*.yaml" \) -print0 2>/dev/null)
+        exit "$status"
     remedy:
       type: manual
       text: >-
@@ -352,10 +431,16 @@ rules:
     applies_when: {path_exists: .github/workflows}
     check:
       type: command
-      cmd: >-
-        ! find .github/workflows -maxdepth 1 -type f
-        \( -name "*.yml" -o -name "*.yaml" \) -print0 2>/dev/null
-        | xargs -0r grep -lE "AWS_SECRET_ACCESS_KEY|AWS_ACCESS_KEY_ID" | grep -q .
+      cmd: |
+        status=0
+        while IFS= read -r -d '' f; do
+          if grep -qE "AWS_SECRET_ACCESS_KEY|AWS_ACCESS_KEY_ID" "$f"; then
+            echo "$f: names a static AWS key (AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY). Use OIDC role assumption instead."
+            status=1
+          fi
+        done < <(find .github/workflows -maxdepth 1 -type f \
+          \( -name "*.yml" -o -name "*.yaml" \) -print0 2>/dev/null)
+        exit "$status"
     remedy:
       type: manual
       text: >-

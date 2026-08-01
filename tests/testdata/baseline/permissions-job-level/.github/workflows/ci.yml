@@ -1,0 +1,19 @@
+name: CI
+
+# No top-level permissions: block, but every job scopes its own — which is
+# at least as strict, and is what the remedy text asks for. The old
+# presence-grep failed this legitimate shape as `required`.
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

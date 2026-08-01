@@ -151,6 +151,51 @@ for id_dir in tag-quoted-double tag-quoted-single tag-prerelease tag-suffix; do
     "$(status_of "$DATA/$id_dir" quality.actions-sha-pinned)"
 done
 
+# A commented-out step is not a dependency GitHub will ever resolve, so it is
+# not an unpinned one. Measured before the fix:
+# `# - uses: actions/setup-node@v4` in an otherwise fully pinned workflow
+# failed this `required` rule, which is a CI gate tripped by the ordinary act
+# of temporarily disabling a step.
+assert_eq "actions-sha-pinned ignores a commented-out uses: line" "pass" \
+  "$(status_of "$DATA/commented-uses" quality.actions-sha-pinned)"
+
+# The two refs with no `@`. Both pass, and references/quality.md records why
+# they are different cases — ./local is intended, docker:// is a named gap.
+# tests/docs-claims.test.sh is what keeps that prose honest; this asserts the
+# behaviour it describes.
+assert_eq "actions-sha-pinned does not flag ./local or docker:// refs" "pass" \
+  "$(status_of "$DATA/local-and-docker-uses" quality.actions-sha-pinned)"
+
+# quality.ci-permissions used to grep for the key rather than read its value,
+# which got both of the inputs that matter wrong, in opposite directions.
+# Neither shape had a fixture, which is why it shipped.
+assert_eq "ci-permissions rejects permissions: write-all" "fail" \
+  "$(status_of "$DATA/permissions-write-all" quality.ci-permissions)"
+assert_eq "ci-permissions accepts job-level-only permissions" "pass" \
+  "$(status_of "$DATA/permissions-job-level" quality.ci-permissions)"
+
+# Every failing CI rule must name the offending file and the reason rather
+# than only inverting an exit status — the convention baseline/SCHEMA.md
+# prescribes, and the one these three broke. A bare `!` yields the detail
+# "exit 1, want 0: ", which names neither. These are the rules most likely to
+# be the thing blocking someone's build, so the detail is the whole product.
+bad_ci_report="$("$AUDIT" --repo "$DATA/bad-ci" --baseline "$BASELINE" --offline --format json)" || true
+detail_in_bad_ci() {
+  jq -r --arg id "$1" '.results[] | select(.id == $id) | .detail' <<<"$bad_ci_report"
+}
+assert_contains "ci-permissions names the offending file" \
+  "$(detail_in_bad_ci quality.ci-permissions)" ".github/workflows/ci.yml"
+assert_contains "ci-permissions names the offending job" \
+  "$(detail_in_bad_ci quality.ci-permissions)" "deploy"
+assert_contains "actions-sha-pinned names the offending ref" \
+  "$(detail_in_bad_ci quality.actions-sha-pinned)" "actions/checkout@v4"
+assert_contains "no-static-aws-keys names the offending file" \
+  "$(detail_in_bad_ci quality.no-static-aws-keys)" ".github/workflows/ci.yml"
+bare_report="$("$AUDIT" --repo "$DATA/bare" --baseline "$BASELINE" --offline --format json)" || true
+assert_contains "ci-workflow says what is missing" \
+  "$(jq -r '.results[] | select(.id == "quality.ci-workflow") | .detail' <<<"$bare_report")" \
+  ".github/workflows/"
+
 # All four workflow-content rules restrict their search to *.yml/*.yaml
 # files directly under .github/workflows/, so a README or a colocated
 # helper script cannot be misread as a workflow. Two shapes worth pinning
