@@ -1697,9 +1697,10 @@ git commit -m "feat: add ccg-apply remedy applier"
 
 - [ ] **Step 1: Write the supporting config files**
 
-`.gitignore`:
+`.gitignore` — this file already exists and contains `.superpowers/`. Add to it; do not replace it. Final content:
 
 ```gitignore
+.superpowers/
 .DS_Store
 node_modules/
 *.log
