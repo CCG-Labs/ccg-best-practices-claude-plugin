@@ -23,19 +23,19 @@ WORK="$(mktemp -d)"
 readonly WORK
 trap 'rm -rf "$WORK"' EXIT
 
-# agent.settings-local-ignored shells out to `git check-ignore`, which
-# consults the user's global excludes file (~/.config/git/ignore, or
-# $XDG_CONFIG_HOME/git/ignore) by default — no gitconfig setting has to
-# opt into this, so `-c core.excludesFile=` cannot disable it either. A
-# machine that already globally ignores .claude/settings.local.json (a
-# reasonable thing for a Claude Code user to have) would make the
-# "not gitignored" fixture below pass instead of fail, for a reason that
-# has nothing to do with this repo's own .gitignore. Point HOME and
-# XDG_CONFIG_HOME at an empty scratch directory so every git invocation in
-# this file sees only the fixture's own config, never the host's.
-export HOME="$WORK/home"
-export XDG_CONFIG_HOME="$HOME/.config"
-mkdir -p "$XDG_CONFIG_HOME"
+# agent.settings-local-ignored's own check now carries
+# `-c core.excludesFile=/dev/null`, so the rule itself no longer trusts a
+# global or system excludesfile — that fix travels with the rule into any
+# environment, not just this suite. What's left for the suite to isolate is
+# everything else `git init`/`git check-ignore` below could pick up from
+# this host's config: GIT_CONFIG_GLOBAL points every git invocation in this
+# file at an empty global config instead of ~/.gitconfig, and
+# GIT_CONFIG_NOSYSTEM disables /etc/gitconfig entirely. Neither touches
+# .git/info/exclude — that mechanism is per-repo, not config-based, and is
+# a documented limitation of the rule itself (see baseline/core.yaml), not
+# something a test environment can isolate away.
+export GIT_CONFIG_GLOBAL=/dev/null
+export GIT_CONFIG_NOSYSTEM=1
 
 # Prints the status of one rule id in a --offline audit of a repo.
 status_of() {
@@ -194,5 +194,39 @@ mkdir -p "$notignored"
 git -C "$notignored" init -q
 assert_eq "settings-local-ignored fails when not gitignored" "fail" \
   "$(status_of "$notignored" agent.settings-local-ignored)"
+
+# The rule's subject is whether the REPO protects the file, not whether the
+# machine running the audit happens to. Simulate exactly the leak this
+# repo's own dev machine has: a global excludesfile that covers the path,
+# pointed at from a fake global config passed only to this one status_of
+# call (the suite-wide GIT_CONFIG_GLOBAL=/dev/null above must not itself be
+# the thing proving this — that would test the harness, not the rule's own
+# `-c core.excludesFile=/dev/null`). A repo with zero .gitignore must still
+# fail: a pass here would mean this required, CI-blocking rule is green for
+# every teammate who lacks the auditor's personal global ignore.
+noconfig="$WORK/noconfig"
+mkdir -p "$noconfig"
+git -C "$noconfig" init -q
+fake_global_cfg="$WORK/fake-global.gitconfig"
+fake_global_ignore="$WORK/fake-global-ignore"
+printf '.claude/settings.local.json\n' >"$fake_global_ignore"
+git config -f "$fake_global_cfg" core.excludesFile "$fake_global_ignore"
+assert_eq "settings-local-ignored fails on an unprotected repo even under a global ignore that covers the path" \
+  "fail" \
+  "$(GIT_CONFIG_GLOBAL="$fake_global_cfg" GIT_CONFIG_NOSYSTEM=1 status_of "$noconfig" agent.settings-local-ignored)"
+
+# ccg-apply must take a git repo all the way to green on the one required
+# agent rule, not just skip it the way the bare (non-git) apply fixture
+# above does. assets/core/gitignore ships the .claude/settings.local.json
+# line (pinned here), so applying quality.gitignore's remedy into a git
+# repo with none also satisfies this rule as a side effect.
+gitapplied="$WORK/gitapplied"
+mkdir -p "$gitapplied"
+git -C "$gitapplied" init -q
+assert_eq "settings-local-ignored fails before ccg-apply on a fresh git repo" "fail" \
+  "$(status_of "$gitapplied" agent.settings-local-ignored)"
+"$APPLY" --repo "$gitapplied" --baseline "$BASELINE" --assets "$ASSETS" --offline >/dev/null || true
+assert_eq "settings-local-ignored passes after ccg-apply on a git repo" "pass" \
+  "$(status_of "$gitapplied" agent.settings-local-ignored)"
 
 finish_tests

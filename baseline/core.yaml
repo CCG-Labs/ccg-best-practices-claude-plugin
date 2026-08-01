@@ -369,21 +369,40 @@ rules:
       on one allowlist once.
 
   # git check-ignore is the only way to answer "does .gitignore cover this
-  # path" that is correct for a pattern that matches via a parent directory
-  # or a global excludesfile — grepping .gitignore directly would miss both.
-  # Outside a git repository it exits 128 ("fatal: not a git repository"),
-  # not the ordinary 1 a plain "not ignored" answer would give, so this rule
-  # would otherwise fail with a detail about git discovery instead of the
-  # actual finding. applies_when.path_exists: .git turns the missing
-  # precondition into an honest skip instead of a fail for the wrong reason —
-  # see tests/baseline-core.test.sh for the fixture that exercises this.
+  # path" that is correct for a pattern that matches via a parent directory —
+  # grepping .gitignore directly would miss that. But git check-ignore also
+  # honors the *auditor's* global excludesfile by default, and this rule's
+  # subject is whether the repo protects the file for every contributor and
+  # for CI: a green produced by one machine's personal global ignore
+  # protects nobody who clones the repo fresh. `-c core.excludesFile=/dev/null`
+  # forces the check to answer for the repo's own rules only — verified to
+  # still return 0 for a committed .gitignore and for a parent-directory
+  # pattern, and to override a global OR system core.excludesFile (`-c`
+  # outranks both). It does not and cannot see .git/info/exclude — that file
+  # is a real, working exclusion for this checkout, but it is untracked and
+  # local-only, so it is the same false-green risk under a different name;
+  # documented as a known limit in the rationale below, not fixed here.
+  #
+  # Outside a git repository the check exits 128 ("fatal: not a git
+  # repository"), not the ordinary 1 a plain "not ignored" answer would
+  # give, so this rule would otherwise fail with a detail about git
+  # discovery instead of the actual finding. applies_when.path_exists: .git
+  # turns the missing precondition into an honest skip instead of a fail for
+  # the wrong reason — see tests/baseline-core.test.sh for the fixture that
+  # exercises this. The same gate also skips when `--repo` points at a
+  # subdirectory of a git repo rather than its root (no .git there to find),
+  # which is inconsistent with how the engine resolves a GitHub remote
+  # through parent discovery elsewhere — applies_when has no command-shaped
+  # predicate to express "inside a repo" more precisely, so path_exists:
+  # .git is the closest available and this is a known limit, not a bug
+  # introduced by this rule.
   - id: agent.settings-local-ignored
     category: agent
     severity: required
     applies_when: {path_exists: .git}
     check:
       type: command
-      cmd: 'git check-ignore -q .claude/settings.local.json'
+      cmd: 'git -c core.excludesFile=/dev/null check-ignore -q .claude/settings.local.json'
     remedy:
       type: manual
       text: >-
@@ -392,4 +411,10 @@ rules:
     rationale: >-
       settings.local.json holds personal tokens and machine paths.
       Committing one is a credential leak wearing an innocuous filename, and
-      it is the kind that survives review because nobody opens it.
+      it is the kind that survives review because nobody opens it. This
+      checks the repo's own ignore rules, not any auditor's personal global
+      excludesfile, so a pass here travels with a clone instead of being an
+      artifact of whoever happened to run the audit. It cannot see
+      protection coming from .git/info/exclude, which works for this
+      checkout but is untracked and invisible to the next person who clones
+      the repo — a known limit of git check-ignore itself.
