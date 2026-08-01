@@ -334,3 +334,62 @@ rules:
       Static keys are long-lived and exfiltrable from a compromised workflow.
       OIDC tokens last fifteen minutes and are scoped to one repo and ref, so a
       stolen one is worth almost nothing.
+
+  # --- agent ---
+  - id: agent.claude-md
+    category: agent
+    severity: recommended
+    check:
+      type: file_exists
+      path: CLAUDE.md
+    remedy:
+      type: copy_asset
+      src: core/CLAUDE.md
+      dest: CLAUDE.md
+    rationale: >-
+      With no CLAUDE.md, every agent session re-derives the project's
+      architecture and conventions from scratch instead of being told once —
+      the difference between a repo that is Claude-ready from commit #1 and
+      one that is not.
+
+  - id: agent.settings-committed
+    category: agent
+    severity: recommended
+    check:
+      type: file_exists
+      path: .claude/settings.json
+    remedy:
+      type: copy_asset
+      src: core/settings-fragment.json
+      dest: .claude/settings.json
+    rationale: >-
+      With no committed .claude/settings.json, every contributor's agent
+      starts with no shared permissions baseline and re-approves the same
+      read-only commands session after session instead of the team agreeing
+      on one allowlist once.
+
+  # git check-ignore is the only way to answer "does .gitignore cover this
+  # path" that is correct for a pattern that matches via a parent directory
+  # or a global excludesfile — grepping .gitignore directly would miss both.
+  # Outside a git repository it exits 128 ("fatal: not a git repository"),
+  # not the ordinary 1 a plain "not ignored" answer would give, so this rule
+  # would otherwise fail with a detail about git discovery instead of the
+  # actual finding. applies_when.path_exists: .git turns the missing
+  # precondition into an honest skip instead of a fail for the wrong reason —
+  # see tests/baseline-core.test.sh for the fixture that exercises this.
+  - id: agent.settings-local-ignored
+    category: agent
+    severity: required
+    applies_when: {path_exists: .git}
+    check:
+      type: command
+      cmd: 'git check-ignore -q .claude/settings.local.json'
+    remedy:
+      type: manual
+      text: >-
+        Add .claude/settings.local.json to .gitignore. It is personal, not
+        project, configuration and must never be committed.
+    rationale: >-
+      settings.local.json holds personal tokens and machine paths.
+      Committing one is a credential leak wearing an innocuous filename, and
+      it is the kind that survives review because nobody opens it.

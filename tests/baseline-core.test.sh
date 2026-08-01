@@ -23,6 +23,20 @@ WORK="$(mktemp -d)"
 readonly WORK
 trap 'rm -rf "$WORK"' EXIT
 
+# agent.settings-local-ignored shells out to `git check-ignore`, which
+# consults the user's global excludes file (~/.config/git/ignore, or
+# $XDG_CONFIG_HOME/git/ignore) by default — no gitconfig setting has to
+# opt into this, so `-c core.excludesFile=` cannot disable it either. A
+# machine that already globally ignores .claude/settings.local.json (a
+# reasonable thing for a Claude Code user to have) would make the
+# "not gitignored" fixture below pass instead of fail, for a reason that
+# has nothing to do with this repo's own .gitignore. Point HOME and
+# XDG_CONFIG_HOME at an empty scratch directory so every git invocation in
+# this file sees only the fixture's own config, never the host's.
+export HOME="$WORK/home"
+export XDG_CONFIG_HOME="$HOME/.config"
+mkdir -p "$XDG_CONFIG_HOME"
+
 # Prints the status of one rule id in a --offline audit of a repo.
 status_of() {
   "$AUDIT" --repo "$1" --baseline "$BASELINE" --offline --format json |
@@ -39,6 +53,7 @@ readonly FILE_RULE_IDS=(
   docs.pr-template docs.issue-template
   quality.gitignore quality.editorconfig quality.pre-commit-config
   quality.dependabot
+  agent.claude-md agent.settings-committed
 )
 
 for id in "${FILE_RULE_IDS[@]}"; do
@@ -151,5 +166,33 @@ for id in quality.ci-workflow quality.ci-permissions quality.actions-sha-pinned 
   assert_eq "$id ignores a colocated README and helper script" "pass" \
     "$(status_of "$DATA/workflows-with-extras" "$id")"
 done
+
+echo "Testing core baseline — agent"
+
+# agent.settings-local-ignored asserts via `git check-ignore`, which requires
+# a real .git to resolve ignore rules against. Outside a git repository it
+# exits 128 ("fatal: not a git repository"), not the ordinary 1 — a
+# command-check failure for the wrong reason, with a detail that talks about
+# git discovery instead of the actual finding. applies_when.path_exists: .git
+# turns that into an honest "skip: preconditions not met" instead of a
+# misleading fail, which is why $DATA/bare (not a git repo, like every other
+# fixture in this suite) is asserted here as a skip rather than folded into
+# the fail/pass/apply loop above.
+assert_eq "settings-local-ignored skips on a non-git repo" "skip" \
+  "$(status_of "$DATA/bare" agent.settings-local-ignored)"
+
+# git check-ignore needs a real repo, so this case builds one.
+ignored="$WORK/ignored"
+mkdir -p "$ignored"
+git -C "$ignored" init -q
+printf '.claude/settings.local.json\n' >"$ignored/.gitignore"
+assert_eq "settings-local-ignored passes when gitignored" "pass" \
+  "$(status_of "$ignored" agent.settings-local-ignored)"
+
+notignored="$WORK/notignored"
+mkdir -p "$notignored"
+git -C "$notignored" init -q
+assert_eq "settings-local-ignored fails when not gitignored" "fail" \
+  "$(status_of "$notignored" agent.settings-local-ignored)"
 
 finish_tests
