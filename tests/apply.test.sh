@@ -17,6 +17,21 @@ WORK="$(mktemp -d)"
 readonly WORK
 trap 'rm -rf "$WORK"' EXIT
 
+# Runs apply_remedy in a fresh subshell with $1 prepended to PATH, so a
+# fake cp/mkdir executable placed there is used instead of the real one.
+# This is a real PATH override, not a shell function named cp/mkdir in
+# this script: shellcheck's SC2218 correctly flags the latter as hazardous
+# (a function definition anywhere in the file makes every earlier plain
+# `cp`/`mkdir` call in the same file ambiguous), so a fresh subshell with
+# an isolated PATH is used instead.
+run_apply_remedy_with_fake_path() {
+  local fakebin="$1" rule="$2" repo="$3"
+  PATH="$fakebin:$PATH" bash -c '
+    source "$1"
+    apply_remedy "$2" "$3" "$4" "$5"
+  ' _ "$SCRIPT_DIR/../bin/lib/remedies.sh" "$rule" "$repo" "$ASSETS" 0
+}
+
 echo "Testing remedies"
 
 # copy_asset into an empty repo
@@ -58,14 +73,23 @@ assert_exit_code "rejected merge_asset dest creates nothing outside the repo" 1 
 
 # A dest with an embedded newline must be rejected outright: `read` only
 # consumes the first line, so a naive per-component .. walk would miss a
-# ".." hidden after the newline. Kept shallow (one ..) so the escape, if
-# the guard ever regresses, still lands inside $WORK.
-mkdir -p "$WORK/escnl/inner"
-rule='{"id":"t","remedy":{"type":"copy_asset","src":"core/README.md","dest":"x\n../PWNED.md"}}'
+# ".." hidden after the newline. The dest string has three "../" tokens,
+# matching the coordinator's own repro, but the first fuses with "x\n"
+# into one literal (non-"..") component ("x\n.."), since there is no "/"
+# between them -- so only two of the three are real climbs: one back out
+# of that fused component, one more past the repo dir itself. One "../"
+# would land inside repo (vacuous: the assertion below would pass even
+# with the guard disabled, since the file never leaves repo); two lands
+# back at repo itself (still vacuous); three is the minimum that actually
+# escapes, one level above "$WORK/escnl" -- verified against a standalone
+# repro before wiring this in. Kept inside $WORK (not further out) so the
+# escape, if the guard ever regresses, is still swept up by the trap.
+mkdir -p "$WORK/escnl"
+rule='{"id":"t","remedy":{"type":"copy_asset","src":"core/README.md","dest":"x\n../../../PWNED.md"}}'
 assert_exit_code "copy_asset rejects a dest with an embedded newline" 1 \
-  apply_remedy "$rule" "$WORK/escnl/inner" "$ASSETS" 0
+  apply_remedy "$rule" "$WORK/escnl" "$ASSETS" 0
 assert_exit_code "newline-embedded dest creates nothing outside the repo" 1 \
-  test -e "$WORK/escnl/PWNED.md"
+  test -e "$WORK/PWNED.md"
 
 # Neither remedy may write through an existing symlink at dest, even with
 # --force: a dotfiles repo commonly symlinks config files, and following
@@ -80,7 +104,7 @@ assert_exit_code "copy_asset refuses to write through a symlink, even with --for
 unset CCG_FORCE
 assert_eq "the symlinked file outside the repo is left untouched" "outside content" \
   "$(cat "$WORK/symlink_copy/OUTSIDE.md")"
-assert_exit_code "the symlink itself is left in place" 0 \
+assert_exit_code "the copy_asset symlink itself is left in place" 0 \
   test -L "$WORK/symlink_copy/repo/README.md"
 
 mkdir -p "$WORK/symlink_merge/repo/.claude"
@@ -91,12 +115,59 @@ rule='{"id":"t","remedy":{"type":"merge_asset","src":"core/settings-fragment.jso
   "dest":".claude/settings.json","strategy":"deep_merge"}}'
 assert_exit_code "merge_asset refuses to write through a symlink" 1 \
   apply_remedy "$rule" "$WORK/symlink_merge/repo" "$ASSETS" 0
-assert_exit_code "the symlink itself is left in place" 0 \
+assert_exit_code "the merge_asset symlink itself is left in place" 0 \
   test -L "$WORK/symlink_merge/repo/.claude/settings.json"
 assert_eq "the real file behind the symlink is left untouched" '{"model":"opus"}' \
   "$(cat "$WORK/symlink_merge/REALSETTINGS.json")"
 assert_eq "the real file's mode is untouched (not clobbered via the link's own mode)" "644" \
   "$(stat -c '%a' "$WORK/symlink_merge/REALSETTINGS.json")"
+
+# _ccg_target_mode is the one line that would actually restore a symlinked
+# target's real mode instead of the link's own (typically 777) apparent
+# mode -- but _ccg_remedy_merge_asset now refuses to merge into a
+# symlinked target at all, so that call site is unreachable through
+# apply_remedy: an end-to-end test cannot tell a `stat -Lc` regression
+# from a `stat -c` one, because the guard rejects the merge either way
+# before _ccg_target_mode would ever run. Pin the function directly.
+mkdir -p "$WORK/modecheck"
+printf 'real\n' >"$WORK/modecheck/REAL.txt"
+chmod 644 "$WORK/modecheck/REAL.txt"
+ln -s "$WORK/modecheck/REAL.txt" "$WORK/modecheck/link.txt"
+assert_eq "_ccg_target_mode dereferences a symlink to the real file's mode" "644" \
+  "$(_ccg_target_mode "$WORK/modecheck/link.txt")"
+
+# An in-repo symlinked *directory* whose target lives outside the repo is a
+# strictly worse escape than a symlinked leaf file: the leaf -L check does
+# not fire (the leaf itself, "linkdir/whatever", is not a symlink -- only
+# an ancestor component is), and with copy_asset no --force is even needed.
+# realpath -m resolution is what catches this: it dereferences "linkdir"
+# while resolving the still-nonexistent leaf, landing outside the repo.
+mkdir -p "$WORK/dirlink/repo" "$WORK/dirlink/outside"
+ln -s "$WORK/dirlink/outside" "$WORK/dirlink/repo/linkdir"
+
+rule='{"id":"t","remedy":{"type":"copy_asset","src":"core/README.md","dest":"linkdir/NEWPWN.md"}}'
+assert_exit_code "copy_asset rejects a dest reached through a symlinked directory" 1 \
+  apply_remedy "$rule" "$WORK/dirlink/repo" "$ASSETS" 0
+assert_exit_code "no file is created outside the repo through the symlinked directory" 1 \
+  test -e "$WORK/dirlink/outside/NEWPWN.md"
+
+printf 'outside original\n' >"$WORK/dirlink/outside/file.md"
+rule='{"id":"t","remedy":{"type":"copy_asset","src":"core/README.md","dest":"linkdir/file.md"}}'
+CCG_FORCE=1
+assert_exit_code "copy_asset --force still rejects a dest through a symlinked directory" 1 \
+  apply_remedy "$rule" "$WORK/dirlink/repo" "$ASSETS" 0
+unset CCG_FORCE
+assert_eq "the existing file outside the repo is left untouched by --force" "outside original" \
+  "$(cat "$WORK/dirlink/outside/file.md")"
+
+rule='{"id":"t","remedy":{"type":"merge_asset","src":"core/settings-fragment.json",
+  "dest":"linkdir/settings.json","strategy":"deep_merge"}}'
+assert_exit_code "merge_asset rejects a dest reached through a symlinked directory" 1 \
+  apply_remedy "$rule" "$WORK/dirlink/repo" "$ASSETS" 0
+assert_exit_code "no file is created outside the repo via merge_asset's symlinked directory" 1 \
+  test -e "$WORK/dirlink/outside/settings.json"
+assert_eq "no stray .ccg-merge temp file was left outside the repo" "0" \
+  "$(find "$WORK/dirlink/outside" -maxdepth 1 -name '.ccg-merge.*' | wc -l)"
 
 # merge_asset deep_merge into existing JSON, preserving unrelated keys
 mkdir -p "$WORK/merge/.claude"
@@ -204,6 +275,38 @@ assert_exit_code "malformed merge target returns non-zero" 1 \
   apply_remedy "$rule" "$WORK/bad" "$ASSETS" 0
 assert_exit_code "malformed merge target is left byte-for-byte unchanged" 0 \
   cmp "$WORK/bad/.claude/settings.json.orig" "$WORK/bad/.claude/settings.json"
+
+# cp/mkdir failures are the same unchecked-write class the merge
+# invocations above were fixed for. Each fake bin dir below contains only
+# one of the two commands, so the other keeps its real behavior and the
+# call fails at the exact line under test rather than one step earlier.
+mkdir -p "$WORK/fakebin_cp" "$WORK/fakebin_mkdir"
+printf '#!/bin/sh\nexit 1\n' >"$WORK/fakebin_cp/cp"
+chmod +x "$WORK/fakebin_cp/cp"
+printf '#!/bin/sh\nexit 1\n' >"$WORK/fakebin_mkdir/mkdir"
+chmod +x "$WORK/fakebin_mkdir/mkdir"
+
+mkdir -p "$WORK/cpfail"
+rule='{"id":"t","remedy":{"type":"copy_asset","src":"core/README.md","dest":"README.md"}}'
+assert_exit_code "copy_asset surfaces a cp failure instead of reporting success" 1 \
+  run_apply_remedy_with_fake_path "$WORK/fakebin_cp" "$rule" "$WORK/cpfail"
+assert_exit_code "a failed copy_asset cp leaves no file behind" 1 \
+  test -e "$WORK/cpfail/README.md"
+
+mkdir -p "$WORK/mkdirfail"
+rule='{"id":"t","remedy":{"type":"copy_asset","src":"core/README.md","dest":"newdir/README.md"}}'
+assert_exit_code "copy_asset surfaces an mkdir failure instead of reporting success" 1 \
+  run_apply_remedy_with_fake_path "$WORK/fakebin_mkdir" "$rule" "$WORK/mkdirfail"
+assert_exit_code "a failed copy_asset mkdir leaves no file behind" 1 \
+  test -e "$WORK/mkdirfail/newdir/README.md"
+
+mkdir -p "$WORK/mergecpfail"
+rule='{"id":"t","remedy":{"type":"merge_asset","src":"core/settings-fragment.json",
+  "dest":"settings.json","strategy":"deep_merge"}}'
+assert_exit_code "merge_asset's create path surfaces a cp failure instead of reporting success" 1 \
+  run_apply_remedy_with_fake_path "$WORK/fakebin_cp" "$rule" "$WORK/mergecpfail"
+assert_exit_code "a failed merge_asset create-path cp leaves no file behind" 1 \
+  test -e "$WORK/mergecpfail/settings.json"
 
 # command remedy
 mkdir -p "$WORK/cmd"

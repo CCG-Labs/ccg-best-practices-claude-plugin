@@ -23,6 +23,25 @@ _ccg_dest_is_safe() {
   return 0
 }
 
+# Resolves $repo/$dest with realpath -m (no path component needs to exist)
+# and asserts it lands inside the resolved repo directory. _ccg_dest_is_safe
+# only looks at the dest *string*; this catches what that can't: an in-repo
+# symlinked *directory* whose target is outside the repo, which a leading
+# component like "linkdir/file.md" sails through with no ".." anywhere in
+# the string. Resolving both sides through realpath -m (rather than
+# comparing the literal repo path) means a repo reached through a
+# symlinked ancestor — e.g. macOS's /tmp -> /private/tmp — still reports
+# contained, because both sides resolve through the same prefix.
+_ccg_dest_is_contained() {
+  local repo="$1" dest="$2" repo_real target_real
+  repo_real="$(realpath -m "$repo")" || return 1
+  target_real="$(realpath -m "$repo/$dest")" || return 1
+  case "$target_real" in
+    "$repo_real" | "$repo_real"/*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 _ccg_remedy_copy_asset() {
   local rule="$1" repo="$2" assets="$3" dry="$4" src dest
   src="$(jq -r '.remedy.src' <<<"$rule")"
@@ -34,6 +53,10 @@ _ccg_remedy_copy_asset() {
   fi
   if [ -L "$repo/$dest" ]; then
     echo "ccg: refusing to write through a symlink: $dest" >&2
+    return 1
+  fi
+  if ! _ccg_dest_is_contained "$repo" "$dest"; then
+    echo "ccg: dest resolves outside the repo: $dest" >&2
     return 1
   fi
   if [ ! -f "$assets/$src" ]; then
@@ -48,8 +71,14 @@ _ccg_remedy_copy_asset() {
     echo "would create $dest from $src"
     return 0
   fi
-  mkdir -p "$(dirname "$repo/$dest")"
-  cp "$assets/$src" "$repo/$dest"
+  if ! mkdir -p "$(dirname "$repo/$dest")"; then
+    echo "ccg: failed to create directory for $dest" >&2
+    return 1
+  fi
+  if ! cp "$assets/$src" "$repo/$dest"; then
+    echo "ccg: failed to write $dest" >&2
+    return 1
+  fi
   echo "created $dest"
 }
 
@@ -106,6 +135,19 @@ _ccg_append_unique_yq_program() {
   fi
 }
 
+# Reads a target's mode, dereferencing any symlink, so a merge into a
+# symlinked target would restore the real file's mode rather than a
+# symlink's own (typically 777) apparent mode. Broken out as its own
+# function so it can be pinned directly: _ccg_remedy_merge_asset now
+# refuses to merge into a symlinked target at all (see the -L check and
+# _ccg_dest_is_contained above), so this line is unreachable through the
+# public apply_remedy path — an end-to-end test cannot tell a `stat -Lc`
+# regression from a `stat -c` one, because the guard rejects the merge
+# either way before this is ever called.
+_ccg_target_mode() {
+  stat -Lc '%a' "$1"
+}
+
 _ccg_remedy_merge_asset() {
   local rule="$1" repo="$2" assets="$3" dry="$4"
   local src dest strategy path key target tmp mode program
@@ -124,6 +166,10 @@ _ccg_remedy_merge_asset() {
     echo "ccg: refusing to write through a symlink: $dest" >&2
     return 1
   fi
+  if ! _ccg_dest_is_contained "$repo" "$dest"; then
+    echo "ccg: dest resolves outside the repo: $dest" >&2
+    return 1
+  fi
   if [ ! -f "$assets/$src" ]; then
     echo "ccg: asset not found: $assets/$src" >&2
     return 1
@@ -133,8 +179,14 @@ _ccg_remedy_merge_asset() {
     return 0
   fi
   if [ ! -f "$target" ]; then
-    mkdir -p "$(dirname "$target")"
-    cp "$assets/$src" "$target"
+    if ! mkdir -p "$(dirname "$target")"; then
+      echo "ccg: failed to create directory for $dest" >&2
+      return 1
+    fi
+    if ! cp "$assets/$src" "$target"; then
+      echo "ccg: failed to write $dest" >&2
+      return 1
+    fi
     echo "created $dest from $src"
     return 0
   fi
@@ -142,7 +194,7 @@ _ccg_remedy_merge_asset() {
   # A sibling temp file keeps the final mv on the same filesystem (atomic,
   # not just "rename-if-lucky") and lets us restore the target's mode
   # before replacing it — mktemp's own 0600 must never leak onto the repo.
-  mode="$(stat -Lc '%a' "$target")"
+  mode="$(_ccg_target_mode "$target")"
   tmp="$(mktemp "$(dirname "$target")/.ccg-merge.XXXXXX")"
 
   case "$strategy" in
