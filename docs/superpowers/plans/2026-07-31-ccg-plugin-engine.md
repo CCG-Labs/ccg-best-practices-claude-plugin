@@ -845,7 +845,7 @@ r='{"id":"t","check":{"type":"command","cmd":"test -f README.md"}}'
 assert_eq "command runs inside the repo dir" "pass" "$(status_of "$(run_check "$r" "$REPO" "")")"
 
 r='{"id":"t","check":{"type":"gh_api","path":"repos/{owner_repo}","jq":".private","expect":"false"}}'
-CCG_OFFLINE=1 assert_eq "offline skips gh_api" "skip" \
+assert_eq "offline skips gh_api" "skip" \
   "$(CCG_OFFLINE=1 run_check "$r" "$REPO" "CCG-Labs/x")"
 assert_eq "no remote skips gh_api" "skip" "$(run_check "$r" "$REPO" "")"
 
