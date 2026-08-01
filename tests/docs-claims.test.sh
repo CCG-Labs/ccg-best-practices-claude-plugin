@@ -335,6 +335,19 @@ run_rule gh.branch-protection
 assert_eq "gh.branch-protection fails on a named bypass actor" "1" "$RULE_RC"
 assert_eq "gh.branch-protection names the bypassable ruleset" "yes" "$(says "Protect Main")"
 
+# SIMULATED, not observed: this token has admin on every repo above, so the
+# only way to see the documented non-admin response is to delete the field
+# GitHub withholds. `null | length` is 0 in jq, so a rule that reads
+# `.bypass_actors | length` scores this as "no bypass actors" and PASSES —
+# a silent green on the one thing the rule exists to assert.
+api "repos/ccg/ruleset-protected/rulesets/42" \
+  "$(jq -c 'del(.bypass_actors)' <<<"$REAL_RULESET")"
+run_rule gh.branch-protection
+claim references/github.md 'GitHub returns `bypass_actors` **only to a caller with write access to the' \
+  "1" "$RULE_RC"
+assert_eq "gh.branch-protection reports the withheld field rather than passing" \
+  "yes" "$(says "withheld its bypass_actors list")"
+
 # Classic protection alone still answers all three without a ruleset.
 scenario classic-protected
 api "repos/ccg/classic-protected" '{"default_branch": "main"}'

@@ -64,7 +64,7 @@ All three begin with `GET repos/{slug}` and stop unless `.default_branch` is
 
 | Rule | Endpoints, after the default-branch read | Passes when |
 |---|---|---|
-| `gh.branch-protection` | `GET repos/{slug}/branches/main/protection`, `GET repos/{slug}/rules/branches/main`, `GET repos/{slug}/rulesets/{id}` | classic protection has `enforce_admins.enabled`, **or** every ruleset supplying a branch rule on `main` has an empty `bypass_actors` |
+| `gh.branch-protection` | `GET repos/{slug}/branches/main/protection`, `GET repos/{slug}/rules/branches/main`, `GET repos/{slug}/rulesets/{id}` | classic protection has `enforce_admins.enabled`, **or** every ruleset supplying a branch rule on `main` returns a `bypass_actors` list and it is empty |
 | `gh.linear-history` | `GET repos/{slug}/rules/branches/main`, `GET repos/{slug}/branches/main/protection` | an active ruleset carries a `required_linear_history` rule, **or** classic `required_linear_history.enabled` is true |
 | `gh.no-force-push` | `GET repos/{slug}/rules/branches/main`, `GET repos/{slug}/branches/main/protection` | an active ruleset carries a `non_fast_forward` rule, **or** classic `allow_force_pushes.enabled` is false |
 
@@ -306,19 +306,43 @@ dead remote, an expired token — which now reports
 
 The ruleset analogue of `enforce_admins` is an empty `bypass_actors` list on
 the ruleset itself, which is a second call per ruleset
-(`GET /repos/{owner}/{repo}/rulesets/{id}`). That call is not readable by
-every caller who can read the repository, so a non-admin auditor gets
+(`GET /repos/{owner}/{repo}/rulesets/{id}`). Anyone who can read the
+repository can make that call — but per
+[Get a repository ruleset](https://docs.github.com/en/rest/repos/rules?apiVersion=2022-11-28#get-a-repository-ruleset),
+GitHub returns `bypass_actors` **only to a caller with write access to the
+ruleset**. The response is a 200 with the field simply absent.
+
+That is a trap rather than an inconvenience, because `null | length` in `jq`
+is `0`. A check that reads `.bypass_actors | length` and compares it to `0`
+concludes "no bypass actors" from a field it was never shown, and **passes** —
+a silent green on the single assertion the rule exists to make. The check
+therefore tests `has("bypass_actors")` first, and a non-admin auditor gets
 
 ```
-ruleset 11147891 applies to main but could not be read, so admin bypass is
-unverified — re-run as a repo admin.
+ruleset 11147891 applies to main but GitHub withheld its bypass_actors list,
+which it returns only to a caller with write access to the ruleset, so admin
+bypass is unverified — re-run as a repo admin.
 ```
 
 which is a permissions artifact, not a finding — the same class as
 `security_and_analysis` below. Reporting it is right; **blocking a CI gate on
-it is not**, so this one rule is `recommended`. `gh.linear-history` and
-`gh.no-force-push` stay `required`: both answer from the rules endpoint and
-the classic endpoint alone, and neither needs the per-ruleset read.
+it is not**, so this one rule is `recommended`, and the real permission
+behaviour makes that demotion more necessary rather than less: the withheld
+field is the *ordinary* response for a non-admin, on every ruleset-protected
+repo — twelve of the sixteen in this org — where the earlier (wrong)
+rationale imagined a rare failed read. Promoting this rule to `required`
+would hand a CI-blocking failure to every non-admin auditing a repo that is
+in fact correctly protected. `gh.linear-history` and `gh.no-force-push` stay
+`required`: both answer from the rules endpoint and the classic endpoint
+alone, and neither needs the per-ruleset read.
+
+The non-admin response above is **simulated, not observed**: the token used
+for every other measurement on this page has admin on all sixteen repos, and
+the only read-only way to produce a withheld field is to delete it from a
+real response. `tests/docs-claims.test.sh` does exactly that, with
+`jq 'del(.bypass_actors)'` applied to a captured
+`GET /repos/{o}/{r}/rulesets/{id}` body, and asserts the rule fails rather
+than passes.
 
 Promote `gh.branch-protection` back to `required` once the engine can
 distinguish "cannot see this" from "this is not configured" — today the
@@ -431,7 +455,9 @@ Rulesets invert the default: nobody bypasses a ruleset unless they are named
 in its `bypass_actors` list, so an active ruleset with an empty list is
 already the stronger position. That is why the check treats the two as
 equivalent — and why it has to read the ruleset itself to find out, which is
-the extra call that keeps this rule `recommended`.
+the extra call that keeps this rule `recommended`. An *empty* list and a
+*withheld* list are not the same answer, and the check does not treat them
+as one; see the demotion rationale above.
 
 `gh.no-force-push` closes the other end. A force push to `main` destroys
 commits that other clones already have and that no pull request records — the
@@ -560,7 +586,8 @@ Both are `recommended`: missing metadata is friction, not exposure.
 
 - `gh.branch-protection`. The assertion is right for both mechanisms, but
   confirming it for a ruleset needs `GET /repos/{owner}/{repo}/rulesets/{id}`,
-  which not every caller who can read the repo can read. A permissions
+  and GitHub withholds `bypass_actors` from any caller without write access to
+  the ruleset — the ordinary case for a non-admin auditor. A permissions
   artifact should be reported, not used to block a build. See the section
   above.
 - `gh.rebase-disabled`, `gh.auto-merge`, `gh.update-branch`. Preference and

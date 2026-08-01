@@ -932,14 +932,18 @@ rules:
   #
   # Rulesets express "admins cannot bypass this" as an empty `bypass_actors`
   # list on the ruleset itself, which is a second call per ruleset
-  # (GET /repos/{owner}/{repo}/rulesets/{id}) and, unlike the two rules below
-  # it, is not readable by every caller who can read the repository. This one
-  # is therefore `recommended`, not `required`: the assertion is correct for
-  # both mechanisms (verified against all sixteen CCG-Labs repos — see
-  # references/github.md), but a caller without permission to read a ruleset
-  # gets a fail that is a permissions artifact rather than a finding, and
-  # that is not something to block a CI gate on. Promote it once the engine
-  # can distinguish "cannot see" from "not configured".
+  # (GET /repos/{owner}/{repo}/rulesets/{id}). The call itself succeeds for
+  # anyone who can read the repository, but GitHub returns `bypass_actors`
+  # only to a caller with write access to the ruleset, and `null | length` in
+  # jq is 0 — so reading the length alone scores a withheld list as "nobody
+  # can bypass" and passes. The check therefore asks has("bypass_actors")
+  # first and reports the withheld case rather than passing it. This one is
+  # `recommended`, not `required`, for that reason: the assertion is correct
+  # for both mechanisms (verified against all sixteen CCG-Labs repos — see
+  # references/github.md), but every non-admin auditor of a ruleset-protected
+  # repo gets a fail that is a permissions artifact rather than a finding,
+  # and that is not something to block a CI gate on. Promote it once the
+  # engine can distinguish "cannot see" from "not configured".
   - id: gh.branch-protection
     category: github
     severity: recommended
@@ -989,6 +993,10 @@ rules:
             echo "ruleset $id applies to main but could not be read, so admin bypass is unverified — re-run as a repo admin."
             exit 1
           }
+          if ! jq -e 'has("bypass_actors")' <<<"$ruleset" >/dev/null; then
+            echo "ruleset $id applies to main but GitHub withheld its bypass_actors list, which it returns only to a caller with write access to the ruleset, so admin bypass is unverified — re-run as a repo admin."
+            exit 1
+          fi
           if [ "$(jq -r '.bypass_actors | length' <<<"$ruleset")" != "0" ]; then
             bypassed="$bypassed $(jq -r '.name' <<<"$ruleset")"
           fi
