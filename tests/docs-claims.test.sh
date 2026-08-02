@@ -1423,9 +1423,13 @@ done
 assert_eq "[references/bash.md] every stack's project-local hook id is in core's SKIP list" \
   "" "${unskipped# }"
 # ...and the guard is only worth anything if it looked at something.
-assert_eq "[references/bash.md] ...and there is at least one such hook to check" "1" \
-  "$(yq -r '.repos[] | select(.repo == "local") | .hooks[].id' \
-    "$ASSETS"/*/precommit-fragment.yaml | grep -c .)"
+# "at least one", not exactly one: this pins that the guard above looked at
+# something, and it must not go red on the commit that adds a second stack's
+# fragment — which is a different property and a different task's problem.
+local_hook_count_all="$(yq -r '.repos[] | select(.repo == "local") | .hooks[].id' \
+  "$ASSETS"/*/precommit-fragment.yaml | grep -c .)"
+assert_eq "[references/bash.md] ...and there is at least one such hook to check" "yes" \
+  "$([ "$local_hook_count_all" -ge 1 ] && echo yes || echo no)"
 
 # THE FOURTH LEG OF THE EXIT CONTRACT, measured rather than asserted.
 # `semgrep scan` exits 0 when it finds things unless --error is passed, so

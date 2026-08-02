@@ -88,9 +88,43 @@ printf '#!/usr/bin/env bash\necho hi\n' >"$half_selftest/script.sh"
 : >"$half_selftest/scripts/ci/testdata/bash/bad.sh"
 assert_eq "bash.lint-script-self-test fails without the single-tool fixtures" "fail" \
   "$(cached_status "$half_selftest" bash.lint-script-self-test)"
-assert_contains "...and names each one that is missing" \
-  "$(cached_detail "$half_selftest" bash.lint-script-self-test)" \
-  "only-shfmt.sh scripts/ci/testdata/bash/only-shellcheck.sh"
+
+# ONE CONTROL PER PATH, and the reason is that the fixture above cannot
+# supply them. It omits three files at once, so the status assertion fires
+# on any of the three, and the DETAIL is truncated at 200 characters — the
+# real output is 216, with the last path cut off mid-string. Measured:
+# dropping only `only-semgrep.sh` from the rule's list changed no assertion
+# in this file. So the rule's own cmd is run directly, once per path, against
+# a tree that holds the other five. No audit, so it costs nothing, and the
+# output is untruncated.
+selftest_cmd="$(id=bash.lint-script-self-test yq -r \
+  '.rules[] | select(.id == strenv(id)) | .check.cmd' "$BASELINE/stacks/bash.yaml")"
+readonly SELFTEST_PATHS=(
+  scripts/ci/lint-bash.test.sh
+  scripts/ci/testdata/bash/good.sh
+  scripts/ci/testdata/bash/bad.sh
+  scripts/ci/testdata/bash/only-shfmt.sh
+  scripts/ci/testdata/bash/only-shellcheck.sh
+  scripts/ci/testdata/bash/only-semgrep.sh
+)
+for omitted in "${SELFTEST_PATHS[@]}"; do
+  one_missing="$WORK/selftest-without-$(basename "$omitted")"
+  mkdir -p "$one_missing/scripts/ci/testdata/bash"
+  for present in "${SELFTEST_PATHS[@]}"; do
+    [ "$present" = "$omitted" ] || : >"$one_missing/$present"
+  done
+  rc=0
+  out="$(cd "$one_missing" && bash -c "$selftest_cmd" 2>&1)" || rc=$?
+  assert_eq "the self-test rule notices $omitted is missing" "1" "$rc"
+  assert_contains "...and names it" "$out" "$omitted"
+done
+# ...and the same cmd is silent on a tree that has all six, so the loop above
+# is not simply failing on everything.
+all_six="$WORK/selftest-complete"
+mkdir -p "$all_six/scripts/ci/testdata/bash"
+for present in "${SELFTEST_PATHS[@]}"; do : >"$all_six/$present"; done
+assert_exit_code "the self-test rule passes when all six are present" 0 \
+  bash -c "cd '$all_six' && $selftest_cmd"
 # Gated on applies_when.path_exists: a repo with no .editorconfig at all is
 # core's quality.editorconfig finding, and one problem gets one finding.
 assert_eq "bash.editorconfig-sh skips when there is no .editorconfig" "skip" \
@@ -543,8 +577,25 @@ done
 # rules were decorative. The suite runs where semgrep may be absent — the
 # measured proof lives in tests/docs-claims.test.sh, guarded on the tools —
 # so this asserts the flag is there at all.
+#
+# THE INVOCATION, not the file. A bare `grep -- --error lint-bash.sh` matched
+# the COMMENT beside the flag explaining why it is there, so deleting the flag
+# and leaving the comment — the shape a careless revert takes — left this
+# green, and on a machine without semgrep nothing else runs at all. Comment
+# lines are dropped first, then the `semgrep scan` command and its two
+# continuation lines are read.
+semgrep_invocation() {
+  grep -v '^[[:space:]]*#' "$1" | grep -A2 -F 'semgrep scan' | tr '\n' ' '
+}
 assert_eq "the shipped linter makes semgrep gate rather than report" "yes" \
-  "$(grep -q -- '--error' "$ASSETS/bash/lint-bash.sh" && echo yes || echo no)"
+  "$(case "$(semgrep_invocation "$ASSETS/bash/lint-bash.sh")" in
+    *--error*) echo yes ;;
+    *) echo no ;;
+  esac)"
+# ...and the extractor found an invocation at all, so the assertion above
+# cannot pass on an empty string if the script is ever restructured.
+assert_contains "...and the extractor actually found the semgrep command" \
+  "$(semgrep_invocation "$ASSETS/bash/lint-bash.sh")" "semgrep scan --config"
 
 assert_eq "this repo's own audit has no failing bash rule" "" \
   "$("$AUDIT" --repo "$ROOT" --baseline "$BASELINE" --offline --format json 2>/dev/null |
