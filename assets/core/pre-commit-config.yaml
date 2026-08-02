@@ -1,6 +1,13 @@
+# `rev:` is a full commit SHA, not a tag, for exactly the reason
+# quality.actions-sha-pinned demands the same of a workflow's `uses:` — a tag
+# is a mutable pointer the hook repository's owner can move at any time, and
+# pre-commit resolves it into code that runs on every contributor's machine
+# and in CI. The human-readable tag lives in the trailing comment;
+# `pre-commit autoupdate --freeze` writes and maintains this exact form.
+# See references/quality.md.
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
-    rev: v5.0.0
+    rev: cef0300fd0fc4d2a87a85fa2093c6b283ea36f4b # frozen: v5.0.0
     hooks:
       - id: end-of-file-fixer
       - id: trailing-whitespace
@@ -9,6 +16,6 @@ repos:
       - id: check-executables-have-shebangs
 
   - repo: https://github.com/gitleaks/gitleaks
-    rev: v8.30.1
+    rev: 83d9cd684c87d95d656c1458ef04895a7f1cbd8e # frozen: v8.30.1
     hooks:
       - id: gitleaks

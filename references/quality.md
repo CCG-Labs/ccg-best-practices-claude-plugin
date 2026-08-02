@@ -9,7 +9,8 @@ check-type reference; this file is prose, not spec.
 `quality.ci-workflow`, `quality.ci-permissions`, `quality.actions-sha-pinned`,
 and `quality.no-static-aws-keys` all look at `.github/workflows/`. Only the
 first has no `applies_when` — it is the one that notices the directory is
-missing at all. The other three are gated on
+missing, or present and holding nothing that runs the hooks. The other three
+inspect the contents of workflows and so are gated on
 `applies_when: {path_exists: .github/workflows}` so a repo with no CI
 collects exactly one finding about that, not four cascading ones about the
 contents of workflows that do not exist.
@@ -27,35 +28,106 @@ workflows directory holding only a README reported `quality.ci-workflow:
 pass` — the repo looked like it had CI when it had none at all. Scoping the
 `find` to real workflow files fixes all three at once.
 
-### `quality.ci-workflow` is `recommended` on purpose, and temporarily
+### `quality.ci-workflow`: what it asserts, and what it does not
 
-`quality.ci-workflow` is the one rule in this group that is not `required`,
-and the demotion was forced by the baseline's headline claim: an empty git
-repo plus one `ccg-apply` must leave zero `required` failures. A `required`
-rule whose only remedy is `manual` can never satisfy that, so every repo
-this baseline scaffolds would have exited 1 from the day it was created. The
-full argument, including why inventing a stack-independent `ci.yml` to keep
-it `required` would have been worse, is in the comment above the rule in
-`baseline/core.yaml`.
+`quality.ci-workflow` is `required`, and its assertion is deliberately
+narrower than its rule id: **some workflow file directly under
+`.github/workflows/` runs this repository's pre-commit hooks, on `push` and
+on `pull_request`.** Nothing more.
 
-**This is a placeholder, not a verdict.** Recorded here so it does not
-quietly become permanent, because a demoted rule is very easy to stop
-noticing. The intended plan-3 answer is to split the one claim this rule is
-currently making into two:
+**It does not assert that this project's tests run in CI.** A repository
+whose test suite no workflow ever executes passes this rule. So does one with
+no build, no type check, and no deploy gate. A reader who takes a green here
+as "my tests run on every PR" is worse off than one who knows it is not being
+claimed, which is why the rule's own rationale says so before it says
+anything else. "CI runs the tests" is a **per-stack** `required` rule in
+`baseline/stacks/<stack>.yaml`, where the manifest knows what the tests are
+and can ship a workflow that runs them.
 
-1. A `required` core rule with a **narrowed** assertion — *a workflow runs
-   this repository's pre-commit hooks on every push and pull request* —
-   satisfied by a shipped `assets/core/baseline.yml` with a `copy_asset`
-   remedy. That assertion is stack-independent and honestly scaffoldable,
-   which is exactly what the current rule's is not: `.pre-commit-config.yaml`
-   is already part of this baseline, so a workflow that runs it needs to know
-   nothing about the project's language or test runner.
-2. "CI runs the tests" becomes a **per-stack** `required` rule in
-   `baseline/stacks/<stack>.yaml`, where the manifest knows what the tests
-   are and can ship a workflow that runs them.
+What it does assert is a real gate over a real bar. `.pre-commit-config.yaml`
+is itself part of this baseline — gitleaks, `check-yaml`, `check-json`,
+`check-executables-have-shebangs`, and the whitespace fixers — and hooks run
+only for contributors who ran `pre-commit install`, which is nobody by
+default and no bot ever. A workflow that runs them is what turns that config
+from a suggestion into something a pull request cannot get past. And it needs
+to know nothing about the project's language, so it is the one CI claim a
+stack-independent manifest can both make and satisfy.
 
-Until both exist, this rule stays `recommended` and keeps reporting the
-finding without blocking the exit gate.
+Both triggers are required, not either one. A pre-commit workflow wired to
+`push` only never sees a pull request from a fork branch — the one class of
+change that arrives from outside the team.
+
+#### How it got here, and why the earlier rejection does not apply
+
+The previous version of this rule asserted only that a workflow file existed,
+with a `manual` remedy, and had to be demoted to `recommended` to keep the
+baseline's headline claim true: an empty git repo plus one `ccg-apply` must
+leave zero `required` failures, and a `required` rule the tool cannot satisfy
+makes every scaffolded repo exit 1 on the day it is created.
+
+The alternative rejected at the time was "invent an `assets/core/` workflow
+and keep the rule `required`", on the grounds that the only CI a
+stack-independent manifest can write is one that runs pre-commit, which is
+not what the rule's rationale was about — so scaffolding it would have made a
+`required` rule permanently green on repos whose tests never run.
+
+That objection was to the **pairing**, not to the workflow. Scaffolding the
+pre-commit workflow while still claiming "CI runs your tests" is the
+silently-green rule. Scaffolding it and narrowing the claim to what it
+actually does is not. Both halves shipped together, which is what makes the
+restored `required` honest.
+
+#### `assets/core/baseline.yml`, and the three rules it activates
+
+The remedy is a `copy_asset` of `assets/core/baseline.yml` to
+`.github/workflows/baseline.yml`. Scaffolding a workflow is not a free
+action: it makes `.github/workflows/` exist, which satisfies the
+`applies_when: {path_exists: .github/workflows}` gate on
+`quality.ci-permissions`, `quality.actions-sha-pinned` and
+`quality.no-static-aws-keys` — three `required` rules that then run against
+an asset this repository's own test suite cannot execute. A mistake in it is
+a red CI in every client repo on the day it is scaffolded.
+
+So the asset is written to their standard and measured against them:
+
+- a top-level `permissions: {contents: read}` block, so no job inherits the
+  org default `GITHUB_TOKEN` scope and nothing anywhere grants `write-all`;
+- every `uses:` pinned to a full 40-character commit SHA with the tag in a
+  trailing comment (`actions/checkout` and `actions/setup-python`);
+- no credentials of any kind, static AWS keys included.
+
+`tests/baseline-core.test.sh` copies the shipped asset into a fixture's
+`.github/workflows/` and asserts all three pass against it, plus
+`quality.ci-workflow` itself. The fixture is built by copying the asset
+rather than by hand, so it cannot drift from what `ccg-apply` writes. This
+repository also complies by applying that same remedy to itself:
+`.github/workflows/baseline.yml` here is byte-identical to the asset, and a
+test asserts it, so an edit that would break a client repo breaks this repo's
+CI in the same push.
+
+Two smaller decisions in the asset. Neither trigger carries a `branches:`
+filter, because `branches: [main]` is silently inert on a repository whose
+default branch is not `main` — a workflow that looks configured and never
+runs, which is the same class of bug the `{default_branch}` placeholder
+exists to fix for the `gh.*` rules. And `actions/setup-python` is used rather
+than the runner's system Python, because `pip install` into a
+PEP 668 externally-managed system interpreter fails on current Ubuntu runner
+images.
+
+#### What the check looks at
+
+The workflow is parsed, not grepped, for its triggers: `yq -o=json` then a
+`jq` expression that accepts `on:` as either a mapping (`push:` /
+`pull_request:` keys) or a sequence (`[push, pull_request]`), and rejects a
+bare string. Measured with mikefarah `yq` v4, the `on` key survives as the
+string `"on"` rather than being coerced to a YAML 1.1 boolean; the check
+falls back to `.["true"]` anyway, so a future parser change cannot turn it
+into a silent "no triggers".
+
+The pre-commit step itself is matched textually — `pre-commit run` or
+`pre-commit/action@` — after comment lines are stripped, for the same reason
+`quality.actions-sha-pinned` strips them: a commented-out step is not
+something GitHub will ever run, so it must not satisfy a `required` rule.
 
 ### `quality.actions-sha-pinned` — the tj-actions incident
 
@@ -231,15 +303,48 @@ missing either one is friction (whitespace-noise diffs, lint failures caught
 in CI instead of before the commit) rather than a standing exposure, so
 neither blocks CI on its own.
 
+#### `assets/core/pre-commit-config.yaml` pins `rev:` to SHAs, not tags
+
+**Every `rev:` in `assets/core/pre-commit-config.yaml` — and in this
+repository's own `.pre-commit-config.yaml` — is a full 40-character commit
+SHA, with the human-readable tag in a trailing `# frozen:` comment.** They
+used to be tags (`rev: v5.0.0`), which is the shape `pre-commit autoupdate`
+writes by default and the shape almost every published example uses.
+
+There is no exemption to claim here, and that is the point: a baseline whose
+flagship supply-chain argument is that *tags are mutable*
+(`quality.actions-sha-pinned`, and the tj-actions incident below) cannot ship
+a config that trusts one. The threat is the same one, not an analogous one. A
+`rev:` is resolved by cloning the hook repository at that ref, and pre-commit
+then executes code from it — on every contributor's machine and in CI. An
+owner who moves `v5.0.0`, or an attacker who takes over the account, reaches
+every fresh clone and every CI runner that has not already cached that
+`(repo, rev)` pair. `uses: actions/checkout@v4` and `rev: v5.0.0` are the
+same bet.
+
+The two objections to SHA pinning are both answerable. It is unreadable —
+hence the `# frozen: v5.0.0` comment, which is exactly what
+`pre-commit autoupdate --freeze` writes and maintains, so the tag is still
+there for anyone reading or bumping it by hand. And it drifts out of date —
+which is true of a pinned tag too, and is Dependabot's job either way.
+
+`tests/docs-claims.test.sh` measures this: every `rev:` in both files, read
+out of the YAML rather than grepped, must be forty lowercase hex characters.
+
 `quality.dependabot` is `recommended` too, and that is a demotion. The
 argument for it is real — nothing else in this baseline re-checks a SHA once
 `quality.actions-sha-pinned` has pinned it, so without Dependabot a pinned
 action with a disclosed CVE stays pinned to the vulnerable SHA indefinitely.
 But the argument is entirely about watching `.github/workflows/`, and
 `assets/core/dependabot.yml` declares `github-actions` as its only ecosystem.
-Put next to `quality.ci-workflow` being `recommended`, that produces two bad
-outcomes for a `required` rule: a repo with no Actions takes a CI-blocking
-failure for a watcher that would watch nothing, and a repo scaffolded by
+
+Half of the original demotion argument has since been closed and half has
+not, so it is worth saying which is which. **Closed:** "a repo scaffolded by
 `ccg-apply` gets a Dependabot config pointed at a directory that does not
-exist. Per-stack manifests (plan 3) add the ecosystems — npm, pip — that give
-this rule something to bite on, and it can be `required` there.
+exist." It no longer does — `quality.ci-workflow` scaffolds
+`.github/workflows/baseline.yml`, so the github-actions ecosystem has
+something to watch from the moment the repo is created. **Still open:** an
+*audited* repository that has no workflows and has not been applied to would
+take a CI-blocking failure for a watcher with nothing in scope. Per-stack
+manifests add the ecosystems — npm, pip — that give this rule something to
+bite on whether or not the repo uses Actions, and it can be `required` there.

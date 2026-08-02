@@ -4,16 +4,17 @@ Guidance for Claude Code (and any other agent) working in this repository.
 
 ## Project purpose
 
-<!-- One or two sentences: what this project is and who it is for. -->
+A fixture repository that satisfies every file-based rule in
+baseline/core.yaml, used by tests/baseline-core.test.sh.
 
 ## Architecture
 
-<!-- The major components/services and how they fit together. Link out to deeper docs instead of duplicating them. -->
+One directory of static files. There is nothing to build and nothing to run.
 
 ## Commands
 
-<!-- The commands to build, test, lint, and run this project locally. -->
+`bash tests/baseline-core.test.sh` from the plugin repository root.
 
 ## Conventions
 
-<!-- Code style, branch/commit conventions, and anything else a contributor (human or agent) needs to follow that isn't enforced by a linter. -->
+Change a file here only alongside the assertion that reads it.

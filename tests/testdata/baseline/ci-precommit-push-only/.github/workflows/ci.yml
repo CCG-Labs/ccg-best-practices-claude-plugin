@@ -1,0 +1,16 @@
+# Runs pre-commit, but only on push. A pull request from a fork branch that
+# is never pushed to this repository is therefore never checked.
+name: CI
+
+on:
+  push:
+
+permissions:
+  contents: read
+
+jobs:
+  pre-commit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: pre-commit run --all-files

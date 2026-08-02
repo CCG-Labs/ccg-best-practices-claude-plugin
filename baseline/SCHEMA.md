@@ -297,7 +297,7 @@ values win on conflict; unrelated keys are untouched.
 ```yaml
 remedy:
   type: merge_asset
-  src: core/settings-fragment.json
+  src: typescript/settings-fragment.json
   dest: .claude/settings.json
   strategy: deep_merge
 ```

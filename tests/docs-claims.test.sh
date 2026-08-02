@@ -134,6 +134,74 @@ claim references/quality.md '| `permissions: write-all` | **pass** | fail |' \
 claim references/quality.md '| job-level `{contents: read}`, no top-level block | **fail** | pass |' \
   "pass" "$(status_of "$DATA/permissions-job-level" quality.ci-permissions)"
 
+echo "Testing documented claims — quality.ci-workflow's narrowed assertion"
+
+# The rule is `required` again. Registering the sentence that says so is the
+# cheap half; the expensive half is below, because promoting a rule whose
+# remedy scaffolds a file is what turns three other `required` rules loose on
+# an asset this suite cannot execute.
+claim references/quality.md '`quality.ci-workflow` is `required`, and its assertion is deliberately' \
+  "required" "$(severity_of quality.ci-workflow)"
+
+# The shipped asset, exactly as ccg-apply would write it, measured against
+# the three rules it activates merely by existing plus the one it satisfies.
+# Copied rather than hand-written, so the fixture cannot drift from what
+# ships.
+asset_wf="$WORK/asset-workflow"
+mkdir -p "$asset_wf/.github/workflows"
+cp "$ROOT/assets/core/baseline.yml" "$asset_wf/.github/workflows/baseline.yml"
+wf_statuses() {
+  local id out=""
+  for id in "$@"; do out="$out$(status_of "$asset_wf" "$id") "; done
+  printf '%s' "${out% }"
+}
+claim references/quality.md 'and asserts all three pass against it, plus' \
+  "pass pass pass pass" \
+  "$(wf_statuses quality.ci-permissions quality.actions-sha-pinned \
+    quality.no-static-aws-keys quality.ci-workflow)"
+
+# What the rule does NOT assert, measured in both directions and in one
+# expectation, because the two halves only mean something together: the
+# shipped asset runs no tests whatever and passes, while a workflow that runs
+# a full test suite on both triggers and no pre-commit fails.
+claim references/quality.md 'whose test suite no workflow ever executes passes this rule.' \
+  "pass fail" \
+  "$(status_of "$asset_wf" quality.ci-workflow) $(status_of "$DATA/ci-tests-only" quality.ci-workflow)"
+claim references/quality.md 'Both triggers are required, not either one.' \
+  "fail" "$(status_of "$DATA/ci-precommit-push-only" quality.ci-workflow)"
+
+# ...and that this repository complies with its own newly-required rule by
+# applying the remedy, not by exempting itself.
+claim references/quality.md 'byte-identical to the asset' \
+  "" "$(diff "$ROOT/assets/core/baseline.yml" "$ROOT/.github/workflows/baseline.yml" || echo differs)"
+
+echo "Testing documented claims — pre-commit rev pinning"
+
+# Read out of the YAML rather than grepped, so a `rev:` that yq resolves
+# differently from a regex cannot pass. Both files, because the claim is that
+# this repo pins its own hooks the way it tells everyone else to.
+readonly PRECOMMIT_CONFIGS=(assets/core/pre-commit-config.yaml .pre-commit-config.yaml)
+tagged_revs() {
+  local f out=""
+  for f in "${PRECOMMIT_CONFIGS[@]}"; do
+    out="$out$(yq -o=json '.' "$ROOT/$f" |
+      jq -r --arg f "$f" '[.repos[] | select((.rev | test("^[0-9a-f]{40}$")) | not)
+                           | "\($f):\(.rev)"] | join(" ")')"
+  done
+  printf '%s' "$out"
+}
+hook_repo_count() {
+  local f total=0
+  for f in "${PRECOMMIT_CONFIGS[@]}"; do
+    total=$((total + $(yq -o=json '.' "$ROOT/$f" | jq '.repos | length')))
+  done
+  printf '%s' "$total"
+}
+claim references/quality.md '**Every `rev:` in `assets/core/pre-commit-config.yaml` — and in this' \
+  "" "$(tagged_revs)"
+assert_eq "[references/quality.md] ...and there are still five hook repositories to pin" \
+  "5" "$(hook_repo_count)"
+
 echo "Testing documented claims — agent.settings-local-ignored"
 
 # The rationale used to read as "a repo protected only by .git/info/exclude
@@ -258,6 +326,31 @@ bare_detail_covered="$(printf '%s' "$bare_detail_reached" | sort -u |
   grep -Fxf "$OFFLINE_COMMAND_IDS" | tr '\n' ' ')" || true
 assert_eq "every command rule that can fail offline is driven to a fail by one of those four fixtures" \
   "$(tr '\n' ' ' <"$OFFLINE_COMMAND_IDS")" "$bare_detail_covered"
+
+echo "Testing documented claims — the resting state after one ccg-apply"
+
+# $bare_detail_scaffolded IS the resting state: `git init`, one ccg-apply,
+# nothing else. Every claim below is read out of the report the loop above
+# already cached for it.
+readonly RESTING="$bare_detail_scaffolded"
+
+# The third placeholder-bearing asset, and the last to be policed. Before
+# this rule, a scaffolded repo scored green on agent.claude-md holding a file
+# that is nothing but headings and TODO comments.
+claim baseline/core.yaml 'assets/core/CLAUDE.md is a heading skeleton whose every section is a TODO' \
+  "fail" "$(status_of "$RESTING" agent.claude-md-not-placeholder)"
+
+# README.md said "empty directory" while the assertion it cites uses a git
+# repository, and the difference is load-bearing: agent.settings-local-ignored
+# is `required` and gated on applies_when.path_exists: .git, so on a plain
+# directory it skips and the headline claim is quietly one required rule
+# weaker than the sentence implies. Both halves are measured.
+claim README.md 'takes an empty git repository to zero' \
+  "0 pass" \
+  "$(cached_audit "$RESTING" | jq -r .score.required.fail) $(status_of "$RESTING" agent.settings-local-ignored)"
+
+claim README.md 'What remains after a scaffold is four findings' \
+  "4" "$(cached_audit "$RESTING" | jq '[.results[] | select(.status == "fail")] | length')"
 
 echo "Testing documented claims — placeholders"
 
@@ -791,8 +884,8 @@ assert_eq "[references/github.md] gh.no-force-push is required too" "required" \
   "$(severity_of gh.no-force-push)"
 claim references/quality.md '`quality.dependabot` is `recommended` too, and that is a demotion.' \
   "recommended" "$(severity_of quality.dependabot)"
-claim references/quality.md '`quality.ci-workflow` is the one rule in this group that is not `required`' \
-  "recommended" "$(severity_of quality.ci-workflow)"
+claim baseline/core.yaml 'Promoting it to `required` would break the headline claim, because no' \
+  "recommended" "$(severity_of docs.license)"
 
 echo "Testing documented claims — the counts README.md prints"
 
@@ -803,11 +896,11 @@ count_by() {
   key="$1" want="$2" yq -r \
     '[.rules[] | select(.[strenv(key)] == strenv(want))] | length' "$BASELINE/core.yaml"
 }
-claim README.md '15 `required`, 20 `recommended`' \
-  "15 20" "$(count_by severity required) $(count_by severity recommended)"
-claim README.md 'holds 35 stack-independent rules' \
-  "35" "$(yq -r '.rules | length' "$BASELINE/core.yaml")"
-declare -A CATEGORY_COUNTS=([docs]=8 [quality]=8 [agent]=3 [github]=16)
+claim README.md '16 `required`, 20 `recommended`' \
+  "16 20" "$(count_by severity required) $(count_by severity recommended)"
+claim README.md 'holds 36 stack-independent rules' \
+  "36" "$(yq -r '.rules | length' "$BASELINE/core.yaml")"
+declare -A CATEGORY_COUNTS=([docs]=8 [quality]=8 [agent]=4 [github]=16)
 for cat in "${!CATEGORY_COUNTS[@]}"; do
   want="${CATEGORY_COUNTS[$cat]}"
   assert_eq "[README.md] the $cat category still has $want rules" \
@@ -879,7 +972,7 @@ assert_eq "every guardable document has at least one registered claim" "" \
 # edit with a number attached, which a reviewer sees. Bump it when you add a
 # claim; if you are bumping it downward, say in the commit message why the
 # claim stopped being measurable.
-readonly REGISTERED_CLAIMS=39
+readonly REGISTERED_CLAIMS=48
 assert_eq "this file registers $REGISTERED_CLAIMS documented claims (bump this when you add one)" \
   "$REGISTERED_CLAIMS" "$(grep -cE '^claim +[A-Za-z0-9_./-]+' "$SELF")"
 

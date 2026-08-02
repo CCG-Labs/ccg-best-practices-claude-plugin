@@ -42,6 +42,17 @@ rules:
       A scaffolded README that still says TODO is worse than none: it looks
       documented to anyone scanning the repo list and answers nothing.
 
+  # `recommended`, and the severity is load-bearing rather than a shrug.
+  # docs.license is one of the four findings a freshly scaffolded repo rests
+  # on, and its remedy is `manual` on purpose: MIT is the CCG Labs default,
+  # but the client contract can say otherwise and picking one unattended
+  # answers a legal question on the user's behalf.
+  #
+  # Promoting it to `required` would break the headline claim, because no
+  # remedy here can ever satisfy it: an empty git repo plus one `ccg-apply`
+  # would stop leaving zero required failures the moment this rule blocked
+  # the exit gate. tests/baseline-core.test.sh asserts both the status and
+  # the severity for exactly that reason.
   - id: docs.license
     category: docs
     severity: recommended
@@ -184,15 +195,22 @@ rules:
       commit — and a leaked credential is caught only if something
       downstream happens to be watching for it.
 
-  # `recommended`, and the demotion follows quality.ci-workflow's. This
-  # rule's whole argument is about watching .github/workflows/, the shipped
-  # assets/core/dependabot.yml declares github-actions as its only ecosystem,
-  # and quality.ci-workflow — the rule that asks for a workflow to exist at
-  # all — is itself only `recommended`. So on a repo with no Actions, a
-  # `required` failure here demands a watcher with nothing in scope, and a
-  # scaffolded repo gets that config watching a directory that does not
-  # exist. Blocking CI on it is a claim this baseline cannot support until a
-  # per-stack manifest adds the ecosystem that would give it something to do.
+  # `recommended`. Half of the original demotion argument is now closed and
+  # half is not, so this note says which is which rather than being left to
+  # read as if nothing had changed.
+  #
+  # CLOSED: "a scaffolded repo gets a Dependabot config watching a directory
+  # that does not exist." It does not any more. quality.ci-workflow scaffolds
+  # assets/core/baseline.yml, so every repo this baseline applies to has
+  # .github/workflows/ and the github-actions ecosystem has something to
+  # watch on the day it is created.
+  #
+  # STILL OPEN: assets/core/dependabot.yml declares github-actions as its
+  # only ecosystem, and an AUDITED (rather than applied) repo with no
+  # workflows would take a CI-blocking failure for a watcher with nothing in
+  # scope. That is the case per-stack manifests close, by adding the npm and
+  # pip ecosystems that give this rule something to bite on regardless of
+  # whether the repo has Actions; it can be `required` there.
   - id: quality.dependabot
     category: quality
     severity: recommended
@@ -230,55 +248,90 @@ rules:
   # directory. Restricting to real workflow files at the top level fixes
   # all three false positives at once.
   #
-  # `recommended`, not `required`, and that is a deliberate demotion made
-  # while proving the baseline's headline claim: an empty directory plus one
-  # `ccg-apply` must leave zero required failures. This rule was the single
-  # thing standing between the baseline and that claim — `required` with a
-  # `manual` remedy is a rule the tool it ships with can never satisfy, so
-  # every repo scaffolded by this baseline would have exited 1 from the
-  # moment it was created.
+  # THE ASSERTION IS NARROWER THAN THE RULE ID SUGGESTS, AND THAT IS THE
+  # WHOLE DESIGN. This rule asks one question: does some workflow file run
+  # this repository's pre-commit hooks, on push and on pull_request? It does
+  # not ask whether the project's tests run in CI. A repository whose test
+  # suite is never executed by any workflow passes this rule. Anyone reading
+  # a green here as "my tests run" is worse off than someone who knows it is
+  # not being claimed, which is why the rationale says so out loud.
   #
-  # The alternative was to invent an `assets/core/` workflow and keep the
-  # rule required. That was rejected: the only CI a *stack-independent*
-  # manifest can honestly write is one that runs the scaffolded pre-commit
-  # hooks, which is not what this rule's rationale is about. Scaffolding it
-  # would have made a required rule permanently green on repos whose tests
-  # never run in CI — a silently-green required rule, the worst outcome
-  # available and the exact failure mode the rest of this file is written to
-  # avoid.
+  # The narrowing is what makes `required` honest. An earlier version asserted
+  # "a workflow exists" with a `manual` remedy, and had to be demoted to
+  # `recommended` to keep the baseline's headline claim (an empty git repo
+  # plus one `ccg-apply` leaves zero required failures) true: a required rule
+  # the tool it ships with cannot satisfy makes every scaffolded repo exit 1
+  # on the day it is created. The rejected alternative at the time was to
+  # invent a stack-independent `ci.yml` and keep the rule required, on the
+  # grounds that the only CI such a manifest can write is one that runs
+  # pre-commit — which would have made a required rule permanently green on
+  # repos whose tests never run.
   #
-  # Demoting costs less than it looks like it does. `required` means "exit 1,
-  # so this works as a CI gate" (see README.md), and this is the one rule for
-  # which that is close to circular: on a repo with no workflows there is no
-  # CI gate for a non-zero exit to block, and on a repo that has one the rule
-  # passes anyway. The finding is still reported, still carries its
-  # rationale, and still reaches /ccg:fix-repo. What is lost is only the
-  # non-zero exit on a hand-run audit of a CI-less repo.
+  # That objection was to the pairing, not to the workflow. Scaffolding the
+  # pre-commit workflow while STILL claiming "CI runs your tests" is the
+  # silently-green rule. Scaffolding it and narrowing the claim to what it
+  # actually does is not: .pre-commit-config.yaml is itself part of this
+  # baseline (gitleaks, check-yaml, check-json, the whitespace fixers), so a
+  # workflow that runs it is a real gate over a real quality bar, and it
+  # needs to know nothing about the project's language or test runner.
+  # "CI runs the tests" moves to the per-stack manifests, which know what the
+  # tests are. See references/quality.md.
   #
-  # The required version of this rule belongs in the per-stack manifests
-  # (baseline/stacks/<stack>.yaml, plan 3), which know what the tests are and
-  # can ship a ci.yml that runs them — a required rule with a working
-  # copy_asset remedy, which is what this one cannot be.
+  # Both triggers are required, not either. A pre-commit workflow wired to
+  # push only never sees a pull request from a fork, which is the one class
+  # of change that arrives from outside the team.
+  #
+  # `on:` survives `yq -o=json` as the string key "on" (measured, mikefarah
+  # v4). `.["true"]` is the fallback for a YAML 1.1 loader that would coerce
+  # it to a boolean, so this does not silently answer "no triggers" if the
+  # parser underneath ever changes.
+  #
+  # Comment lines are stripped before the pre-commit grep, for the same
+  # reason quality.actions-sha-pinned strips them: a commented-out step is
+  # not something GitHub will ever run, so it must not satisfy a required
+  # rule.
   - id: quality.ci-workflow
     category: quality
-    severity: recommended
+    severity: required
     check:
       type: command
       cmd: |
-        if ! find .github/workflows -maxdepth 1 -type f \
-          \( -name "*.yml" -o -name "*.yaml" \) 2>/dev/null | grep -q .; then
-          echo "No workflow file under .github/workflows/ — nothing runs lint or tests on push or pull request."
-          exit 1
+        scanned=""
+        while IFS= read -r -d '' f; do
+          scanned="$scanned $f"
+          json="$(yq -o=json -I=0 '.' "$f" 2>/dev/null)" || json=""
+          [ -n "$json" ] || continue
+          jq -e '(.on // .["true"]) as $t
+            | ($t | type) as $ty
+            | if $ty == "object" then ($t | has("push")) and ($t | has("pull_request"))
+              elif $ty == "array" then (($t | index("push")) != null) and (($t | index("pull_request")) != null)
+              else false end' <<<"$json" >/dev/null 2>&1 || continue
+          if sed 's/#.*//' "$f" | grep -qE "pre-commit run|pre-commit/action@"; then
+            exit 0
+          fi
+        done < <(find .github/workflows -maxdepth 1 -type f \
+          \( -name "*.yml" -o -name "*.yaml" \) -print0 2>/dev/null)
+        if [ -z "$scanned" ]; then
+          echo "No workflow file under .github/workflows/ — nothing runs this repository's pre-commit hooks on push or pull request."
+        else
+          echo "No workflow under .github/workflows/ runs pre-commit on both push and pull_request (looked at:$scanned)."
         fi
+        exit 1
     remedy:
-      type: manual
-      text: >-
-        Add a CI workflow under .github/workflows/ that runs this project's
-        lint and test suite on every push and pull request.
+      type: copy_asset
+      src: core/baseline.yml
+      dest: .github/workflows/baseline.yml
     rationale: >-
-      With no CI workflow at all, a broken build reaches main the moment
-      someone forgets to run tests locally, and nothing catches it before
-      the next person pulls.
+      This baseline scaffolds a set of pre-commit hooks — secret scanning,
+      YAML and JSON parsing, whitespace — and hooks only run for contributors
+      who installed them, which is nobody by default and no bot ever. A
+      workflow that runs them on push and on pull request is what turns that
+      config from a suggestion into a gate. What this asserts is exactly
+      that and no more: it does NOT assert that this project's tests, build,
+      or type checks run in CI. A repository whose test suite no workflow
+      ever executes passes this rule. "CI runs the tests" is a per-stack
+      required rule, because only a manifest that knows the stack knows what
+      the tests are.
 
   # A command check whose grep target is missing exits 2, and a leading `!`
   # inverts that to a pass — the exact failure mode that let a prior rule in
@@ -480,6 +533,39 @@ rules:
       the difference between a repo that is Claude-ready from commit #1 and
       one that is not.
 
+  # The third of this baseline's three placeholder-bearing assets, and the
+  # last one to be policed. agent.claude-md only checks the file exists, and
+  # assets/core/CLAUDE.md is a heading skeleton whose every section is a TODO
+  # comment — so a scaffolded repo scored green on the agent rule that exists
+  # to stop an agent re-deriving the project from scratch, holding a file
+  # that tells it precisely nothing.
+  #
+  # Coupled to assets/core/CLAUDE.md: the `<!-- TODO:` marker each section
+  # ships with must stay in that template, or this rule can never fail
+  # against a freshly scaffolded repo. Same shape, and the same reasons, as
+  # docs.readme-not-placeholder and docs.security-policy-configured: a
+  # command check rather than file_matches because there is no negation, and
+  # applies_when.path_exists because `grep` on a missing file exits 2, which
+  # a leading `!` would invert into a pass on the repo with no CLAUDE.md at
+  # all.
+  - id: agent.claude-md-not-placeholder
+    category: agent
+    severity: recommended
+    applies_when: {path_exists: CLAUDE.md}
+    check:
+      type: command
+      cmd: |
+        n="$(grep -cF "<!-- TODO:" CLAUDE.md || true)"
+        if [ "$n" -gt 0 ]; then
+          echo "CLAUDE.md still has $n unfilled TODO section(s) from the scaffolded template — an agent reading it learns nothing about this project."
+          exit 1
+        fi
+    rationale: >-
+      A CLAUDE.md of headings and TODO comments costs more than no CLAUDE.md
+      at all: every agent session reads it, finds nothing, and re-derives the
+      architecture from the source anyway, while the file's presence is what
+      stops anyone noticing the context was never written.
+
   - id: agent.settings-committed
     category: agent
     severity: recommended
@@ -488,7 +574,7 @@ rules:
       path: .claude/settings.json
     remedy:
       type: copy_asset
-      src: core/settings-fragment.json
+      src: core/settings.json
       dest: .claude/settings.json
     rationale: >-
       With no committed .claude/settings.json, every contributor's agent

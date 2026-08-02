@@ -1,6 +1,9 @@
+# `rev:` is a full commit SHA for the same reason assets/core/pre-commit-config.yaml
+# is — see the comment there and references/quality.md. This repository pins
+# its own hooks the way the baseline it ships tells everyone else to.
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
-    rev: v5.0.0
+    rev: cef0300fd0fc4d2a87a85fa2093c6b283ea36f4b # frozen: v5.0.0
     hooks:
       - id: end-of-file-fixer
       - id: trailing-whitespace
@@ -9,12 +12,12 @@ repos:
       - id: check-executables-have-shebangs
 
   - repo: https://github.com/shellcheck-py/shellcheck-py
-    rev: v0.10.0.1
+    rev: a23f6b85d0fdd5bb9d564e2579e678033debbdff # frozen: v0.10.0.1
     hooks:
       - id: shellcheck
 
   - repo: https://github.com/scop/pre-commit-shfmt
-    rev: v3.10.0-2
+    rev: d2cee4b6903c30e2b0bdafe30e583d3a6cda80db # frozen: v3.10.0-2
     hooks:
       - id: shfmt
         args: ["-d", "-i", "2", "-ci"]

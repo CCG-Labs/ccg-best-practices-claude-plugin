@@ -32,6 +32,10 @@ repo against it and `ccg-apply` fixes what it can.
   turns every `source` of it into an SC1091 that fails the lint step.
 - `bin/ccg-audit --offline --format text` — audit this repo against its own
   baseline; CI runs this ungated, so it must stay green.
+- `pre-commit run --all-files` — `.github/workflows/baseline.yml` runs this on
+  every push and pull request. That file is a byte-identical copy of
+  `assets/core/baseline.yml`, the asset `quality.ci-workflow` scaffolds, and a
+  test asserts it stays identical: edit the asset, then copy it across.
 
 ## Conventions
 

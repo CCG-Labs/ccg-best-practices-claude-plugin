@@ -83,6 +83,8 @@ assert_eq "docs.readme-not-placeholder skips on a bare repo" "skip" \
   "$(cached_status "$DATA/bare" docs.readme-not-placeholder)"
 assert_eq "docs.security-policy-configured skips on a bare repo" "skip" \
   "$(cached_status "$DATA/bare" docs.security-policy-configured)"
+assert_eq "agent.claude-md-not-placeholder skips on a bare repo" "skip" \
+  "$(cached_status "$DATA/bare" agent.claude-md-not-placeholder)"
 
 # ccg-apply must take a bare repo to green on every file-based docs rule.
 cp -r "$DATA/bare" "$WORK/applied"
@@ -100,24 +102,64 @@ assert_eq "the scaffolded README is flagged as a placeholder" "fail" \
   "$(cached_status "$WORK/applied" docs.readme-not-placeholder)"
 assert_eq "the scaffolded SECURITY.md is flagged as unconfigured" "fail" \
   "$(cached_status "$WORK/applied" docs.security-policy-configured)"
+# The third placeholder-bearing asset. assets/core/CLAUDE.md is nothing but
+# headings and TODO comments, and until this rule existed a scaffolded repo
+# scored green on agent.claude-md with a file that tells an agent nothing.
+assert_eq "the scaffolded CLAUDE.md is flagged as a placeholder" "fail" \
+  "$(cached_status "$WORK/applied" agent.claude-md-not-placeholder)"
 assert_eq "a real README is not flagged" "pass" \
   "$(cached_status "$DATA/compliant" docs.readme-not-placeholder)"
 assert_eq "a real SECURITY.md is not flagged" "pass" \
   "$(cached_status "$DATA/compliant" docs.security-policy-configured)"
+assert_eq "a real CLAUDE.md is not flagged" "pass" \
+  "$(cached_status "$DATA/compliant" agent.claude-md-not-placeholder)"
 
 echo "Testing core baseline — quality"
 
-# quality.ci-workflow notices the absence of any workflow at all. Its remedy
-# is `manual` — there is no stack-independent workflow this baseline could
-# honestly scaffold — so it is asserted on its own rather than folded into
-# FILE_RULE_IDS's apply loop, which asserts that applying does fix the rule.
-# It is also the reason this rule is `recommended`; see the severity note
-# above it in baseline/core.yaml and the end-to-end section at the bottom of
-# this file.
+# quality.ci-workflow's assertion is narrow on purpose: some workflow file
+# must run this repository's pre-commit hooks on BOTH push and pull_request.
+# That claim is stack-independent, so unlike "CI runs the tests" it can be
+# scaffolded, which is what lets the rule be `required`. It is asserted here
+# rather than folded into FILE_RULE_IDS because its check is a command, not a
+# file_exists. See references/quality.md for what it does and does not prove.
 assert_eq "quality.ci-workflow fails on a bare repo" "fail" \
   "$(cached_status "$DATA/bare" quality.ci-workflow)"
 assert_eq "quality.ci-workflow passes on the compliant fixture" "pass" \
   "$(cached_status "$DATA/compliant" quality.ci-workflow)"
+assert_eq "quality.ci-workflow passes after ccg-apply" "pass" \
+  "$(cached_status "$WORK/applied" quality.ci-workflow)"
+assert_eq "quality.ci-workflow is required, now that a remedy can satisfy it" "required" \
+  "$(yq -r '.rules[] | select(.id == "quality.ci-workflow") | .severity' "$BASELINE/core.yaml")"
+
+# The narrowing, measured in both directions, because a rule that passed on
+# any CI at all would be the old rule wearing a new rationale. A workflow that
+# runs a full test suite on both triggers but never runs pre-commit does not
+# satisfy it; neither does a pre-commit workflow wired to push only.
+assert_eq "quality.ci-workflow fails a workflow that runs tests but not pre-commit" "fail" \
+  "$(cached_status "$DATA/ci-tests-only" quality.ci-workflow)"
+assert_eq "quality.ci-workflow fails a pre-commit workflow that omits pull_request" "fail" \
+  "$(cached_status "$DATA/ci-precommit-push-only" quality.ci-workflow)"
+
+# The deliberate risk in restoring `required`: the remedy scaffolds a
+# workflow, and that immediately activates three other `required` rules
+# against an asset this suite cannot execute. A mistake in it is a red CI in
+# every client repo on the day it is scaffolded. The fixture is built by
+# copying the shipped asset rather than by hand, so it cannot drift from what
+# ccg-apply actually writes.
+asset_wf="$WORK/asset-workflow"
+mkdir -p "$asset_wf/.github/workflows"
+cp "$ASSETS/core/baseline.yml" "$asset_wf/.github/workflows/baseline.yml"
+for id in quality.ci-workflow quality.ci-permissions quality.actions-sha-pinned \
+  quality.no-static-aws-keys; do
+  assert_eq "$id passes against the shipped assets/core/baseline.yml" "pass" \
+    "$(cached_status "$asset_wf" "$id")"
+done
+
+# ...and this repository complies with its own required rule by applying that
+# remedy, not by exempting itself. Byte-identical, so an edit to the asset
+# that would break a client repo breaks this repo's CI in the same push.
+assert_eq "this repo ships the shipped asset as its own baseline workflow" "" \
+  "$(diff "$ASSETS/core/baseline.yml" "$SCRIPT_DIR/../.github/workflows/baseline.yml" || echo differs)"
 
 # The three negative CI rules are gated on applies_when.path_exists, so a
 # repo with no .github/workflows at all must skip them rather than report a
@@ -449,22 +491,34 @@ assert_eq "every remaining failure has no automatic remedy (remaining: ${unfixed
 assert_eq "no rule errors on a scaffolded repo" "" \
   "$(jq -r '[.results[] | select(.status == "error") | .id] | join(", ")' <<<"$report")"
 
-# Three rules fail on a freshly scaffolded repo by design, and every one of
-# them stays out of the exit gate only because it is `recommended`. Asserting
-# the severity, not just the status, is the point: promoting any of these to
-# `required` would break the claim above, and the failure message should say
-# which rule did it rather than leaving a bare "expected 0, got 1".
+# The resting state: four rules fail on a freshly scaffolded repo by design,
+# and every one of them stays out of the exit gate only because it is
+# `recommended`. Asserting the severity, not just the status, is the point:
+# promoting any of these to `required` would break the claim above, and the
+# failure message should say which rule did it rather than leaving a bare
+# "expected 0, got 1".
 #
-#   docs.readme-not-placeholder    assets/core/README.md ships the TODO line
+#   docs.license                     the choice of licence is not a machine's
+#   docs.readme-not-placeholder      assets/core/README.md ships the TODO line
 #   docs.security-policy-configured  assets/core/SECURITY.md ships REPO_NAME
-#   quality.ci-workflow            no stack-independent workflow to scaffold
+#   agent.claude-md-not-placeholder  assets/core/CLAUDE.md is all TODO comments
 #
-# The first two are the templates telling the user to finish the job;
-# copy_asset cannot interpolate a project description or a repo name. The
-# third is a demotion this end-to-end proof forced — see the severity note
-# above the rule in baseline/core.yaml for why scaffolding a workflow to keep
-# it `required` would have been worse.
-for id in docs.readme-not-placeholder docs.security-policy-configured quality.ci-workflow; do
+# Three of the four are templates telling the user to finish the job;
+# copy_asset cannot interpolate a project description, a repo name, or an
+# architecture summary. docs.license is the one with a `manual` remedy: MIT is
+# the CCG Labs default but the client contract can say otherwise, so writing
+# one unattended would answer a legal question on the user's behalf.
+#
+# The set is asserted whole, not just rule by rule, because a rule dropping
+# OUT of it is as much a regression as one joining: quality.ci-workflow left
+# this list when its assertion was narrowed to something ccg-apply can
+# satisfy, and nothing but an exhaustive comparison would have noticed if it
+# had silently stayed.
+readonly RESTING_FINDINGS="agent.claude-md-not-placeholder docs.license docs.readme-not-placeholder docs.security-policy-configured"
+assert_eq "a scaffolded repo rests on exactly the four findings a machine cannot close" \
+  "$RESTING_FINDINGS" \
+  "$(jq -r '[.results[] | select(.status == "fail") | .id] | sort | join(" ")' <<<"$report")"
+for id in $RESTING_FINDINGS; do
   assert_eq "$id fails on a freshly scaffolded repo, by design" "fail" \
     "$(jq -r --arg id "$id" '.results[] | select(.id == $id) | .status' <<<"$report")"
   assert_eq "$id is recommended, so failing by design cannot break the exit gate" "recommended" \
