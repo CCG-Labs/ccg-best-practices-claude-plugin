@@ -276,6 +276,8 @@ uv run --no-sync pre-commit run --all-files
 uv tool run pre-commit run --all-files
 pipx run --spec pre-commit pre-commit run --all-files
 uvx --from pre-commit pre-commit run --all-files
+pipx run --spec pre-commit==3.7.1 pre-commit run --all-files
+uvx --from pre-commit@3.7.1 pre-commit run --all-files
 SKIP=no-commit-to-branch pre-commit run --all-files
 SKIP=a,b PRE_COMMIT_COLOR=never pre-commit run --all-files
 SKIP=no-commit-to-branch uv run pre-commit run --all-files
@@ -308,6 +310,19 @@ poetry run echo pre-commit run
 FOO=bar make lint
 FOO=bar poetry run make lint
 FOO=bar echo pre-commit run
+uv run --frozen echo pre-commit run
+poetry run --no-root echo pre-commit run
+poetry run --no-root just pre-commit run
+uv run --frozen make pre-commit run
+uv run --frozen make lint pre-commit run
+pipx run --spec pre-commit pre-commit pre-commit run
+npm run pre-commit run
+tox run pre-commit run
+.venv/bin/pre-commit run --all-files
+bash -c "pre-commit run --all-files"
+git ls-files | xargs pre-commit run --files
+if true; then pre-commit run --all-files; fi
+SKIP="a b" pre-commit run --all-files
 SPELLINGS
 
 # Accepted, and the reason the documentation has to say so: this rule asserts

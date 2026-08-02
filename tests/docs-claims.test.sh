@@ -216,15 +216,27 @@ claim references/quality.md '| `python -m pre_commit run …` (`python3`, `py`) 
 
 # Option tolerance between the runner and the command, and the criterion it
 # must not break, in one expectation because the two halves only mean
-# something together. `uv run --frozen` is the ordinary CI spelling and used
-# to measure `fail`; `poetry run --no-root make lint` must keep failing, or
-# the tolerance has quietly turned the whitelist into "any wrapper, any
-# argument".
+# something together.
+#
+# The rejection is chosen to DISCRIMINATE, which the first version of this
+# claim did not: it measured `poetry run --no-root make lint`, which fails
+# with or without a loose value slot because it never names pre-commit at all,
+# so the claim was green throughout the window in which the sentence it
+# registers was false. `uv run --frozen echo pre-commit run` is the shape that
+# was actually wrongly accepted.
 opt_accepted="$(ci_step_repo opt-accepted '- run: uv run --frozen pre-commit run --all-files')"
-opt_rejected="$(ci_step_repo opt-rejected '- run: poetry run --no-root make lint')"
-claim references/quality.md '| …and that runner may carry its own options first, with or without values |' \
-  "pass fail" \
-  "$(status_of "$opt_accepted" quality.ci-workflow) $(status_of "$opt_rejected" quality.ci-workflow)"
+opt_spec_accepted="$(ci_step_repo opt-spec '- run: pipx run --spec pre-commit pre-commit run --all-files')"
+opt_rejected="$(ci_step_repo opt-rejected '- run: uv run --frozen echo pre-commit run')"
+claim references/quality.md '| …and that runner may carry its own options first — and an option'"'"'s value, **which must itself name pre-commit** |' \
+  "pass pass fail" \
+  "$(status_of "$opt_accepted" quality.ci-workflow) $(status_of "$opt_spec_accepted" quality.ci-workflow) $(status_of "$opt_rejected" quality.ci-workflow)"
+
+# The criterion itself, stated structurally because the previous wording was
+# measurably false. A target runner behind one option token is the shape that
+# broke it.
+crit_target="$(ci_step_repo crit-target '- run: poetry run --no-root just pre-commit run')"
+claim references/quality.md '**No slot accepts an arbitrary' \
+  "fail" "$(status_of "$crit_target" quality.ci-workflow)"
 
 # The environment prefix, same shape and same discipline. `SKIP=…` is
 # pre-commit's own documented way to skip a hook in CI, so leaving it red
@@ -239,13 +251,18 @@ claim references/quality.md '| …and any of the above may carry a leading `NAME
   "pass fail" \
   "$(status_of "$env_accepted" quality.ci-workflow) $(status_of "$env_rejected" quality.ci-workflow)"
 
-# And the sentence that generalises both widenings, because it is the lesson
-# rather than the rule: a regex that accepts more cannot be caught by cases
-# already rejected for an unrelated reason. Measured on the two controls that
-# exist for exactly that purpose.
+# And the sentence that generalises the widenings, because it is the lesson
+# rather than the rule. Measured on the three controls that DEMONSTRATE it —
+# each contains the words its widening would newly admit, which is the whole
+# point of the sentence and exactly what the first version of this claim got
+# wrong by measuring a control that could not discriminate.
+ctl_optvalue="$(ci_step_repo ctl-optvalue '- run: poetry run echo pre-commit run')"
+ctl_repeat="$(ci_step_repo ctl-repeat \
+  '- run: pipx run --spec pre-commit pre-commit pre-commit run')"
+ctl_wrapper="$(ci_step_repo ctl-wrapper '- run: npm run pre-commit run')"
 claim references/quality.md '**Each widening needs its own negative control to be testable at all**, and' \
-  "fail fail" \
-  "$(status_of "$opt_rejected" quality.ci-workflow) $(status_of "$env_rejected" quality.ci-workflow)"
+  "fail fail fail fail" \
+  "$(status_of "$ctl_optvalue" quality.ci-workflow) $(status_of "$ctl_repeat" quality.ci-workflow) $(status_of "$ctl_wrapper" quality.ci-workflow) $(status_of "$env_rejected" quality.ci-workflow)"
 
 # The residuals, split by DIRECTION, because a documented gap that passes and
 # a documented gap that fails are different problems for whoever reads the
@@ -1097,7 +1114,7 @@ assert_eq "every guardable document has at least one registered claim" "" \
 # edit with a number attached, which a reviewer sees. Bump it when you add a
 # claim; if you are bumping it downward, say in the commit message why the
 # claim stopped being measurable.
-readonly REGISTERED_CLAIMS=58
+readonly REGISTERED_CLAIMS=59
 assert_eq "this file registers $REGISTERED_CLAIMS documented claims (bump this when you add one)" \
   "$REGISTERED_CLAIMS" "$(grep -cE '^claim +[A-Za-z0-9_./-]+' "$SELF")"
 
