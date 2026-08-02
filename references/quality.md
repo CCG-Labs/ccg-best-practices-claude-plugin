@@ -166,19 +166,33 @@ regex happened to admit:
 | `python -m pre_commit run …` (`python3`, `py`) | a `pip install` does not always put the console script on PATH — a `--user` install, some CI images. Note the module is `pre_commit` with an **underscore** while the command is `pre-commit` with a **hyphen**: one pattern does not cover both by accident, and the module form used to fail this `required` rule on repositories that genuinely ran the hooks |
 | one leading runner out of `uv run`, `uv tool run`, `uvx`, `poetry run`, `pipenv run`, `pipx run`, `pdm run`, `hatch run`, `rye run` | the wrapper's next **non-option** argument is the command, so the workflow text still names `pre-commit` |
 | …and that runner may carry its own options first, with or without values | `uv run --frozen pre-commit run` is the ordinary CI spelling — `--frozen` skips re-locking — and `pipx run --spec pre-commit pre-commit run` needs the value form. Without option tolerance every one of those measured `fail`, which is a CI-blocking red on a standard idiom |
+| …and any of the above may carry a leading `NAME=value` environment prefix, or the `env NAME=value …` spelling | `SKIP=no-commit-to-branch pre-commit run --all-files` is **pre-commit's own documented way** to skip a hook in CI. Leaving it red would fail a repository for following upstream's instructions. `env …` is accepted because it fell out of the same pattern for one optional group; a quoted value containing a space (`SKIP="a b" …`) does not, and is listed as unrecognised below |
 
-The criterion in that third row is the whole rule for extending the list, and
+The criterion in the third row is the whole rule for extending the list, and
 it is what excludes `make lint`, `npm run pre-commit`, `tox -e lint`,
 `nox -s pre-commit` and `just pre-commit`: those name a **target**, and a
 target's name says nothing about what it runs. Accepting them would be the
 `name: pre-commit run` false green all over again. Adding a genuine runner is
 a one-token edit to an explicit list plus a line in the spelling matrix.
 
-The option tolerance is written to preserve that criterion rather than to
-relax it: a value is only ever consumed *after* an option token, so
-`poetry run --no-root make lint`, `pipx run --spec pre-commit make lint` and
-`uv run --frozen make lint` all still fail, and all three are in the matrix
-as rejections.
+Both tolerances are written to preserve that criterion rather than to relax
+it. An assignment must contain `=`, and an option's value is only ever
+consumed *after* a token starting with `-`, so neither group can swallow a
+plain word: `poetry run --no-root make lint`,
+`pipx run --spec pre-commit make lint`, `uv run --frozen make lint`,
+`FOO=bar make lint` and `FOO=bar poetry run make lint` all still fail, and all
+five are in the matrix as rejections.
+
+**Each widening needs its own negative control to be testable at all**, and
+this is worth stating rather than rediscovering. A regex that starts
+accepting *more* cannot be caught by cases that were already rejected for an
+unrelated reason — widening the runner's option group to swallow any token
+was a **silent no-op** against the whole suite until
+`poetry run echo pre-commit run` was added, because none of the existing
+rejections contained the words at all. The env prefix carries
+`FOO=bar echo pre-commit run` for exactly the same reason. It is the same
+class of hole as a documented spelling with no matrix case: the assertion
+exists, it just cannot fail.
 
 `tests/baseline-core.test.sh` runs this rule's own `cmd`, straight out of the
 manifest, over every spelling named in this section, accepted and rejected
@@ -237,12 +251,13 @@ that really does run the hooks gets a CI-blocking red.
   satisfies the rule in its own right. Both are one-line changes, and both
   leave the workflow doing what it already did.
 - **An unrecognised invocation.** A wrapper outside the accepted list, or a
-  shape this pattern does not model at all: an environment-variable prefix
-  (`SKIP=flake8 pre-commit run --all-files`), a path-qualified command
-  (`.venv/bin/pre-commit run`), `bash -c '…'`, `xargs`, or a
-  `if …; then pre-commit run; fi` guard. All of these are pre-existing —
-  none was introduced by the runner whitelist — and all are recorded here for
-  a later deliberate decision rather than chased piecemeal. The fix for a
+  shape this pattern does not model at all: a path-qualified command
+  (`.venv/bin/pre-commit run`), `bash -c '…'`, `xargs`, a
+  `if …; then pre-commit run; fi` guard, or an assignment whose value is
+  quoted and contains a space (`SKIP="a b" pre-commit run` — a value stops at
+  the first space). All of these are pre-existing — none was introduced by
+  the runner whitelist or the environment prefix — and all are recorded here
+  for a later deliberate decision rather than chased piecemeal. The fix for a
   missing runner is to add it to the list with a case in the spelling matrix;
   the fix for the other shapes is a step that names the command plainly.
   **No fixture** — pinned by the rejected half of the spelling matrix.

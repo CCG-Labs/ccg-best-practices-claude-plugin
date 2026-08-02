@@ -226,6 +226,27 @@ claim references/quality.md '| …and that runner may carry its own options firs
   "pass fail" \
   "$(status_of "$opt_accepted" quality.ci-workflow) $(status_of "$opt_rejected" quality.ci-workflow)"
 
+# The environment prefix, same shape and same discipline. `SKIP=…` is
+# pre-commit's own documented way to skip a hook in CI, so leaving it red
+# failed a repository for following upstream's instructions. The rejection is
+# the load-bearing half: an assignment must contain `=`, so the prefix cannot
+# swallow a plain word, and `FOO=bar echo pre-commit run` is the control that
+# would catch it if it ever could.
+env_accepted="$(ci_step_repo env-accepted \
+  '- run: SKIP=no-commit-to-branch pre-commit run --all-files')"
+env_rejected="$(ci_step_repo env-rejected '- run: FOO=bar echo pre-commit run')"
+claim references/quality.md '| …and any of the above may carry a leading `NAME=value` environment prefix, or the `env NAME=value …` spelling |' \
+  "pass fail" \
+  "$(status_of "$env_accepted" quality.ci-workflow) $(status_of "$env_rejected" quality.ci-workflow)"
+
+# And the sentence that generalises both widenings, because it is the lesson
+# rather than the rule: a regex that accepts more cannot be caught by cases
+# already rejected for an unrelated reason. Measured on the two controls that
+# exist for exactly that purpose.
+claim references/quality.md '**Each widening needs its own negative control to be testable at all**, and' \
+  "fail fail" \
+  "$(status_of "$opt_rejected" quality.ci-workflow) $(status_of "$env_rejected" quality.ci-workflow)"
+
 # The residuals, split by DIRECTION, because a documented gap that passes and
 # a documented gap that fails are different problems for whoever reads the
 # report. Both halves measured; the header of each half is the registered
@@ -1076,7 +1097,7 @@ assert_eq "every guardable document has at least one registered claim" "" \
 # edit with a number attached, which a reviewer sees. Bump it when you add a
 # claim; if you are bumping it downward, say in the commit message why the
 # claim stopped being measurable.
-readonly REGISTERED_CLAIMS=56
+readonly REGISTERED_CLAIMS=58
 assert_eq "this file registers $REGISTERED_CLAIMS documented claims (bump this when you add one)" \
   "$REGISTERED_CLAIMS" "$(grep -cE '^claim +[A-Za-z0-9_./-]+' "$SELF")"
 

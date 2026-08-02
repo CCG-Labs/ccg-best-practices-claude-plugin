@@ -276,6 +276,11 @@ uv run --no-sync pre-commit run --all-files
 uv tool run pre-commit run --all-files
 pipx run --spec pre-commit pre-commit run --all-files
 uvx --from pre-commit pre-commit run --all-files
+SKIP=no-commit-to-branch pre-commit run --all-files
+SKIP=a,b PRE_COMMIT_COLOR=never pre-commit run --all-files
+SKIP=no-commit-to-branch uv run pre-commit run --all-files
+env SKIP=no-commit-to-branch pre-commit run --all-files
+env SKIP=x python3 -m pre_commit run --all-files
 SPELLINGS
 
 # Rejected, each for a stated reason. The target runners (make, npm, tox,
@@ -300,6 +305,9 @@ uv run --frozen make lint
 pipx run --spec pre-commit make lint
 poetry run --no-root make lint
 poetry run echo pre-commit run
+FOO=bar make lint
+FOO=bar poetry run make lint
+FOO=bar echo pre-commit run
 SPELLINGS
 
 # Accepted, and the reason the documentation has to say so: this rule asserts

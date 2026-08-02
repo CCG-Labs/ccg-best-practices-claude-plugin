@@ -324,16 +324,30 @@ rules:
   # `pdm run`, `hatch run`, `rye run` — each of which may carry its own
   # options first, with or without values: `uv run --frozen pre-commit run`
   # is the ordinary CI spelling (it skips re-locking), and
-  # `pipx run --spec pre-commit pre-commit run` needs the value form.
+  # `pipx run --spec pre-commit pre-commit run` needs the value form. Any of
+  # those, with or without a wrapper, may carry a leading environment-variable
+  # prefix: `SKIP=no-commit-to-branch pre-commit run --all-files` is
+  # pre-commit's own documented way to skip a hook in CI, and the
+  # `env NAME=value ...` spelling is accepted alongside it because it fell out
+  # of the same pattern for one optional group.
   #
   # The criterion for the list is that the wrapper's next NON-OPTION argument
-  # IS the command, so the workflow text still names pre-commit. The option
-  # tolerance is written to preserve exactly that: an option's value is only
-  # consumed after an option token, so `poetry run --no-root make lint` and
-  # `pipx run --spec pre-commit make lint` still fail. make, npm run, tox -e,
+  # IS the command, so the workflow text still names pre-commit. Both
+  # tolerances are written to preserve exactly that — an assignment must
+  # contain `=`, and an option's value is only consumed after an option token,
+  # so neither can swallow a plain word. `poetry run --no-root make lint`,
+  # `pipx run --spec pre-commit make lint`, `FOO=bar make lint` and
+  # `FOO=bar poetry run make lint` all still fail. make, npm run, tox -e,
   # nox -s and just name a TARGET rather than a command, and a target's name
   # says nothing about what it runs — accepting them would be the
   # `name: pre-commit run` false green again.
+  #
+  # Each widening needs its own NEGATIVE control to be testable at all. A
+  # regex that accepts more cannot be caught by cases that were already
+  # rejected for an unrelated reason: widening the runner's option group to
+  # swallow any token was a silent no-op until
+  # `poetry run echo pre-commit run` was added, and the env prefix carries
+  # `FOO=bar echo pre-commit run` for the same reason.
   #
   # tests/baseline-core.test.sh runs this rule's own cmd over every spelling
   # named above, accepted and rejected alike, one case each. Keep that in
@@ -369,10 +383,11 @@ rules:
   #       direct pre-commit step, or to give the callee its own
   #       push/pull_request triggers. Fixture: ci-precommit-reusable-caller.
   #     an unrecognised invocation  A wrapper outside the list above, or a
-  #       shape this pattern does not model — an env-var prefix
-  #       (`SKIP=x pre-commit run`), a path-qualified command
+  #       shape this pattern does not model — a path-qualified command
   #       (`.venv/bin/pre-commit run`), `bash -c`, `xargs`, or an `if ...;
-  #       then` guard. All pre-existing and all recorded for a later
+  #       then` guard. Also a quoted assignment value containing a space
+  #       (`SKIP="a b" pre-commit run`), since an assignment's value stops at
+  #       the first space. All pre-existing and all recorded for a later
   #       deliberate decision. Pinned by the rejected half of the spelling
   #       matrix, not a fixture.
   - id: quality.ci-workflow
@@ -383,14 +398,24 @@ rules:
       cmd: |
         # The invocation, in command position. `anchor` is what keeps
         # `echo "... add pre-commit run someday"` out: the words must start a
-        # command, not sit inside an argument. `runner` is an explicit list of
-        # wrappers whose next argument IS the command, so the workflow text
-        # still names pre-commit itself — make/npm/tox/nox name a target
-        # instead, and a target's name says nothing about what it runs.
-        # `invoke` covers both spellings: the console script `pre-commit`
-        # (hyphen) and the module `pre_commit` (underscore), which is not the
-        # same string and does not come along for free.
+        # command, not sit inside an argument. `envs` allows a leading
+        # NAME=value prefix (and the `env NAME=value` spelling), because
+        # `SKIP=no-commit-to-branch pre-commit run` is pre-commit's own
+        # documented way to skip a hook in CI. `runner` is an explicit list of
+        # wrappers whose next NON-OPTION argument IS the command, so the
+        # workflow text still names pre-commit itself — make/npm/tox/nox name
+        # a target instead, and a target's name says nothing about what it
+        # runs. `invoke` covers both spellings: the console script
+        # `pre-commit` (hyphen) and the module `pre_commit` (underscore),
+        # which is not the same string and does not come along for free.
+        #
+        # `envs` and the runner's option group are both written so they can
+        # only consume what they are for: an assignment must contain `=`, and
+        # an option's value is only taken after a token starting with `-`.
+        # Neither can swallow a plain word, which is what keeps
+        # `FOO=bar make lint` and `poetry run echo pre-commit run` failing.
         anchor='(^|[;&|(])[[:space:]]*'
+        envs='(env[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*[[:space:]]+)*'
         runner='((uv[[:space:]]+tool|uv|poetry|pipenv|pipx|pdm|hatch|rye)[[:space:]]+run|uvx)(([[:space:]]+-[^[:space:]]+)([[:space:]]+[^-[:space:]][^[:space:]]*)?)*[[:space:]]+'
         invoke='(pre-commit|(python3?|py)[[:space:]]+-m[[:space:]]+pre_commit)[[:space:]]+run([^A-Za-z0-9_-]|$)'
         action="^[[:space:]]*[\"']?pre-commit/action@"
@@ -414,7 +439,7 @@ rules:
               | select((.if | literal_false) | not)
               | ((.run? // ""), (.uses? // ""))
             ] | .[]' <<<"$json" 2>/dev/null |
-            grep -qE "$anchor($runner)?$invoke|$action"; then
+            grep -qE "$anchor$envs($runner)?$invoke|$action"; then
             exit 0
           fi
         done < <(find .github/workflows -maxdepth 1 -type f \
