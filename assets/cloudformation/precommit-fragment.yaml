@@ -1,0 +1,42 @@
+# Merged into the target repo's .pre-commit-config.yaml by
+# cfn.precommit-hook, with strategy append_unique over .repos keyed on `repo`
+# and `subkeys: {hooks: id}`. A `repo: local` block the target already has —
+# the bash stack's, or the repository's own — is merged INTO, hook by hook,
+# rather than skipped. If no such file exists yet, this fragment IS the file.
+#
+# `files:` COVERS THE TWO CONVENTIONAL TEMPLATE DIRECTORIES AND NOTHING ELSE,
+# and a repository that keeps its templates anywhere else must widen it. The
+# two names are `detect_stacks`' own, so a repository detected by directory is
+# scoped correctly on day one. A repository detected by an
+# AWSTemplateFormatVersion key somewhere else is not, and its hook will match
+# no file at all — which pre-commit reports as a skip, not a failure. That
+# residual is why cfn.precommit-hook asserts a scope EXISTS rather than
+# asserting this exact regex; see references/cloudformation.md.
+#
+# The alternative — scoping to `\.(yaml|yml)$` — is worse than a narrow
+# default: it hands .github/workflows/*.yml and .pre-commit-config.yaml itself
+# to cfn-lint, which rejects them for having no Resources section, and the
+# usual fix for a hook that fails on unrelated files is to delete the hook.
+#
+# `exclude:` is here for the repository that widens `files:` later:
+# testdata/cfn/bad.yaml is designed to fail both tools, so an unexcluded sweep
+# would fail the commit that adds the self-test's own fixtures.
+#
+# NO `require_serial`, unlike the bash stack's hook, and the difference is
+# measured rather than stylistic. That flag is there because ShellCheck
+# resolves a `source` only against files it was handed, so a partitioned file
+# list produces SC1091 on scripts with nothing wrong with them. cfn-lint
+# resolves no cross-file reference: a local nested-stack TemplateURL raises
+# W3002 whether or not the child template is in the same invocation, and
+# running the three testdata templates split one per invocation yields exactly
+# the verdicts the single whole-list invocation does. cfn-nag is per-file by
+# construction — `--input-path` takes one path.
+repos:
+  - repo: local
+    hooks:
+      - id: lint-cfn
+        name: lint-cfn (cfn-lint, cfn-nag)
+        entry: scripts/ci/lint-cfn.sh
+        language: script
+        files: ^(cloudformation|infrastructure)/.*\.(yaml|yml)$
+        exclude: (^|/)testdata/

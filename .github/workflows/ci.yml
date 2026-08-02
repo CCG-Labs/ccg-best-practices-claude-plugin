@@ -45,19 +45,24 @@ jobs:
           echo "${SHFMT_SHA256}  /tmp/shfmt" | sha256sum -c -
           sudo install -m 0755 /tmp/shfmt /usr/local/bin/shfmt
 
-      # scripts/ci/ and assets/bash/ are listed without a testdata/ component
-      # on purpose: both hold the linter and its self-test, and neither glob
-      # reaches the deliberately-broken fixtures beside them. The bash
-      # stack's own workflow (.github/workflows/bash-lint.yml) lints the same
-      # files with the full four-tool pipeline; this step is the fast one
-      # that also covers bin/ccg-audit and bin/ccg-apply, which carry no .sh
-      # extension and so are invisible to `git ls-files '*.sh'`.
+      # scripts/ci/ and assets/*/ are listed without a testdata/ component on
+      # purpose: they hold the linters and their self-tests, and neither glob
+      # reaches the deliberately-broken fixtures beside them. `assets/*/*.sh`
+      # rather than `assets/bash/*.sh` so that a stack shipping shell joins
+      # this step on the commit that adds it — the CloudFormation stack ships
+      # assets/cloudformation/lint-cfn.sh and its self-test, and a scaffolded
+      # CloudFormation repository is a Bash repository the moment they land,
+      # so they are held to the same bar. The bash stack's own workflow
+      # (.github/workflows/bash-lint.yml) lints the same files with the full
+      # four-tool pipeline; this step is the fast one that also covers
+      # bin/ccg-audit and bin/ccg-apply, which carry no .sh extension and so
+      # are invisible to `git ls-files '*.sh'`.
       - name: Lint shell
         run: |
           shellcheck bin/ccg-audit bin/ccg-apply bin/lib/*.sh tests/*.sh tests/lib/*.sh \
-            scripts/ci/*.sh assets/bash/*.sh
+            scripts/ci/*.sh assets/*/*.sh
           shfmt -d -i 2 -ci bin/ccg-audit bin/ccg-apply bin/lib/*.sh tests/*.sh tests/lib/*.sh \
-            scripts/ci/*.sh assets/bash/*.sh
+            scripts/ci/*.sh assets/*/*.sh
 
       - name: Run tests
         run: bash tests/run-all.sh

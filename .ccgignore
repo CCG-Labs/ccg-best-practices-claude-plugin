@@ -6,3 +6,15 @@
 # does not itself use. Without this entry the engine reports this repo as a
 # CloudFormation repo and its own CI self-audit demands cfn-lint config.
 tests/testdata
+
+# The same thing one directory over. assets/cloudformation/testdata/cfn holds
+# the four templates the scaffolded self-test lints — one of them designed to
+# be rejected by both cfn-lint and cfn-nag — and they carry
+# AWSTemplateFormatVersion because that is what makes them templates. They are
+# payload this plugin ships to other repositories, not infrastructure this one
+# deploys, and without this entry detect_stacks reports `cloudformation` here
+# and the CI self-audit demands a .cfnlintrc for a repository with no stack.
+#
+# Deliberately narrow: assets/cloudformation/lint-cfn.sh stays visible, so the
+# bash stack still lints the shell this stack ships.
+assets/cloudformation/testdata

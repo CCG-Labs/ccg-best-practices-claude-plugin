@@ -557,7 +557,15 @@ claim baseline/SCHEMA.md 'detail: "exit 1, want 0: "' \
 #               `command` rules were never loaded here, let alone driven to a
 #               verdict — the whole stack manifest was outside the guard.
 #
-# Those six reach every `command` rule that can produce a verdict in an
+#
+#   cfn-bare    a repo detect_stacks reports as `cloudformation` — one
+#               template under cloudformation/ and nothing else. Same story
+#               one stack over: baseline/stacks/cloudformation.yaml's two
+#               `command` rules were outside the guard until a fixture loaded
+#               that manifest, and the coverage assertion below said so by
+#               name on the commit that added the manifest.
+#
+# Those seven reach every `command` rule that can produce a verdict in an
 # offline suite. The remaining three are the branch rules, gated on
 # `online: true`, and the coverage assertion below derives its expectation
 # from EVERY manifest rather than listing them, so a new `command` rule that
@@ -585,7 +593,8 @@ git -C "$bare_detail_gitonly" init -q
 
 bare_detail_reached=""
 for fixture in "$DATA/bad-ci" "$DATA/bare" "$DATA/ci-tests-only" \
-  "$bare_detail_scaffolded" "$bare_detail_gitonly" "$bare_detail_bash"; do
+  "$bare_detail_scaffolded" "$bare_detail_gitonly" "$bare_detail_bash" \
+  "$DATA/cfn-bare"; do
   bare_detail_report="$(cached_audit "$fixture")"
   assert_eq "no shipped rule reports a bare '$BARE_DETAIL' on the $(basename "$fixture") fixture" "" \
     "$(jq -r --arg d "$BARE_DETAIL" \
@@ -605,7 +614,7 @@ yq -r '.rules[] | select(.check.type == "command" and .applies_when.online != tr
   "${MANIFESTS[@]}" | grep -v '^---$' | sort >"$OFFLINE_COMMAND_IDS"
 bare_detail_covered="$(printf '%s' "$bare_detail_reached" | sort -u |
   grep -Fxf "$OFFLINE_COMMAND_IDS" | tr '\n' ' ')" || true
-assert_eq "every command rule that can fail offline is driven to a fail by one of those six fixtures" \
+assert_eq "every command rule that can fail offline is driven to a fail by one of those seven fixtures" \
   "$(tr '\n' ' ' <"$OFFLINE_COMMAND_IDS")" "$bare_detail_covered"
 
 echo "Testing documented claims — the resting state after one ccg-apply"
@@ -1498,6 +1507,398 @@ claim references/bash.md '**Dropping `key` is still not the workaround**' \
   "1 0 same" \
   "$keyless_rc $(yq '[.repos[] | select(.repo == "local")] | length' "$keyless/.pre-commit-config.yaml") $(cmp -s "$keyless/orig" "$keyless/.pre-commit-config.yaml" && echo same || echo differs)"
 
+echo "Testing documented claims — the cloudformation stack"
+
+# Every sentence below is one references/cloudformation.md states about
+# behaviour. The stack's own fixture assertions live in
+# tests/baseline-cloudformation.test.sh; what is registered here is the PROSE.
+readonly CFN_MANIFEST="$BASELINE/stacks/cloudformation.yaml"
+
+# A cloudformation repo built at run time, so the shape each claim is about is
+# visible at the assertion rather than three directories away. The directory
+# name is what detect_stacks keys on, so these carry no shell script and load
+# no other stack's manifest.
+cfn_repo() {
+  local dir="$WORK/cfnclaim-$1"
+  mkdir -p "$dir/cloudformation"
+  printf 'AWSTemplateFormatVersion: %s\nResources:\n  Q:\n    Type: AWS::SQS::Queue\n' \
+    "'2010-09-09'" >"$dir/cloudformation/vpc.yaml"
+  printf '%s' "$dir"
+}
+
+# The severity split. Four decidable rules are required; the one ccg-apply
+# cannot satisfy and the one that is a human judgement are not.
+claim references/cloudformation.md 'The house rule the bash stack paid eight commits to learn, applied unchanged.' \
+  "required required required required recommended recommended" \
+  "$(severity_of cfn.lint-script) $(severity_of cfn.lintrc) $(severity_of cfn.precommit-hook) $(severity_of cfn.ci-job) $(severity_of cfn.lint-script-self-test) $(severity_of cfn.nag-suppressions-justified)"
+
+# THE PLACEHOLDER DECISION. The sentence says there is no companion rule; the
+# measurement is that the unedited shipped file scores green and that
+# cfn.lintrc is the only rule in the manifest that looks at the file at all.
+cfn_shipped="$(cfn_repo shipped-lintrc)"
+cp "$ROOT/assets/cloudformation/cfnlintrc" "$cfn_shipped/.cfnlintrc"
+claim references/cloudformation.md 'no companion rule is added, deliberately.' \
+  "pass cfn.lintrc" \
+  "$(status_of "$cfn_shipped" cfn.lintrc) $(yq -r '[.rules[] | select(.id | test("lintrc")) | .id] | join(",")' "$CFN_MANIFEST")"
+
+# ...and both halves of what cfn.lintrc DOES assert, in one expectation: a
+# region list is a list with something in it. The scalar is the discriminating
+# member — it looks configured to any line-oriented check and gives cfn-lint
+# no region at all.
+cfn_two="$(cfn_repo two-regions)"
+printf 'regions: [eu-west-2, us-west-2]\n' >"$cfn_two/.cfnlintrc"
+cfn_scalar="$(cfn_repo scalar-region)"
+printf 'regions: us-east-1\n' >"$cfn_scalar/.cfnlintrc"
+cfn_emptylist="$(cfn_repo empty-regions)"
+printf 'regions: []\n' >"$cfn_emptylist/.cfnlintrc"
+claim references/cloudformation.md '**The rule asserts that some region is declared, not that it is the right' \
+  "pass fail fail" \
+  "$(status_of "$cfn_two" cfn.lintrc) $(status_of "$cfn_scalar" cfn.lintrc) $(status_of "$cfn_emptylist" cfn.lintrc)"
+
+# The two measured cfn-lint behaviours the placeholder argument leans on. Both
+# are guarded on the tool, because the suite must run without it — and both
+# are the kind of sentence that would otherwise be written from memory.
+if command -v cfn-lint >/dev/null 2>&1; then
+  cfn_probe="$WORK/cfn-lint-probe"
+  mkdir -p "$cfn_probe"
+  cp "$ROOT/assets/cloudformation/testdata/cfn/good.yaml" "$cfn_probe/good.yaml"
+  printf 'regions:\n  - us-east-l\n' >"$cfn_probe/typo.cfnlintrc"
+  cfn_lint_rc() {
+    local rc=0
+    (cd "$cfn_probe" && cfn-lint --config-file "$1" good.yaml >/dev/null 2>&1) || rc=$?
+    printf '%s' "$rc"
+  }
+  claim references/cloudformation.md '**A typo is not part of the residual.**' \
+    "32" "$(cfn_lint_rc typo.cfnlintrc)"
+  claim references/cloudformation.md '`cfn-lint --config-file` pointed at a path that' \
+    "0" "$(cfn_lint_rc no-such-file.cfnlintrc)"
+else
+  echo "  SKIP: cfn-lint is not installed, so its config-file behaviour was not measured"
+fi
+
+# The scope assertion, both halves in one expectation because they only mean
+# something together: a different scope passes, no scope at all fails.
+cfn_pc_alt="$(cfn_repo pc-alt)"
+printf 'repos:\n  - repo: local\n    hooks:\n      - id: lint-cfn\n        name: lint-cfn\n        entry: bash scripts/ci/lint-cfn.sh\n        language: script\n        files: ^deploy/.*\\.yaml$\n' \
+  >"$cfn_pc_alt/.pre-commit-config.yaml"
+cfn_pc_bare="$(cfn_repo pc-bare)"
+printf 'repos:\n  - repo: local\n    hooks:\n      - id: lint-cfn\n        name: lint-cfn\n        entry: scripts/ci/lint-cfn.sh\n        language: script\n' \
+  >"$cfn_pc_bare/.pre-commit-config.yaml"
+claim references/cloudformation.md '**It asserts that a scope exists, not that the scope is the shipped regex.**' \
+  "pass fail" \
+  "$(status_of "$cfn_pc_alt" cfn.precommit-hook) $(status_of "$cfn_pc_bare" cfn.precommit-hook)"
+
+# require_serial: the flag's absence here versus its presence in the bash
+# fragment, plus the measurement that justifies the difference — splitting the
+# file list changes no cfn-lint verdict.
+cfn_serial_measured="not measured"
+if command -v cfn-lint >/dev/null 2>&1; then
+  cfn_split_dir="$WORK/cfn-split"
+  mkdir -p "$cfn_split_dir"
+  cp "$ROOT"/assets/cloudformation/testdata/cfn/{good,only-cfn-lint,only-cfn-nag}.yaml \
+    "$cfn_split_dir/"
+  printf 'regions:\n  - us-east-1\n' >"$cfn_split_dir/.cfnlintrc"
+  cfn_split_rcs() {
+    local f rc out=""
+    for f in good only-cfn-lint only-cfn-nag; do
+      rc=0
+      (cd "$cfn_split_dir" && cfn-lint --config-file .cfnlintrc "$f.yaml" >/dev/null 2>&1) || rc=$?
+      out="$out$rc"
+    done
+    printf '%s' "$out"
+  }
+  cfn_whole_rc=0
+  (cd "$cfn_split_dir" && cfn-lint --config-file .cfnlintrc \
+    good.yaml only-cfn-lint.yaml only-cfn-nag.yaml >/dev/null 2>&1) || cfn_whole_rc=$?
+  # Split: clean, error, clean. Whole: the union, which is the error. If
+  # cfn-lint ever did resolve across the file list these would diverge.
+  cfn_serial_measured="$(cfn_split_rcs) $cfn_whole_rc"
+fi
+if [ "$cfn_serial_measured" != "not measured" ]; then
+  claim references/cloudformation.md '**There is no `require_serial`, and that is measured rather than assumed.**' \
+    "null true 020 2" \
+    "$(yq -r '.repos[] | select(.repo == "local") | .hooks[0].require_serial' \
+      "$ASSETS/cloudformation/precommit-fragment.yaml") $(yq -r '.repos[] | select(.repo == "local") | .hooks[0].require_serial' "$ASSETS/bash/precommit-fragment.yaml") $cfn_serial_measured"
+else
+  claim references/cloudformation.md '**There is no `require_serial`, and that is measured rather than assumed.**' \
+    "null true" \
+    "$(yq -r '.repos[] | select(.repo == "local") | .hooks[0].require_serial' \
+      "$ASSETS/cloudformation/precommit-fragment.yaml") $(yq -r '.repos[] | select(.repo == "local") | .hooks[0].require_serial' "$ASSETS/bash/precommit-fragment.yaml")"
+  echo "  SKIP: cfn-lint is not installed, so split-versus-whole was not measured"
+fi
+
+# cfn.ci-job's rejection table, measured rather than described. Each row is a
+# widening this matcher would admit if one clause were dropped. Block scalars
+# for the echo and comment rows, for the reason the bash section records: the
+# plain form is invalid YAML and the control then fails at the trigger step.
+cfn_ci_wf() {
+  local dir
+  dir="$(cfn_repo "ci-$1")"
+  mkdir -p "$dir/.github/workflows"
+  printf '%s\n' "$2" >"$dir/.github/workflows/ci.yml"
+  printf '%s' "$dir"
+}
+readonly CFN_WF_HEAD='name: CI
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:'
+cfn_ci_echo="$(cfn_ci_wf echo "$CFN_WF_HEAD
+      - run: |
+          echo \"TODO: wire up scripts/ci/lint-cfn.sh one day\"")"
+cfn_ci_cmt="$(cfn_ci_wf cmt "$CFN_WF_HEAD
+      - run: |
+          # scripts/ci/lint-cfn.sh goes here eventually
+          true")"
+cfn_ci_iff="$(cfn_ci_wf iff "$CFN_WF_HEAD
+      - if: false
+        run: scripts/ci/lint-cfn.sh a.yaml")"
+cfn_ci_push="$(cfn_ci_wf push 'name: CI
+on:
+  push:
+permissions:
+  contents: read
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - run: scripts/ci/lint-cfn.sh a.yaml')"
+cfn_ci_ok="$(cfn_ci_wf ok "$CFN_WF_HEAD
+      - run: sudo bash ./scripts/ci/lint-cfn.sh a.yaml")"
+for cfn_fixture in "$cfn_ci_echo" "$cfn_ci_cmt" "$cfn_ci_iff" "$cfn_ci_push" "$cfn_ci_ok"; do
+  assert_eq "[references/cloudformation.md] the $(basename "$cfn_fixture") row is valid YAML" "ok" \
+    "$(yq -o=json '.' "$cfn_fixture/.github/workflows/ci.yml" >/dev/null 2>&1 && echo ok || echo unparseable)"
+done
+claim references/cloudformation.md '| `echo "TODO: wire up scripts/ci/lint-cfn.sh one day"` | **fail** | dropping the command-position anchor |' \
+  "fail fail fail fail pass" \
+  "$(status_of "$cfn_ci_echo" cfn.ci-job) $(status_of "$cfn_ci_cmt" cfn.ci-job) $(status_of "$cfn_ci_iff" cfn.ci-job) $(status_of "$cfn_ci_push" cfn.ci-job) $(status_of "$cfn_ci_ok" cfn.ci-job)"
+cfn_ci_onefile="$(cfn_ci_wf onefile "$CFN_WF_HEAD
+      - run: scripts/ci/lint-cfn.sh only-one.yaml")"
+claim references/cloudformation.md '**It does not assert which files the job is given.**' \
+  "pass" "$(status_of "$cfn_ci_onefile" cfn.ci-job)"
+
+# WHAT THE TWO TOOLS RETURN. This is the table the whole "which flag gates
+# what" argument rests on, and it is the one thing in this stack that a later
+# tool upgrade can silently invalidate.
+if command -v cfn-lint >/dev/null 2>&1 && command -v cfn_nag_scan >/dev/null 2>&1; then
+  cfn_tooldir="$WORK/cfn-tools"
+  mkdir -p "$cfn_tooldir"
+  cp "$ROOT"/assets/cloudformation/testdata/cfn/*.yaml "$cfn_tooldir/"
+  nag_rc() { # <fixture> <extra flag or empty>
+    local rc=0
+    # shellcheck disable=SC2086 # $2 is a single literal flag or nothing
+    (cd "$cfn_tooldir" && cfn_nag_scan $2 --input-path "$1.yaml" >/dev/null 2>&1) || rc=$?
+    printf '%s' "$rc"
+  }
+  claim references/cloudformation.md '| `cfn_nag_scan` *without* the flag | `0` | `0` when every finding is a warning |' \
+    "1 0 3" \
+    "$(nag_rc only-cfn-nag --fail-on-warnings) $(nag_rc only-cfn-nag "") $(nag_rc bad --fail-on-warnings)"
+
+  # The shipped script's exit contract, all four legs. `1` is the normalised
+  # status: cfn-nag's own answer for bad.yaml is 3, measured just above.
+  # cfn_lint_sh <script> <PATH to run under> [template...]. No `shift`: the
+  # zero-argument usage case has to be callable, and a shifted "$2" is unbound
+  # under set -u exactly then.
+  cfn_lint_sh() {
+    local rc=0
+    (PATH="$2" "$(command -v bash)" "$1" "${@:3}" >/dev/null 2>&1) || rc=$?
+    printf '%s' "$rc"
+  }
+  cfn_scaffold_sh="$WORK/cfn-scaffold"
+  mkdir -p "$cfn_scaffold_sh/scripts/ci"
+  cp "$ROOT/assets/cloudformation/lint-cfn.sh" "$cfn_scaffold_sh/scripts/ci/lint-cfn.sh"
+  cp "$ROOT/assets/cloudformation/cfnlintrc" "$cfn_scaffold_sh/.cfnlintrc"
+  cfn_noconf_sh="$WORK/cfn-noconf"
+  mkdir -p "$cfn_noconf_sh/scripts/ci"
+  cp "$ROOT/assets/cloudformation/lint-cfn.sh" "$cfn_noconf_sh/scripts/ci/lint-cfn.sh"
+  # A PATH carrying `dirname` and nothing else, not an empty one. With PATH
+  # empty the script cannot run `dirname`, REPO_ROOT resolves to `/`, and the
+  # missing `/.cfnlintrc` makes it exit 3 for the OTHER reason — so this leg
+  # would read 3 with the tool preflight deleted. Measured: it did.
+  cfn_min_bin="$WORK/cfn-min-bin"
+  mkdir -p "$cfn_min_bin"
+  ln -sf "$(command -v dirname)" "$cfn_min_bin/dirname"
+  claim references/cloudformation.md '`0` clean, `1` findings, `2` usage error, **`3` the configured lint could not' \
+    "0 1 2 3 3" \
+    "$(cfn_lint_sh "$cfn_scaffold_sh/scripts/ci/lint-cfn.sh" "$PATH" "$cfn_tooldir/good.yaml") $(cfn_lint_sh "$cfn_scaffold_sh/scripts/ci/lint-cfn.sh" "$PATH" "$cfn_tooldir/bad.yaml") $(cfn_lint_sh "$cfn_scaffold_sh/scripts/ci/lint-cfn.sh" "$PATH") $(cfn_lint_sh "$cfn_scaffold_sh/scripts/ci/lint-cfn.sh" "$cfn_min_bin" "$cfn_tooldir/good.yaml") $(cfn_lint_sh "$cfn_noconf_sh/scripts/ci/lint-cfn.sh" "$PATH" "$cfn_tooldir/good.yaml")"
+
+  # ...and the per-leg contract, which is what makes each leg's death visible.
+  # only-cfn-lint.yaml is clean to cfn-nag and only-cfn-nag.yaml is clean to
+  # cfn-lint, so each of these fails if and only if its own leg still reports.
+  claim references/cloudformation.md 'leg now has exactly one assertion that goes red when it dies.' \
+    "0 1 1 1" \
+    "$(cfn_lint_sh "$cfn_scaffold_sh/scripts/ci/lint-cfn.sh" "$PATH" "$cfn_tooldir/good.yaml") $(cfn_lint_sh "$cfn_scaffold_sh/scripts/ci/lint-cfn.sh" "$PATH" "$cfn_tooldir/only-cfn-lint.yaml") $(cfn_lint_sh "$cfn_scaffold_sh/scripts/ci/lint-cfn.sh" "$PATH" "$cfn_tooldir/only-cfn-nag.yaml") $(cfn_lint_sh "$cfn_scaffold_sh/scripts/ci/lint-cfn.sh" "$PATH" "$cfn_tooldir/bad.yaml")"
+else
+  echo "  SKIP: cfn-lint and cfn-nag are not both installed, so the tool contract was not measured"
+fi
+
+# Nothing in this stack reaches the network — the whole of the "the ported
+# instruction holds exactly as written" argument.
+claim references/cloudformation.md '**No rule in this stack reads the network at all**' \
+  "" \
+  "$(yq -r '[.rules[] | select((.check.cmd // "" | test("(^|[^A-Za-z0-9_])gh "))
+            or (.check.type == "gh_api")) | .id] | join(", ")' "$CFN_MANIFEST")"
+
+# The suppression rule's argument rests on a measured fact about cfn-nag that
+# the first draft of the reference page got backwards: cfn-nag does NOT
+# require a `reason`. Both templates below suppress the same three findings;
+# one carries reasons and one carries none, and the tool answers identically.
+# That is the sentence the page now makes, and it is the reason the decidable
+# half is recorded as available rather than described as already enforced.
+if command -v cfn_nag_scan >/dev/null 2>&1; then
+  cfn_sup="$WORK/cfn-suppress"
+  mkdir -p "$cfn_sup"
+  cat >"$cfn_sup/with-reason.yaml" <<'CFNYAML'
+AWSTemplateFormatVersion: '2010-09-09'
+Resources:
+  Sg:
+    Type: AWS::EC2::SecurityGroup
+    Metadata:
+      cfn_nag:
+        rules_to_suppress:
+          - id: F1000
+            reason: already deployed, tracked in INFRA-412
+          - id: W9
+            reason: already deployed
+          - id: W2
+            reason: already deployed
+    Properties:
+      GroupDescription: test
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 22
+          ToPort: 22
+          CidrIp: 0.0.0.0/0
+CFNYAML
+  grep -v '^            reason:' "$cfn_sup/with-reason.yaml" >"$cfn_sup/no-reason.yaml"
+  sup_rc() {
+    local rc=0
+    (cd "$cfn_sup" && cfn_nag_scan --fail-on-warnings --input-path "$1.yaml" >"$cfn_sup/$1.out" 2>&1) || rc=$?
+    printf '%s' "$rc"
+  }
+  sup_with="$(sup_rc with-reason)"
+  sup_without="$(sup_rc no-reason)"
+  # The counts line rather than the whole output: the output names the input
+  # file, so a byte comparison could never be equal.
+  sup_same="$(cmp -s <(grep -E 'count:' "$cfn_sup/with-reason.out") \
+    <(grep -E 'count:' "$cfn_sup/no-reason.out") && echo same || echo differs)"
+  claim references/cloudformation.md '`reason` at all still suppresses the finding**' \
+    "1 1 same" "$sup_with $sup_without $sup_same"
+  # ...and the control: without the suppression block at all, cfn-nag reports
+  # three findings rather than one, so "same" above is not two empty runs.
+  grep -v -e '^    Metadata:' -e '^      cfn_nag:' -e '^        rules_to_suppress:' \
+    -e '^          - id:' -e '^            reason:' "$cfn_sup/with-reason.yaml" \
+    >"$cfn_sup/unsuppressed.yaml"
+  # 4, not 3: with the block gone cfn-nag reports F1000 plus W2, W9 and the
+  # missing-description W, and its exit status is the violation COUNT. The
+  # number is measured rather than reasoned for exactly that reason.
+  assert_eq "[references/cloudformation.md] ...and the suppressions really were suppressing" "4" \
+    "$(sup_rc unsuppressed)"
+else
+  echo "  SKIP: cfn-nag is not installed, so the suppression measurement was not made"
+fi
+
+# The manual rule reports `manual` everywhere and is scored nowhere.
+cfn_manual_bare="$(cfn_repo manual-bare)"
+claim references/cloudformation.md 'The rule reports `manual` on every repository' \
+  "manual manual" \
+  "$(status_of "$cfn_manual_bare" cfn.nag-suppressions-justified) $(status_of "$DATA/cfn-compliant" cfn.nag-suppressions-justified)"
+
+# The two composition points the shared plan text specifies, of which this
+# stack — like the bash one — has one. Asserting the fragment's absence is
+# what stops a later task adding an empty one to satisfy a checklist.
+claim references/cloudformation.md 'Dependabot has no `cloudformation` ecosystem, and' \
+  "no merge_asset:.pre-commit-config.yaml" \
+  "$(if [ -e "$ASSETS/cloudformation/dependabot-fragment.yml" ]; then echo yes; else echo no; fi) $(yq -r '[.rules[] | select(.remedy.type == "merge_asset") | .remedy.type + ":" + .remedy.dest] | join(" ")' "$CFN_MANIFEST")"
+
+# THE COLLISION, in both orders. The expectation is the joined, ORDERED list
+# of lint-* hook ids: a count of 2 is satisfied by two copies of either side,
+# and "lint-cfn is present" is satisfied by a merge that discarded the other
+# stack's hook.
+cfn_rule="$(id=cfn.precommit-hook yq -o=json -I=0 \
+  '.rules[] | select(.id == strenv(id))' "$CFN_MANIFEST" | jq -c '{id, remedy}')"
+bash_pc_rule="$(id=bash.precommit-hook yq -o=json -I=0 \
+  '.rules[] | select(.id == strenv(id))' "$BASELINE/stacks/bash.yaml" | jq -c '{id, remedy}')"
+cfn_coexist() { # <name> <first rule> <second rule> → hook ids, joined
+  local dir="$WORK/cfn-coexist-$1"
+  mkdir -p "$dir"
+  printf 'repos:\n  - repo: local\n    hooks:\n      - id: house-hook\n        entry: true\n        language: system\n' \
+    >"$dir/.pre-commit-config.yaml"
+  (
+    # shellcheck source=bin/lib/remedies.sh
+    source "$SCRIPT_DIR/../bin/lib/remedies.sh"
+    apply_remedy "$2" "$dir" "$ASSETS" 0 >/dev/null 2>&1 || true
+    apply_remedy "$3" "$dir" "$ASSETS" 0 >/dev/null 2>&1 || true
+  )
+  yq -r '[.repos[].hooks[].id] | join(",")' "$dir/.pre-commit-config.yaml"
+}
+claim references/cloudformation.md '**This is the collision the engine'"'"'s task-4b rewrite was for, and it is now' \
+  "house-hook,lint-cfn,lint-bash house-hook,lint-bash,lint-cfn" \
+  "$(cfn_coexist cfn-first "$cfn_rule" "$bash_pc_rule") $(cfn_coexist bash-first "$bash_pc_rule" "$cfn_rule")"
+
+# TWO ccg-apply PASSES, and the reason: the first apply writes a shell script,
+# which makes the repository a Bash repository for the audit that follows.
+# Measured end to end rather than argued.
+cfn_scaffold="$(cfn_repo scaffold)"
+"$APPLY" --repo "$cfn_scaffold" --baseline "$BASELINE" --assets "$ASSETS" \
+  --offline >/dev/null 2>&1 || true
+cache_reset
+cfn_after_one="$(cached_audit "$cfn_scaffold" |
+  jq -r '"\(.stacks | join(",")) \(.score.required.fail)"')"
+"$APPLY" --repo "$cfn_scaffold" --baseline "$BASELINE" --assets "$ASSETS" \
+  --offline >/dev/null 2>&1 || true
+cache_reset
+claim references/cloudformation.md 'It does mean the honest headline for this stack is **two `ccg-apply` passes**,' \
+  "bash,cloudformation 4 0" \
+  "$cfn_after_one $(cached_audit "$cfn_scaffold" | jq -r .score.required.fail)"
+# ...and the first pass really did clear every CLOUDFORMATION required rule,
+# so the four failures above are the bash stack's and not this one's.
+assert_eq "[references/cloudformation.md] the first pass clears every required cfn rule" "" \
+  "$(cached_audit "$cfn_scaffold" |
+    jq -r '[.results[] | select(.stack == "cloudformation" and .severity == "required"
+            and .status == "fail") | .id] | join(", ")')"
+
+# "held to the bash stack's bar" is a claim about THIS repository's own CI, so
+# it is measured against the workflow rather than asserted. The shellcheck
+# argument list is pulled out of the Lint shell step and expanded the way bash
+# would expand it, from the repo root: `assets/bash/*.sh` would satisfy every
+# other assertion in the suite while silently leaving this stack's two shell
+# files unlinted here, and the only thing that notices is a glob that reaches
+# them.
+cfn_lint_step="$(yq -r '.jobs.ci.steps[] | select(.name == "Lint shell") | .run' \
+  "$ROOT/.github/workflows/ci.yml" | tr '\n' ' ' | sed 's/\\ / /g')"
+cfn_sc_globs="${cfn_lint_step#*shellcheck }"
+cfn_sc_globs="${cfn_sc_globs%%shfmt*}"
+cfn_covered="$(cd "$ROOT" && bash -c "shopt -s nullglob; printf '%s\n' $cfn_sc_globs" | sort -u)"
+covers() { grep -qxF "$1" <<<"$cfn_covered" && echo yes || echo no; }
+# The bash file is the control: it proves the extraction above found a real
+# argument list, so the two cloudformation answers cannot be `no` because the
+# glob expanded to nothing.
+claim references/cloudformation.md '**That is correct rather than a defect,**' \
+  "yes yes yes" \
+  "$(covers assets/bash/lint-bash.sh) $(covers assets/cloudformation/lint-cfn.sh) $(covers assets/cloudformation/lint-cfn.test.sh)"
+if command -v shellcheck >/dev/null 2>&1 && command -v shfmt >/dev/null 2>&1; then
+  assert_exit_code "[references/cloudformation.md] ...and both are clean under both tools" 0 \
+    bash -c "shellcheck '$ROOT/assets/cloudformation/lint-cfn.sh' '$ROOT/assets/cloudformation/lint-cfn.test.sh' && shfmt -d -i 2 -ci '$ROOT/assets/cloudformation/lint-cfn.sh' '$ROOT/assets/cloudformation/lint-cfn.test.sh'"
+else
+  echo "  SKIP: shellcheck and shfmt are not both installed"
+fi
+
+# Core's SKIP list, from this stack's side. The completeness guard in the bash
+# section is filesystem-derived and now walks two fragments; this pins the id
+# that guard is protecting.
+claim references/cloudformation.md '`SKIP=lint-bash,lint-cfn pre-commit run --all-files …`, and `lint-cfn` was put' \
+  "lint-cfn" \
+  "$(yq -r '.repos[] | select(.repo == "local") | .hooks[].id' \
+    "$ASSETS/cloudformation/precommit-fragment.yaml")"
+assert_eq "[references/cloudformation.md] ...and the SKIP guard now walks two stack fragments" "2" \
+  "$(find "$ASSETS" -maxdepth 2 -name precommit-fragment.yaml | wc -l)"
+
 echo "Testing documented claims — append_unique's merge into a matched element"
 
 # Fragments written here rather than under tests/testdata, so each claim's
@@ -2151,7 +2552,7 @@ assert_eq "every guardable document has at least one registered claim" "" \
 # edit with a number attached, which a reviewer sees. Bump it when you add a
 # claim; if you are bumping it downward, say in the commit message why the
 # claim stopped being measurable.
-readonly REGISTERED_CLAIMS=109
+readonly REGISTERED_CLAIMS=130
 assert_eq "this file registers $REGISTERED_CLAIMS documented claims (bump this when you add one)" \
   "$REGISTERED_CLAIMS" "$(grep -cE "$CLAIM_RE" "$SELF")"
 

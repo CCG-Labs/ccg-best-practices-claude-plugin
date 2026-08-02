@@ -1,0 +1,33 @@
+# Rejected by cfn-nag and by NOTHING ELSE, and its only finding is a WARNING
+# rather than a failure — which makes this fixture do two jobs at once. It
+# fails if and only if the cfn-nag leg still reports, AND it fails only while
+# `--fail-on-warnings` is still on that leg's command line: measured on
+# cfn-nag 0.8.10, `cfn_nag_scan --input-path` over this file exits 0 and
+# `cfn_nag_scan --fail-on-warnings --input-path` exits 1. cfn-lint 1.53.3
+# exits 0 on it.
+#
+# That is the same shape as the bash stack's `semgrep scan` defect: a leg that
+# runs, prints its findings, and returns success. There a missing `--error`
+# left seven house rules gating nothing; here a missing `--fail-on-warnings`
+# would leave every cfn-nag W rule gating nothing, and no fixture that trips
+# an F rule as well would ever notice.
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Fixture - cfn_nag warning only (ingress CIDR wider than /32)
+Resources:
+  WideIngressSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Ingress from a whole VPC CIDR rather than a single host
+      VpcId: vpc-1234567890abcdef0
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 10.0.0.0/16
+          Description: HTTPS from inside the VPC
+      SecurityGroupEgress:
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 10.0.0.0/16
+          Description: HTTPS to inside the VPC

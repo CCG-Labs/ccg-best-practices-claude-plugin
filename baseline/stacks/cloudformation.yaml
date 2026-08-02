@@ -1,0 +1,341 @@
+# CCG Labs baseline — rules loaded only when detect_stacks reports
+# `cloudformation`, i.e. when the repository has a root `cloudformation/` or
+# `infrastructure/` directory, or when some *.y*ml outside the pruned and
+# .ccgignore'd directories carries an AWSTemplateFormatVersion key.
+#
+# See references/cloudformation.md for the compliance bar these six rules
+# encode, the residuals each one has, and why the severities fall where they
+# do.
+#
+# THE SEVERITY SPLIT is the bash stack's, unchanged, because the house rule it
+# paid eight commits for holds here too: severity follows decidability.
+#
+#   required     cfn.lint-script       a file exists
+#                cfn.lintrc            one list, read out of YAML by yq
+#                cfn.precommit-hook    two fields, read out of YAML by yq
+#                cfn.ci-job            see its own note: the decidable half
+#                                      only, and the matcher's target is a
+#                                      PATH rather than a bare command name
+#
+#   recommended  cfn.lint-script-self-test
+#                                      decidable, but ccg-apply cannot
+#                                      satisfy it — see its note
+#                cfn.nag-suppressions-justified
+#                                      a `manual` check. Whether a suppression
+#                                      is JUSTIFIED is a judgement about live
+#                                      infrastructure that no file can answer.
+#
+# NOTHING HERE READS THE NETWORK, deliberately, and references/cloudformation.md
+# records why: the bar this stack was ported from says a file-based audit must
+# neither query live branch protection nor treat its absence as a gap.
+version: 1
+rules:
+  - id: cfn.lint-script
+    category: quality
+    severity: required
+    check:
+      type: file_exists
+      path: scripts/ci/lint-cfn.sh
+    remedy:
+      type: copy_asset
+      src: cloudformation/lint-cfn.sh
+      dest: scripts/ci/lint-cfn.sh
+    rationale: >-
+      Every other rule in this stack points at this one script: the pre-commit
+      hook runs it, the CI job runs it, and both are wired to a path rather
+      than to a list of tools. Without it the hook and the job fail on their
+      first invocation with "no such file", which reads as a broken pipeline
+      rather than as a missing standard, and the usual fix is to delete the
+      hook.
+
+  # The one rule in this stack ccg-apply cannot satisfy, and the reason is the
+  # same tooling gap the bash stack recorded: a self-test needs five files —
+  # the script and the four templates it lints — and they must land together
+  # or the self-test is broken in a new way. copy_asset takes a single `src`
+  # and there is no copy_tree. A `manual` remedy naming the source directory
+  # is the honest shape until the engine grows a directory remedy;
+  # `recommended` is what keeps it from blocking anything meanwhile.
+  #
+  # ALL FIVE are listed, not just the script, and the two only-*.yaml fixtures
+  # are the load-bearing half. lint-cfn.sh aggregates two tools into one exit
+  # status, and testdata/cfn/bad.yaml trips BOTH of them — so "bad.yaml fails"
+  # stays green with either leg contributing nothing at all. That is not a
+  # hypothetical: it is exactly how the bash stack's `semgrep scan` came to be
+  # invoked without `--error` and gate nothing for the lifetime of the script,
+  # and cfn-nag has the same shape of trap (`--fail-on-warnings`, without
+  # which a warnings-only template exits 0). A rule that asserted only the
+  # script's presence would accept a repository whose self-test cannot tell
+  # which leg is dead.
+  - id: cfn.lint-script-self-test
+    category: quality
+    severity: recommended
+    check:
+      type: command
+      cmd: |
+        missing=""
+        for p in scripts/ci/lint-cfn.test.sh \
+          scripts/ci/testdata/cfn/good.yaml \
+          scripts/ci/testdata/cfn/bad.yaml \
+          scripts/ci/testdata/cfn/only-cfn-lint.yaml \
+          scripts/ci/testdata/cfn/only-cfn-nag.yaml; do
+          [ -f "$p" ] || missing="$missing $p"
+        done
+        if [ -n "$missing" ]; then
+          echo "The lint-cfn self-test is incomplete, so nothing proves both linters still fail a bad template — missing:$missing"
+          exit 1
+        fi
+    remedy:
+      type: manual
+      text: >-
+        Copy the plugin's assets/cloudformation/lint-cfn.test.sh to
+        scripts/ci/lint-cfn.test.sh, and everything under
+        assets/cloudformation/testdata/cfn/ to scripts/ci/testdata/cfn/.
+        ccg-apply cannot: a remedy copies one file and these five have to land
+        together.
+    rationale: >-
+      A linter nobody tests decays into a linter that exits 0 on everything —
+      a tool renamed, a flag deprecated, a config path moved, and the CI job
+      goes green while checking nothing. The failure is silent by
+      construction, because a linter that finds nothing looks exactly like a
+      clean repository. This script aggregates two tools, so it can also lose
+      one leg and stay half-useful in a way no single assertion notices; the
+      per-tool fixtures are what make each leg's status observable.
+
+  # A query over YAML, not a grep. `.cfnlintrc` is cfn-lint's own config file
+  # and it is YAML (cfn-lint also accepts JSON there, which yq reads as well),
+  # so the engine parses it and compares one boolean to one literal — no
+  # shell, no inversion, and nothing for a hand-written negation to get
+  # backwards.
+  #
+  # WHAT IS ASSERTED IS "SOME REGION IS DECLARED", not which. The shipped file
+  # says `regions: [us-east-1]`, which is also cfn-lint's own default, so a
+  # repository that genuinely deploys to us-east-1 and one that never opened
+  # the file are byte-identical. There is no sentinel to look for the way
+  # docs.security-policy-configured looks for REPO_NAME, and inventing one — a
+  # magic comment, or "any region but us-east-1" — would report the commonest
+  # correct configuration in AWS as a violation. references/cloudformation.md
+  # states the residual instead, and the shipped file leads with an EDIT
+  # instruction.
+  #
+  # `[.regions[]? | select((. | tostring) != "")]` rather than
+  # `.regions | length`: a scalar `regions: us-east-1` is not a list cfn-lint
+  # can use, `[]?` yields nothing for it, and the rule reports false — which
+  # is the answer. Verified against a missing file, an empty file, a
+  # comments-only file, no regions key, an empty list, a list of one empty
+  # string, a scalar, a two-region list, and the JSON spelling.
+  - id: cfn.lintrc
+    category: quality
+    severity: required
+    check:
+      type: file_matches
+      path: .cfnlintrc
+      query: '[.regions[]? | select((. | tostring) != "")] | length > 0'
+      expect: "true"
+    remedy:
+      type: copy_asset
+      src: cloudformation/cfnlintrc
+      dest: .cfnlintrc
+    rationale: >-
+      cfn-lint validates a template against the resource schemas of the
+      regions it is told about and no others, and with no config file it is
+      told nothing — measured on 1.53.3, `cfn-lint --config-file` pointed at a
+      path that does not exist prints nothing and exits 0. A repository
+      without this file is therefore linted against a default catalogue that
+      may not be the one it deploys into, and the failure mode is a green run
+      rather than an error: a property that does not exist in the target
+      region passes.
+
+  # Two fields out of YAML with yq, not a grep over the file: `entry` is the
+  # command pre-commit runs and `files` is the scope it runs it over, and both
+  # are scalars a query can read exactly. The shape is bash.precommit-hook's,
+  # for the reasons recorded there.
+  #
+  # WHAT IS ASSERTED ABOUT THE SCOPE, and why it is not the shipped regex. The
+  # fragment ships `^(cloudformation|infrastructure)/.*\.(yaml|yml)$`, which
+  # is detect_stacks' own two directory names — but a repository whose
+  # templates live in `deploy/` or `stacks/` is equally compliant, and a
+  # `required` rule demanding one exact string would report it red. What
+  # actually matters is that a scope EXISTS: an unscoped local hook hands
+  # lint-cfn.sh every changed file, so cfn-lint is given .pre-commit-config.yaml
+  # and the commit fails for a reason that has nothing to do with
+  # CloudFormation.
+  #
+  # `tostring` on `entry` is not defensiveness: yq's test() errors on a
+  # non-string, the command substitution comes back empty, and the rule
+  # reports NEITHER pass nor fail — a `required` rule that silently abstains.
+  #
+  # `entry` is matched with test() rather than compared for equality, and the
+  # match is ANCHORED to the start of the string, because pre-commit runs
+  # `entry` as a command and appends the file list, so the script has to be
+  # the command and not an argument to one. Unanchored,
+  # `entry: echo scripts/ci/lint-cfn.sh` passes while linting nothing.
+  - id: cfn.precommit-hook
+    category: quality
+    severity: required
+    check:
+      type: file_matches
+      path: .pre-commit-config.yaml
+      query: >-
+        [.repos[] | .hooks[]?
+        | select(((.entry // "") | tostring)
+          | test("^ *(sudo +)?((ba)?sh +)?(\./)?scripts/ci/lint-cfn\.sh( |$)"))
+        | select((.files // "") != "")] | length > 0
+      expect: "true"
+    remedy:
+      type: merge_asset
+      src: cloudformation/precommit-fragment.yaml
+      dest: .pre-commit-config.yaml
+      strategy: append_unique
+      path: .repos
+      key: repo
+      # `repo: local` is the only spelling pre-commit has for a hook that runs
+      # a script out of the repository, so this fragment and the bash stack's
+      # land on the SAME element. The merge goes INTO it, and `subkeys` is
+      # what says which field identifies one of its hooks — without it the
+      # engine refuses the merge rather than dedupe a customised hook block by
+      # whole-value equality and duplicate it. This is the first pair of
+      # stacks that can collide there, and tests/baseline-cloudformation.test.sh
+      # applies both remedies in both orders and asserts both hooks survive.
+      subkeys: {hooks: id}
+    rationale: >-
+      The CI job catches a misconfigured security group minutes after the
+      push, by which point the branch is shared and the fix is another commit.
+      The hook catches it before the commit exists. For infrastructure that
+      difference is larger than it is for code: a template that reaches the
+      default branch is a template someone may deploy, and cfn-nag's findings
+      are the ones that become incidents rather than build failures.
+
+  # A `command` check because the question spans every file under
+  # .github/workflows/, which a file_matches (one path) cannot express. Same
+  # shape as bash.ci-job and core's quality.ci-workflow: -maxdepth 1 and
+  # *.yml/*.yaml only, because GitHub itself runs nothing else.
+  #
+  # THE DECIDABLE HALF ONLY. The brief for this rule was "a workflow runs
+  # lint-cfn.sh over tracked templates". The second clause is not decidable —
+  # no static scan can know that an argument list is the set of tracked
+  # CloudFormation templates — so it is not asserted, and a workflow that
+  # lints one template passes.
+  #
+  # It stays `required` for the reason bash.ci-job does: the target is
+  # `scripts/ci/lint-cfn.sh`, a path with a slash and an extension that
+  # nothing else in a workflow is called, optionally behind `bash`/`sh`/`sudo`
+  # or a leading `./`. There is no wrapper list and no target-versus-command
+  # ambiguity to get wrong.
+  #
+  # Every widening has its own negative control in
+  # tests/baseline-cloudformation.test.sh — a control that fails for an
+  # unrelated reason cannot catch a loosening:
+  #   ci-mention    the path inside an echo         (drop the anchor -> green)
+  #   ci-comment    the path in a # comment in run: (drop the anchor -> green)
+  #   ci-iffalse    a step GitHub never runs        (drop the filter -> green)
+  #   ci-pushonly   real invocation, push only      (drop the triggers -> green)
+  #   ci-split      triggers and invocation in
+  #                 different files                (read files independently -> green)
+  #
+  # `.value.if` and `.if` are read bare rather than as `(.if? // null)`: jq's
+  # `//` discards `false` as well as `null`, which would turn the one value
+  # being looked for into "no if: at all".
+  - id: cfn.ci-job
+    category: quality
+    severity: required
+    check:
+      type: command
+      cmd: |
+        invoke='(^|[;&|(])[[:space:]]*(sudo[[:space:]]+)?((ba)?sh[[:space:]]+)?(\./)?scripts/ci/lint-cfn\.sh([^A-Za-z0-9_./-]|$)'
+        scanned=""
+        qualifying=""
+        while IFS= read -r -d '' f; do
+          scanned="$scanned $f"
+          json="$(yq -o=json -I=0 '.' "$f" 2>/dev/null)" || json=""
+          [ -n "$json" ] || continue
+          jq -e '(.on // .["true"]) as $t
+            | ($t | type) as $ty
+            | if $ty == "object" then ($t | has("push")) and ($t | has("pull_request"))
+              elif $ty == "array" then (($t | index("push")) != null) and (($t | index("pull_request")) != null)
+              else false end' <<<"$json" >/dev/null 2>&1 || continue
+          qualifying="$qualifying $f"
+          if jq -r '
+            def literal_false: (. == false)
+              or ((type == "string") and ((ascii_downcase | gsub("^\\s+|\\s+$"; "")) == "false"));
+            [ ((.jobs? // {}) | if type == "object" then . else {} end)
+              | to_entries[]
+              | select((.value.if | literal_false) | not)
+              | ((.value.steps? // []) | if type == "array" then . else [] end)[]
+              | select((.if | literal_false) | not)
+              | (.run? // "")
+            ] | .[]' <<<"$json" 2>/dev/null | grep -qE "$invoke"; then
+            exit 0
+          fi
+        done < <(find .github/workflows -maxdepth 1 -type f \
+          \( -name "*.yml" -o -name "*.yaml" \) -print0 2>/dev/null)
+        if [ -z "$scanned" ]; then
+          echo "No workflow file under .github/workflows/ — nothing lints this repository's CloudFormation templates on a push or a pull request."
+        elif [ -z "$qualifying" ]; then
+          echo "No workflow under .github/workflows/ is triggered by both push and pull_request, so templates are never linted on a pull request (looked at:$scanned)."
+        else
+          echo "No live step in a workflow triggered by both push and pull_request runs scripts/ci/lint-cfn.sh (looked at:$qualifying)."
+        fi
+        exit 1
+    remedy:
+      type: copy_asset
+      src: cloudformation/lint-workflow.yml
+      dest: .github/workflows/cfn-lint.yml
+    rationale: >-
+      A pre-commit hook runs only for contributors who ran `pre-commit
+      install`, which is nobody by default and no bot ever, so without a CI
+      job the template standard is enforced on whichever machines happen to
+      have opted in. The job is also what a pull request from outside the team
+      passes through. This asserts that a live step in a workflow triggered by
+      both push and pull_request runs the linter; it does NOT assert which
+      files it is given, because no static scan can tell that an argument list
+      is the set of tracked templates.
+
+  # A `manual` check, and the only one in this stack. The question is not
+  # "does a suppression exist" — that is a grep — but "is this suppression
+  # justified", which is a judgement about infrastructure that is already
+  # running and that no file in the repository can answer.
+  #
+  # WHY IT IS NOT A COMMAND CHECK. The decidable half — every
+  # rules_to_suppress entry carries a non-empty `reason` — is real and
+  # available, and cfn-nag does NOT enforce it itself: measured on 0.8.10, a
+  # suppression with no `reason` at all still suppresses the finding, with
+  # byte-identical output. That check is deliberately not made here. It would
+  # score green on `reason: x`, and the plan's rule table has six rows; a
+  # seventh rule against an unreviewed spec is how a baseline acquires
+  # requirements its author cannot defend. It is recorded in
+  # references/cloudformation.md, with the measurement, for a later task.
+  #
+  # What is left for a rule to say is whether the reason is TRUE, and that is
+  # the whole content of the requirement: "this resource is already deployed
+  # and changing it is a separate project" is either a fact about production
+  # or an excuse, and the difference is invisible from the file.
+  #
+  # This is the rule that carries the ported bar's section on already-deployed
+  # infrastructure. It reports `manual` on every repository — never pass,
+  # never fail, never scored — so it costs a line in a report and blocks
+  # nothing, which is the correct price for a judgement a human has to make.
+  - id: cfn.nag-suppressions-justified
+    category: quality
+    severity: recommended
+    check:
+      type: manual
+      reference: "references/cloudformation.md#findings-against-already-deployed-infrastructure"
+    remedy:
+      type: manual
+      text: >-
+        For each `Metadata.cfn_nag.rules_to_suppress` entry in this
+        repository's templates, confirm the `reason` still holds and names the
+        deployed resource it is about. A finding against a resource that is
+        already live is suppressed with a justification rather than silently
+        fixed — changing live infrastructure is a separate, deliberate
+        project. A NEW or CHANGED resource is not covered by that argument and
+        must pass clean.
+    rationale: >-
+      A lint rollout over an estate that predates it produces two kinds of
+      finding that look identical in the report: a template about to create
+      something insecure, and a template describing something that has been
+      running for two years. Silently "fixing" the second is an unreviewed
+      change to live infrastructure shipped inside a linting commit. Recording
+      it as a suppression with a reason keeps the finding visible, keeps the
+      decision attributable, and leaves the new-resource gate at zero
+      tolerance — which is the only setting at which it stays credible.

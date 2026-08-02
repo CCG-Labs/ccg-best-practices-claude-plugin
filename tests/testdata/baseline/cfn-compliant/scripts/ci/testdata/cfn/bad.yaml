@@ -1,0 +1,19 @@
+# Rejected by BOTH tools, which is exactly why it cannot be the only negative
+# fixture: "bad.yaml fails" stays green with either leg contributing nothing.
+# The two only-*.yaml files beside it are what make each leg observable.
+# Measured: cfn-lint 1.53.3 exits 2 (E3002), cfn_nag 0.8.10 exits 3 (one F
+# rule, two W rules).
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Fixture - unrestricted SSH, no egress rule, and an unknown property
+Resources:
+  InsecureSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Security group with unrestricted SSH access
+      NotARealProperty: nope
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 22
+          ToPort: 22
+          CidrIp: 0.0.0.0/0
+          Description: Unrestricted SSH access

@@ -1,0 +1,18 @@
+# cfn-lint configuration, scaffolded by cfn.lintrc. Copied to .cfnlintrc.
+#
+# EDIT `regions` BEFORE YOU TRUST A GREEN RUN. cfn-lint validates a template
+# against the resource schemas of the regions listed here and no others, so a
+# repository that deploys to eu-west-2 while this still says us-east-1 is
+# linted against the wrong service catalogue — a property that does not exist
+# in its target region passes.
+#
+# `us-east-1` is the shipped default and it is also cfn-lint's own default, so
+# no rule in this baseline can tell an unedited file from a repository that
+# genuinely deploys to us-east-1. That is why cfn.lintrc asserts only that
+# some region is declared. See references/cloudformation.md.
+#
+# A region name cfn-lint does not know is not a silent problem: it exits 32
+# with `Regions [...] are unsupported`, so a typo fails the lint job rather
+# than narrowing it.
+regions:
+  - us-east-1

@@ -1,0 +1,12 @@
+# Rejected by cfn-lint and by NOTHING ELSE, so scripts/ci/lint-cfn.test.sh has
+# a case that fails if and only if the cfn-lint leg still reports. Measured on
+# cfn-lint 1.53.3 and cfn-nag 0.8.10: cfn-lint exits 2 (E3002), cfn_nag_scan
+# --fail-on-warnings exits 0.
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Fixture - a property CloudFormation does not have (cfn-lint only)
+Resources:
+  CleanQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      KmsMasterKeyId: alias/aws/sqs
+      NotARealProperty: nope

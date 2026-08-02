@@ -1,0 +1,76 @@
+# Runs scripts/ci/lint-cfn.sh over every tracked CloudFormation template, plus
+# the linter's own self-test. Scaffolded by cfn.ci-job.
+#
+# NOT named baseline.yml — that file is the core baseline's, and a stack
+# workflow that reused the name would silently overwrite it. Not named
+# bash-lint.yml either, for the same reason: a repository that is both a Bash
+# and a CloudFormation repository gets both workflows.
+#
+# This file is evaluated by three `required` core rules the moment it lands
+# (quality.ci-permissions, quality.actions-sha-pinned, quality.no-static-aws-keys),
+# so every `uses:` is a full commit SHA, `permissions:` is declared and
+# scoped, and no static AWS credential is named. cfn-lint and cfn-nag read
+# templates off disk and call no AWS API, so this job needs no AWS credential
+# of any kind — not an OIDC role either.
+#
+# Neither trigger carries a branch filter, on purpose: `branches: [main]` is
+# silently inert on a repository whose default branch is not main.
+#
+# Both tools are version-pinned. cfn-lint's findings change between minor
+# versions as AWS publishes new resource schemas, so an unpinned install turns
+# a green pull request red on a day nobody touched the templates.
+name: CloudFormation lint
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint-cfn:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.x"
+
+      - name: Install cfn-lint
+        run: python -m pip install --disable-pip-version-check cfn-lint==1.53.3
+
+      # The runner's system Ruby, rather than a fourth pinned action. cfn-nag
+      # is a plain gem with no native extensions and ubuntu-latest ships a
+      # Ruby new enough for it, so `gem install` is one less mutable
+      # third-party reference to keep pinned.
+      - name: Install cfn-nag
+        run: sudo gem install cfn-nag -v 0.8.10 --no-document
+
+      # THE TEMPLATE LIST IS DERIVED THE WAY detect_stacks DERIVES IT: a
+      # tracked *.yaml/*.yml carrying an AWSTemplateFormatVersion key. A bare
+      # `git ls-files '*.yml'` would hand this workflow, .pre-commit-config.yaml
+      # and every other YAML file in the repository to cfn-lint, which rejects
+      # them for having no Resources section — a red job about files that are
+      # not templates.
+      #
+      # testdata/ is excluded because scripts/ci/testdata/cfn/bad.yaml is
+      # DESIGNED to fail both tools — it is what the self-test below asserts
+      # the linter rejects.
+      - name: Lint tracked CloudFormation templates
+        run: |
+          mapfile -t files < <(
+            git ls-files -z '*.yaml' '*.yml' |
+              xargs -0 -r grep -lE '^[[:space:]]*AWSTemplateFormatVersion' |
+              grep -v '/testdata/' || true
+          )
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "No tracked CloudFormation template outside testdata/ — nothing to lint."
+            exit 0
+          fi
+          scripts/ci/lint-cfn.sh "${files[@]}"
+
+      - name: Run the lint-cfn self-test
+        run: bash scripts/ci/lint-cfn.test.sh
