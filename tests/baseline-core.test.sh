@@ -13,6 +13,8 @@ readonly ASSETS="$SCRIPT_DIR/../assets"
 readonly DATA="$SCRIPT_DIR/testdata/baseline"
 # shellcheck source=tests/helpers.sh
 source "$SCRIPT_DIR/helpers.sh"
+# shellcheck source=tests/lib/audit-cache.sh
+source "$SCRIPT_DIR/lib/audit-cache.sh"
 
 # Fixtures sit inside this repo and have no .git of their own, so git would
 # resolve their remote to this repo's origin. Same guard tests/audit.test.sh uses.
@@ -22,6 +24,7 @@ unset GIT_DIR GIT_WORK_TREE
 WORK="$(mktemp -d)"
 readonly WORK
 trap 'rm -rf "$WORK"' EXIT
+cache_init "$WORK/audit-cache"
 
 # agent.settings-local-ignored's own check now carries
 # `-c core.excludesFile=/dev/null`, so the rule itself no longer trusts a
@@ -37,8 +40,17 @@ trap 'rm -rf "$WORK"' EXIT
 export GIT_CONFIG_GLOBAL=/dev/null
 export GIT_CONFIG_NOSYSTEM=1
 
-# Prints the status of one rule id in a --offline audit of a repo.
-status_of() {
+# Prints the status of one rule id in a --offline audit of a repo. Every
+# assertion below that names a rule and a repository goes through
+# cached_status, which runs the audit once per repository rather than once per
+# assertion — the report does not depend on which rule is being read out of it.
+#
+# status_uncached exists for the one assertion that varies the ENVIRONMENT
+# rather than the arguments. tests/lib/audit-cache.sh keys on (repo, args)
+# only, so an audit run under a different GIT_CONFIG_GLOBAL is indistinguishable
+# from one that is not, and routing it through the cache would be a false pass
+# waiting for a second caller on the same fixture.
+status_uncached() {
   "$AUDIT" --repo "$1" --baseline "$BASELINE" --offline --format json |
     jq -r --arg id "$2" '.results[] | select(.id == $id) | .status'
 }
@@ -57,9 +69,9 @@ readonly FILE_RULE_IDS=(
 )
 
 for id in "${FILE_RULE_IDS[@]}"; do
-  assert_eq "$id fails on a bare repo" "fail" "$(status_of "$DATA/bare" "$id")"
+  assert_eq "$id fails on a bare repo" "fail" "$(cached_status "$DATA/bare" "$id")"
   assert_eq "$id passes on the compliant fixture" "pass" \
-    "$(status_of "$DATA/compliant" "$id")"
+    "$(cached_status "$DATA/compliant" "$id")"
 done
 
 # Neither placeholder-detection rule has anything to check on a bare repo —
@@ -68,15 +80,16 @@ done
 # vacuous pass (grep failing on a missing file is not the same claim as "not
 # a placeholder").
 assert_eq "docs.readme-not-placeholder skips on a bare repo" "skip" \
-  "$(status_of "$DATA/bare" docs.readme-not-placeholder)"
+  "$(cached_status "$DATA/bare" docs.readme-not-placeholder)"
 assert_eq "docs.security-policy-configured skips on a bare repo" "skip" \
-  "$(status_of "$DATA/bare" docs.security-policy-configured)"
+  "$(cached_status "$DATA/bare" docs.security-policy-configured)"
 
 # ccg-apply must take a bare repo to green on every file-based docs rule.
 cp -r "$DATA/bare" "$WORK/applied"
 "$APPLY" --repo "$WORK/applied" --baseline "$BASELINE" --assets "$ASSETS" --offline >/dev/null || true
+cache_reset
 for id in "${FILE_RULE_IDS[@]}"; do
-  assert_eq "$id passes after ccg-apply" "pass" "$(status_of "$WORK/applied" "$id")"
+  assert_eq "$id passes after ccg-apply" "pass" "$(cached_status "$WORK/applied" "$id")"
 done
 
 # The scaffolded README and SECURITY.md are deliberately placeholders, so
@@ -84,13 +97,13 @@ done
 # is the rule telling the user to finish the job, and it is the assertion
 # proving each template and its rule's grep string are still in sync.
 assert_eq "the scaffolded README is flagged as a placeholder" "fail" \
-  "$(status_of "$WORK/applied" docs.readme-not-placeholder)"
+  "$(cached_status "$WORK/applied" docs.readme-not-placeholder)"
 assert_eq "the scaffolded SECURITY.md is flagged as unconfigured" "fail" \
-  "$(status_of "$WORK/applied" docs.security-policy-configured)"
+  "$(cached_status "$WORK/applied" docs.security-policy-configured)"
 assert_eq "a real README is not flagged" "pass" \
-  "$(status_of "$DATA/compliant" docs.readme-not-placeholder)"
+  "$(cached_status "$DATA/compliant" docs.readme-not-placeholder)"
 assert_eq "a real SECURITY.md is not flagged" "pass" \
-  "$(status_of "$DATA/compliant" docs.security-policy-configured)"
+  "$(cached_status "$DATA/compliant" docs.security-policy-configured)"
 
 echo "Testing core baseline — quality"
 
@@ -102,20 +115,20 @@ echo "Testing core baseline — quality"
 # above it in baseline/core.yaml and the end-to-end section at the bottom of
 # this file.
 assert_eq "quality.ci-workflow fails on a bare repo" "fail" \
-  "$(status_of "$DATA/bare" quality.ci-workflow)"
+  "$(cached_status "$DATA/bare" quality.ci-workflow)"
 assert_eq "quality.ci-workflow passes on the compliant fixture" "pass" \
-  "$(status_of "$DATA/compliant" quality.ci-workflow)"
+  "$(cached_status "$DATA/compliant" quality.ci-workflow)"
 
 # The three negative CI rules are gated on applies_when.path_exists, so a
 # repo with no .github/workflows at all must skip them rather than report a
 # vacuous pass.
 for id in quality.ci-permissions quality.actions-sha-pinned quality.no-static-aws-keys; do
   assert_eq "$id skips when there are no workflows" "skip" \
-    "$(status_of "$DATA/bare" "$id")"
+    "$(cached_status "$DATA/bare" "$id")"
   assert_eq "$id passes on the compliant fixture" "pass" \
-    "$(status_of "$DATA/compliant" "$id")"
+    "$(cached_status "$DATA/compliant" "$id")"
   assert_eq "$id fails on the bad-ci fixture" "fail" \
-    "$(status_of "$DATA/bad-ci" "$id")"
+    "$(cached_status "$DATA/bad-ci" "$id")"
 done
 
 # A repo with no CI collects exactly one finding about it, not four. An
@@ -127,7 +140,7 @@ done
 # were wrong in a way that mattered.
 readonly CI_FINDING_IDS='["quality.ci-workflow","quality.ci-permissions","quality.actions-sha-pinned","quality.no-static-aws-keys"]'
 assert_eq "a CI-less repo reports one workflow finding" "1" \
-  "$("$AUDIT" --repo "$DATA/bare" --baseline "$BASELINE" --offline --format json |
+  "$(cached_audit "$DATA/bare" |
     jq --argjson ids "$CI_FINDING_IDS" \
       '[.results[] | select(.category == "quality" and .status == "fail" and (.id as $i | $ids | index($i)))] | length')"
 
@@ -142,13 +155,13 @@ assert_eq "a CI-less repo reports one workflow finding" "1" \
 # future edit re-narrows the regex, any one of these being wrongly flagged
 # fails the file as a whole.
 assert_eq "actions-sha-pinned passes a digit-leading, letter-leading, and quoted SHA" "pass" \
-  "$(status_of "$DATA/sha-edge-cases" quality.actions-sha-pinned)"
+  "$(cached_status "$DATA/sha-edge-cases" quality.actions-sha-pinned)"
 
 # Bad forms that must be flagged, each in its own fixture so a regression
 # that stops catching exactly one of them cannot hide behind the others.
 for id_dir in tag-quoted-double tag-quoted-single tag-prerelease tag-suffix; do
   assert_eq "actions-sha-pinned fails a $id_dir uses: ref" "fail" \
-    "$(status_of "$DATA/$id_dir" quality.actions-sha-pinned)"
+    "$(cached_status "$DATA/$id_dir" quality.actions-sha-pinned)"
 done
 
 # A commented-out step is not a dependency GitHub will ever resolve, so it is
@@ -157,43 +170,38 @@ done
 # failed this `required` rule, which is a CI gate tripped by the ordinary act
 # of temporarily disabling a step.
 assert_eq "actions-sha-pinned ignores a commented-out uses: line" "pass" \
-  "$(status_of "$DATA/commented-uses" quality.actions-sha-pinned)"
+  "$(cached_status "$DATA/commented-uses" quality.actions-sha-pinned)"
 
 # The two refs with no `@`. Both pass, and references/quality.md records why
 # they are different cases — ./local is intended, docker:// is a named gap.
 # tests/docs-claims.test.sh is what keeps that prose honest; this asserts the
 # behaviour it describes.
 assert_eq "actions-sha-pinned does not flag ./local or docker:// refs" "pass" \
-  "$(status_of "$DATA/local-and-docker-uses" quality.actions-sha-pinned)"
+  "$(cached_status "$DATA/local-and-docker-uses" quality.actions-sha-pinned)"
 
 # quality.ci-permissions used to grep for the key rather than read its value,
 # which got both of the inputs that matter wrong, in opposite directions.
 # Neither shape had a fixture, which is why it shipped.
 assert_eq "ci-permissions rejects permissions: write-all" "fail" \
-  "$(status_of "$DATA/permissions-write-all" quality.ci-permissions)"
+  "$(cached_status "$DATA/permissions-write-all" quality.ci-permissions)"
 assert_eq "ci-permissions accepts job-level-only permissions" "pass" \
-  "$(status_of "$DATA/permissions-job-level" quality.ci-permissions)"
+  "$(cached_status "$DATA/permissions-job-level" quality.ci-permissions)"
 
 # Every failing CI rule must name the offending file and the reason rather
 # than only inverting an exit status — the convention baseline/SCHEMA.md
 # prescribes, and the one these three broke. A bare `!` yields the detail
 # "exit 1, want 0: ", which names neither. These are the rules most likely to
 # be the thing blocking someone's build, so the detail is the whole product.
-bad_ci_report="$("$AUDIT" --repo "$DATA/bad-ci" --baseline "$BASELINE" --offline --format json)" || true
-detail_in_bad_ci() {
-  jq -r --arg id "$1" '.results[] | select(.id == $id) | .detail' <<<"$bad_ci_report"
-}
 assert_contains "ci-permissions names the offending file" \
-  "$(detail_in_bad_ci quality.ci-permissions)" ".github/workflows/ci.yml"
+  "$(cached_detail "$DATA/bad-ci" quality.ci-permissions)" ".github/workflows/ci.yml"
 assert_contains "ci-permissions names the offending job" \
-  "$(detail_in_bad_ci quality.ci-permissions)" "deploy"
+  "$(cached_detail "$DATA/bad-ci" quality.ci-permissions)" "deploy"
 assert_contains "actions-sha-pinned names the offending ref" \
-  "$(detail_in_bad_ci quality.actions-sha-pinned)" "actions/checkout@v4"
+  "$(cached_detail "$DATA/bad-ci" quality.actions-sha-pinned)" "actions/checkout@v4"
 assert_contains "no-static-aws-keys names the offending file" \
-  "$(detail_in_bad_ci quality.no-static-aws-keys)" ".github/workflows/ci.yml"
-bare_report="$("$AUDIT" --repo "$DATA/bare" --baseline "$BASELINE" --offline --format json)" || true
+  "$(cached_detail "$DATA/bad-ci" quality.no-static-aws-keys)" ".github/workflows/ci.yml"
 assert_contains "ci-workflow says what is missing" \
-  "$(jq -r '.results[] | select(.id == "quality.ci-workflow") | .detail' <<<"$bare_report")" \
+  "$(cached_detail "$DATA/bare" quality.ci-workflow)" \
   ".github/workflows/"
 
 # All four workflow-content rules restrict their search to *.yml/*.yaml
@@ -205,15 +213,15 @@ assert_contains "ci-workflow says what is missing" \
 # real, compliant workflow sitting alongside a README and a nested script
 # that would have tripped the old bare `grep -r` (must pass all four).
 assert_eq "ci-workflow fails when the directory holds only a README" "fail" \
-  "$(status_of "$DATA/workflows-readme-only" quality.ci-workflow)"
+  "$(cached_status "$DATA/workflows-readme-only" quality.ci-workflow)"
 for id in quality.ci-permissions quality.actions-sha-pinned quality.no-static-aws-keys; do
   assert_eq "$id passes vacuously when the directory holds only a README" "pass" \
-    "$(status_of "$DATA/workflows-readme-only" "$id")"
+    "$(cached_status "$DATA/workflows-readme-only" "$id")"
 done
 
 for id in quality.ci-workflow quality.ci-permissions quality.actions-sha-pinned quality.no-static-aws-keys; do
   assert_eq "$id ignores a colocated README and helper script" "pass" \
-    "$(status_of "$DATA/workflows-with-extras" "$id")"
+    "$(cached_status "$DATA/workflows-with-extras" "$id")"
 done
 
 echo "Testing core baseline — agent"
@@ -228,7 +236,7 @@ echo "Testing core baseline — agent"
 # fixture in this suite) is asserted here as a skip rather than folded into
 # the fail/pass/apply loop above.
 assert_eq "settings-local-ignored skips on a non-git repo" "skip" \
-  "$(status_of "$DATA/bare" agent.settings-local-ignored)"
+  "$(cached_status "$DATA/bare" agent.settings-local-ignored)"
 
 # git check-ignore needs a real repo, so this case builds one.
 ignored="$WORK/ignored"
@@ -236,19 +244,19 @@ mkdir -p "$ignored"
 git -C "$ignored" init -q
 printf '.claude/settings.local.json\n' >"$ignored/.gitignore"
 assert_eq "settings-local-ignored passes when gitignored" "pass" \
-  "$(status_of "$ignored" agent.settings-local-ignored)"
+  "$(cached_status "$ignored" agent.settings-local-ignored)"
 
 notignored="$WORK/notignored"
 mkdir -p "$notignored"
 git -C "$notignored" init -q
 assert_eq "settings-local-ignored fails when not gitignored" "fail" \
-  "$(status_of "$notignored" agent.settings-local-ignored)"
+  "$(cached_status "$notignored" agent.settings-local-ignored)"
 
 # The rule's subject is whether the REPO protects the file, not whether the
 # machine running the audit happens to. Simulate exactly the leak this
 # repo's own dev machine has: a global excludesfile that covers the path,
-# pointed at from a fake global config passed only to this one status_of
-# call (the suite-wide GIT_CONFIG_GLOBAL=/dev/null above must not itself be
+# pointed at from a fake global config passed only to this one
+# status_uncached call (the suite-wide GIT_CONFIG_GLOBAL=/dev/null above must not itself be
 # the thing proving this — that would test the harness, not the rule's own
 # `-c core.excludesFile=/dev/null`). A repo with zero .gitignore must still
 # fail: a pass here would mean this required, CI-blocking rule is green for
@@ -262,7 +270,7 @@ printf '.claude/settings.local.json\n' >"$fake_global_ignore"
 git config -f "$fake_global_cfg" core.excludesFile "$fake_global_ignore"
 assert_eq "settings-local-ignored fails on an unprotected repo even under a global ignore that covers the path" \
   "fail" \
-  "$(GIT_CONFIG_GLOBAL="$fake_global_cfg" GIT_CONFIG_NOSYSTEM=1 status_of "$noconfig" agent.settings-local-ignored)"
+  "$(GIT_CONFIG_GLOBAL="$fake_global_cfg" GIT_CONFIG_NOSYSTEM=1 status_uncached "$noconfig" agent.settings-local-ignored)"
 
 # ccg-apply must take a git repo all the way to green on the one required
 # agent rule, not just skip it the way the bare (non-git) apply fixture
@@ -273,10 +281,14 @@ gitapplied="$WORK/gitapplied"
 mkdir -p "$gitapplied"
 git -C "$gitapplied" init -q
 assert_eq "settings-local-ignored fails before ccg-apply on a fresh git repo" "fail" \
-  "$(status_of "$gitapplied" agent.settings-local-ignored)"
+  "$(cached_status "$gitapplied" agent.settings-local-ignored)"
 "$APPLY" --repo "$gitapplied" --baseline "$BASELINE" --assets "$ASSETS" --offline >/dev/null || true
+# The one place in this file where a fixture is audited, mutated, and audited
+# again. Without this reset the second assertion below reads the report taken
+# before the apply and passes on a repository state that no longer exists.
+cache_reset
 assert_eq "settings-local-ignored passes after ccg-apply on a git repo" "pass" \
-  "$(status_of "$gitapplied" agent.settings-local-ignored)"
+  "$(cached_status "$gitapplied" agent.settings-local-ignored)"
 
 echo "Testing core baseline — github (structure only; gh_api cannot run offline)"
 
@@ -292,24 +304,24 @@ echo "Testing core baseline — github (structure only; gh_api cannot run offlin
 # Validation coverage does come free: tests/manifest.test.sh asserts the real
 # baseline passes validate_rules, so a malformed gh_api rule (unknown key,
 # empty path, bad category) fails there.
-# `|| true` is load-bearing, and this is the only place in the suite that
-# needs it. ccg-audit exits 1 whenever a required rule fails, which it
-# always does on the bare fixture, and `set -o pipefail` propagates that
-# through the jq pipe. Everywhere else the suite spends an audit's output as
-# an *argument* to assert_eq, where the substitution's exit status is
-# discarded; here it is an assignment, whose status IS the substitution's,
-# so under `set -e` the unguarded form aborts the whole file silently before
-# a single github assertion runs — no output, no failure message, exit 1.
-gh_ids="$("$AUDIT" --repo "$DATA/bare" --baseline "$BASELINE" --offline --format json |
-  jq -r '.results[] | select(.category == "github") | .id')" || true
+# The `|| true` that used to guard this assignment now lives inside
+# cached_audit, which is where every audit in this file is run: ccg-audit
+# exits 1 whenever a required rule fails, which it always does on the bare
+# fixture, and an assignment's status IS the substitution's, so under `set -e`
+# the unguarded form aborts the whole file silently before a single github
+# assertion runs — no output, no failure message, exit 1. Anywhere the report
+# is spent as an *argument* the status is discarded and it never mattered;
+# here it would have, which is why the guard had to move rather than go away.
+gh_ids="$(cached_audit "$DATA/bare" |
+  jq -r '.results[] | select(.category == "github") | .id')"
 assert_contains "the github category is populated" "$gh_ids" "gh.branch-protection"
 
 assert_eq "every github rule skips when offline" "0" \
-  "$("$AUDIT" --repo "$DATA/bare" --baseline "$BASELINE" --offline --format json |
+  "$(cached_audit "$DATA/bare" |
     jq '[.results[] | select(.category == "github" and .status != "skip")] | length')"
 
 assert_eq "no github rule is scored when skipped" "0" \
-  "$("$AUDIT" --repo "$DATA/bare" --baseline "$BASELINE" --offline --format json |
+  "$(cached_audit "$DATA/bare" |
     jq '[.results[] | select(.category == "github")
            | select(.status == "pass" or .status == "fail")] | length')"
 
@@ -339,7 +351,7 @@ git -C "$ghremote" remote add origin https://github.com/example/example.git
 # keep every gh_api check from producing a verdict. Delete the CCG_OFFLINE
 # early return and this goes red with a fail per ungated rule.
 assert_eq "no github rule reaches a verdict offline, even with a github remote" "0" \
-  "$("$AUDIT" --repo "$ghremote" --baseline "$BASELINE" --offline --format json |
+  "$(cached_audit "$ghremote" |
     jq '[.results[] | select(.category == "github")
            | select(.status == "pass" or .status == "fail")] | length')"
 
@@ -357,7 +369,7 @@ assert_eq "no github rule reaches a verdict offline, even with a github remote" 
 # must never touch the network — and would score a vacuous pass in CI, where
 # there are no credentials for it to fail with.
 assert_eq "the offline gate itself is what stops the gh_api rules" "true" \
-  "$("$AUDIT" --repo "$ghremote" --baseline "$BASELINE" --offline --format json |
+  "$(cached_audit "$ghremote" |
     jq '[.results[] | select(.category == "github")] | any(.detail == "offline mode")')"
 
 online_ids="$(yq -r '[.rules[] | select(.applies_when.online == true) | .id] | join(" ")' \
@@ -366,7 +378,7 @@ assert_eq "the three branch rules are the ones gated on online: true" \
   "gh.branch-protection gh.linear-history gh.no-force-push" "$online_ids"
 for id in $online_ids; do
   assert_eq "$id skips offline even with a github remote present" "skip" \
-    "$(status_of "$ghremote" "$id")"
+    "$(cached_status "$ghremote" "$id")"
 done
 assert_eq "every online-gated rule is a command check that shells out to gh" "" \
   "$(yq -r '[.rules[] | select(.applies_when.online == true)
@@ -412,12 +424,11 @@ git -C "$fresh" init -q
 # closing re-audit, and that is a failure worth naming rather than swallowing.
 assert_exit_code "ccg-apply takes an empty git repo to a clean audit" 0 \
   "$APPLY" --repo "$fresh" --baseline "$BASELINE" --assets "$ASSETS" --offline
+cache_reset
 
-# `|| true` for the same reason the gh_ids assignment above needs it: this is
-# an assignment, so under `set -e` with `pipefail` a non-zero ccg-audit would
-# abort the whole file here, silently, before any of the assertions that exist
-# to explain why it exited non-zero ever run.
-report="$("$AUDIT" --repo "$fresh" --baseline "$BASELINE" --offline --format json)" || true
+# cached_audit carries the `|| true` this assignment needs; see the gh_ids
+# note above for why an assignment is the one shape where it matters.
+report="$(cached_audit "$fresh")"
 
 assert_eq "a scaffolded repo has no required failures" "0" \
   "$(jq -r .score.required.fail <<<"$report")"
@@ -490,6 +501,7 @@ snapshot_tree() {
 tree_before="$(snapshot_tree "$fresh")"
 assert_exit_code "a second ccg-apply on a compliant repo still exits clean" 0 \
   "$APPLY" --repo "$fresh" --baseline "$BASELINE" --assets "$ASSETS" --offline
+cache_reset
 tree_after="$(snapshot_tree "$fresh")"
 assert_eq "ccg-apply is idempotent" "$tree_before" "$tree_after"
 

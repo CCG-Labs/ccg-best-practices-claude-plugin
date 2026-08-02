@@ -47,8 +47,8 @@ jobs:
 
       - name: Lint shell
         run: |
-          shellcheck bin/ccg-audit bin/ccg-apply bin/lib/*.sh tests/*.sh
-          shfmt -d -i 2 -ci bin/ccg-audit bin/ccg-apply bin/lib/*.sh tests/*.sh
+          shellcheck bin/ccg-audit bin/ccg-apply bin/lib/*.sh tests/*.sh tests/lib/*.sh
+          shfmt -d -i 2 -ci bin/ccg-audit bin/ccg-apply bin/lib/*.sh tests/*.sh tests/lib/*.sh
 
       - name: Run tests
         run: bash tests/run-all.sh

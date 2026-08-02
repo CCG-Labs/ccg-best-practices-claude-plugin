@@ -38,10 +38,15 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly SCRIPT_DIR
 readonly ROOT="$SCRIPT_DIR/.."
 readonly AUDIT="$SCRIPT_DIR/../bin/ccg-audit"
+readonly APPLY="$SCRIPT_DIR/../bin/ccg-apply"
+readonly ASSETS="$SCRIPT_DIR/../assets"
 readonly BASELINE="$SCRIPT_DIR/../baseline"
 readonly DATA="$SCRIPT_DIR/testdata/baseline"
+readonly SELF="${BASH_SOURCE[0]}"
 # shellcheck source=tests/helpers.sh
 source "$SCRIPT_DIR/helpers.sh"
+# shellcheck source=tests/lib/audit-cache.sh
+source "$SCRIPT_DIR/lib/audit-cache.sh"
 # For _ccg_expand_placeholders. The branch-rule scenarios below run a rule's
 # own cmd out of the manifest, and a copy of the expansion here would be a
 # copy that can disagree with the engine — which is the exact class of defect
@@ -60,6 +65,7 @@ unset GIT_DIR GIT_WORK_TREE
 WORK="$(mktemp -d)"
 readonly WORK
 trap 'rm -rf "$WORK"' EXIT
+cache_init "$WORK/audit-cache"
 
 # claim <doc path, repo-relative> <verbatim phrase from it> <expected> <actual>
 claim() {
@@ -68,14 +74,32 @@ claim() {
   assert_eq "[$doc] measured: $phrase" "$expected" "$actual"
 }
 
+# status_of/detail_of <repo> <rule-id> [baseline dir]
+#
+# Both route through tests/lib/audit-cache.sh. A report says the same thing
+# however many rules are read out of it, and several repositories below are
+# read two, four, or six times; the cache turns each of those into one audit.
+#
+# Deliberately NOT cached, and each says why where it is defined: warn_of
+# (asserts on stderr, which the cache discards), stubbed (varies PATH and
+# counts the stub's invocations, so a hit would prove nothing), origin_slug
+# (a fresh repository per URL form, so there is nothing to reuse), and the
+# unreadable-repo audit (a stubbed gh again). Nothing in this file mutates a
+# repository between two cached reads of it, so there is no cache_reset here.
 status_of() {
-  "$AUDIT" --repo "$1" --baseline "${3:-$BASELINE}" --offline --format json |
-    jq -r --arg id "$2" '.results[] | select(.id == $id) | .status'
+  if [ "$#" -ge 3 ]; then
+    cached_status "$1" "$2" --baseline "$3"
+  else
+    cached_status "$1" "$2"
+  fi
 }
 
 detail_of() {
-  "$AUDIT" --repo "$1" --baseline "${3:-$BASELINE}" --offline --format json |
-    jq -r --arg id "$2" '.results[] | select(.id == $id) | .detail'
+  if [ "$#" -ge 3 ]; then
+    cached_detail "$1" "$2" --baseline "$3"
+  else
+    cached_detail "$1" "$2"
+  fi
 }
 
 severity_of() {
@@ -181,12 +205,59 @@ claim baseline/SCHEMA.md 'detail: "exit 1, want 0: "' \
 # ...and that no rule in the shipped baseline still emits that detail. This
 # is the assertion that keeps the convention from decaying: every `command`
 # check must name the file and the reason.
-bare="$("$AUDIT" --repo "$DATA/bad-ci" --baseline "$BASELINE" --offline --format json |
-  jq -r '[.results[] | select(.status == "fail" and .detail == "exit 1, want 0: ") | .id] | join(", ")')" || true
-assert_eq "no shipped rule reports a bare 'exit 1, want 0: ' on the bad-ci fixture" "" "$bare"
-bare="$("$AUDIT" --repo "$DATA/bare" --baseline "$BASELINE" --offline --format json |
-  jq -r '[.results[] | select(.status == "fail" and .detail == "exit 1, want 0: ") | .id] | join(", ")')" || true
-assert_eq "no shipped rule reports a bare 'exit 1, want 0: ' on the bare fixture" "" "$bare"
+#
+# A guard of this shape is only worth what its fixtures reach. The bad-ci and
+# bare fixtures between them drive four of the ten `command` rules to a fail;
+# on the other six every rule below `skip`s, so reverting
+# agent.settings-local-ignored's check to a bare `!` one-liner left this
+# green. Two more fixtures close it:
+#
+#   scaffolded  a resting-state repo, one ccg-apply after `git init`. The two
+#               placeholder rules fail here and nowhere else offline — a bare
+#               repo has no README.md or SECURITY.md for them to inspect, so
+#               applies_when.path_exists skips them there.
+#   gitonly     `git init` and nothing else. The only fixture on which
+#               agent.settings-local-ignored reaches a verdict at all; it is
+#               gated on applies_when.path_exists: .git, and no other fixture
+#               in this file is a git repository with an unprotected path.
+#
+# Those four reach all seven `command` rules that can produce a verdict in an
+# offline suite. The remaining three are the branch rules, gated on
+# `online: true`, and the coverage assertion below derives its expectation
+# from the manifest rather than listing them, so a new `command` rule that no
+# fixture drives goes red here naming itself.
+readonly BARE_DETAIL="exit 1, want 0: "
+
+bare_detail_scaffolded="$WORK/bare-detail-scaffolded"
+mkdir -p "$bare_detail_scaffolded"
+git -C "$bare_detail_scaffolded" init -q
+"$APPLY" --repo "$bare_detail_scaffolded" --baseline "$BASELINE" --assets "$ASSETS" \
+  --offline >/dev/null 2>&1 || true
+
+bare_detail_gitonly="$WORK/bare-detail-gitonly"
+mkdir -p "$bare_detail_gitonly"
+git -C "$bare_detail_gitonly" init -q
+
+bare_detail_reached=""
+for fixture in "$DATA/bad-ci" "$DATA/bare" "$bare_detail_scaffolded" "$bare_detail_gitonly"; do
+  bare_detail_report="$(cached_audit "$fixture")"
+  assert_eq "no shipped rule reports a bare '$BARE_DETAIL' on the $(basename "$fixture") fixture" "" \
+    "$(jq -r --arg d "$BARE_DETAIL" \
+      '[.results[] | select(.status == "fail" and .detail == $d) | .id] | join(", ")' \
+      <<<"$bare_detail_report")"
+  bare_detail_reached+="$(jq -r '.results[] | select(.status == "fail") | .id' \
+    <<<"$bare_detail_report")"$'\n'
+done
+
+# The coverage half. Without it the four assertions above are satisfied by a
+# rule that never runs, which is the state this guard was in.
+readonly OFFLINE_COMMAND_IDS="$WORK/offline-command-ids"
+yq -r '.rules[] | select(.check.type == "command" and .applies_when.online != true) | .id' \
+  "$BASELINE/core.yaml" | sort >"$OFFLINE_COMMAND_IDS"
+bare_detail_covered="$(printf '%s' "$bare_detail_reached" | sort -u |
+  grep -Fxf "$OFFLINE_COMMAND_IDS" | tr '\n' ' ')" || true
+assert_eq "every command rule that can fail offline is driven to a fail by one of those four fixtures" \
+  "$(tr '\n' ' ' <"$OFFLINE_COMMAND_IDS")" "$bare_detail_covered"
 
 echo "Testing documented claims — placeholders"
 
@@ -310,7 +381,6 @@ claim baseline/SCHEMA.md 'when the branch name falls outside `[A-Za-z0-9._/-]`' 
 
 # A remedy.cmd is NOT substituted. Measured by running one and reading what
 # it wrote: the literal token, not the slug.
-readonly APPLY="$SCRIPT_DIR/../bin/ccg-apply"
 ph_remedy_baseline="$WORK/ph-remedy-baseline"
 mkdir -p "$ph_remedy_baseline"
 cat >"$ph_remedy_baseline/core.yaml" <<'YAML'
@@ -389,21 +459,28 @@ printf '%s\n' "$CCG_FAKE_ORIGIN"
 STUB
 chmod +x "$SED_BIN/git"
 
-remedy_slugs() {
-  local cmd pipeline url out=""
+# One pipeline per github command remedy, in manifest order. Everything from
+# `git remote get-url origin` to the closing paren; no `sed` expression in
+# these remedies contains a paren.
+remedy_pipelines() {
+  local cmd pipeline
   while IFS= read -r cmd; do
-    # Everything from `git remote get-url origin` to the closing paren. No
-    # `sed` expression in these remedies contains a paren.
     pipeline="git remote get-url origin${cmd#*git remote get-url origin}"
-    pipeline="${pipeline%%)*}"
+    printf '%s\n' "${pipeline%%)*}"
+  done < <(yq -r '.rules[] | select(.category == "github" and .remedy.type == "command")
+                  | .remedy.cmd' "$BASELINE/core.yaml")
+}
+
+remedy_slugs() {
+  local pipeline url out=""
+  while IFS= read -r pipeline; do
     for url in "git@github.com:owner/repo.git" \
       "https://github.com/owner/repo.git" \
       "ssh://git@github.com/owner/repo.git"; do
       out="$out$(PATH="$SED_BIN:$PATH" CCG_FAKE_ORIGIN="$url" bash -c "$pipeline")
 "
     done
-  done < <(yq -r '.rules[] | select(.category == "github" and .remedy.type == "command")
-                  | .remedy.cmd' "$BASELINE/core.yaml")
+  done < <(remedy_pipelines)
   printf '%s' "$out" | sort -u | tr '\n' ' ' | sed 's/ $//'
 }
 readonly REMEDY_COUNT=11
@@ -411,9 +488,32 @@ assert_eq "[references/github.md] there are still $REMEDY_COUNT github command r
   "$REMEDY_COUNT" \
   "$(yq -r '[.rules[] | select(.category == "github" and .remedy.type == "command")]
             | length' "$BASELINE/core.yaml")"
+assert_eq "[references/github.md] ...and a pipeline was extracted from every one of them" \
+  "$REMEDY_COUNT" "$(remedy_pipelines | grep -c .)"
 claim references/github.md \
   '- **The three URL forms in that `sed` must match the three the engine' \
   "owner/repo" "$(remedy_slugs)"
+
+# Producing the right slug is not the whole promise. references/github.md says
+# the copies must stay *identical*, and eleven pipelines that each happen to
+# work are eleven places for the next edit to land in one of them: the
+# behavioural assertion above would stay green through a divergence that only
+# a fourth URL form, or a hostile one, would ever reveal.
+claim references/github.md 'every remaining copy must stay identical.' \
+  "1" "$(remedy_pipelines | sort -u | grep -c .)"
+
+# The other half of the same sentence. A `check.cmd` gets `{owner_repo}` from
+# the engine, so no check may re-derive the slug for itself — and until task 1
+# they all did. A regression here is worse than one in a remedy: it corrupts
+# what a `required` rule *audits*, so the wrong repository is scored and
+# reported on, rather than merely written to.
+assert_eq "[references/github.md] no check.cmd re-derives the slug for itself" "" \
+  "$(yq -r '[.rules[] | select(.check.cmd // "" | test("remote get-url origin")) | .id]
+            | join(", ")' "$BASELINE/core.yaml")"
+assert_eq "[references/github.md] every github command check names its target with {owner_repo}" "" \
+  "$(yq -r '[.rules[] | select(.category == "github" and .check.type == "command")
+            | select(.check.cmd | test("\\{owner_repo\\}") | not) | .id]
+            | join(", ")' "$BASELINE/core.yaml")"
 
 claim baseline/SCHEMA.md 'writes a single line to stderr naming' \
   "ccg-audit: origin is a github.com URL this engine cannot parse into owner/name, so every github rule will skip: git://github.com/owner/repo.git" \
@@ -735,5 +835,52 @@ assert_eq "[references/quality.md] ...but not .env.example" "no" "$(ignores .env
 for path in __pycache__/m.cpython-312.pyc x.pyc dist/app.js build/out.o coverage/index.html; do
   assert_eq "[references/quality.md] the scaffolded .gitignore covers $path" "yes" "$(ignores "$path")"
 done
+
+echo "Testing documented claims — the registry itself"
+
+# Everything above prevents a KNOWN claim from going stale. Nothing above
+# notices a claim that was never registered, and that is the larger hole: the
+# defect this file exists to catch is prose written from memory, which is
+# exactly the prose nobody thought to register.
+#
+# Neither assertion below is airtight, and neither is meant to be. The bar is
+# that an omission become noticeable at the moment it is made, which nothing
+# currently does.
+#
+# Both read this file's own source. Every `claim` call names its document as
+# the first word after `claim` at the start of a line, so the registry can be
+# recovered with a grep — no second list to keep in step with the first.
+claimed_docs() {
+  grep -oE '^claim +[A-Za-z0-9_./-]+' "$SELF" | awk '{print $2}' | sort -u
+}
+
+# (1) Coverage by file, derived from the filesystem rather than listed. Every
+# reference page, the schema, the README, and the manifest are documents that
+# can carry a measured claim; a document with none registered is either
+# claim-free or unguarded, and only the author can tell which. This is the
+# case that arises next: the per-stack tasks each add a references/*.md, and
+# adding one with no `claim` call goes red here on the commit that adds it,
+# rather than silently joining the guarded set with zero coverage.
+uncovered_docs() {
+  local doc
+  for doc in README.md baseline/SCHEMA.md baseline/core.yaml "$ROOT"/references/*.md; do
+    doc="${doc#"$ROOT"/}"
+    grep -qxF "$doc" <<<"$(claimed_docs)" || printf '%s\n' "$doc"
+  done
+}
+assert_eq "every guardable document has at least one registered claim" "" \
+  "$(uncovered_docs | tr '\n' ' ' | sed 's/ $//')"
+
+# (2) The count. A new documented claim inside an already-covered file is the
+# case (1) misses, and there is no cheap way to detect it from the prose —
+# these documents have no marker convention, and their "measured"/"verified"
+# vocabulary tracks registration far too loosely to assert on. What a pinned
+# count does buy is that changing the guarded surface at all is a deliberate
+# edit with a number attached, which a reviewer sees. Bump it when you add a
+# claim; if you are bumping it downward, say in the commit message why the
+# claim stopped being measurable.
+readonly REGISTERED_CLAIMS=39
+assert_eq "this file registers $REGISTERED_CLAIMS documented claims (bump this when you add one)" \
+  "$REGISTERED_CLAIMS" "$(grep -cE '^claim +[A-Za-z0-9_./-]+' "$SELF")"
 
 finish_tests
