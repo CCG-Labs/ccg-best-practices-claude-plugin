@@ -164,38 +164,58 @@ regex happened to admit:
 |---|---|
 | `pre-commit run …` | the console script |
 | `python -m pre_commit run …` (`python3`, `py`) | a `pip install` does not always put the console script on PATH — a `--user` install, some CI images. Note the module is `pre_commit` with an **underscore** while the command is `pre-commit` with a **hyphen**: one pattern does not cover both by accident, and the module form used to fail this `required` rule on repositories that genuinely ran the hooks |
-| one leading runner out of `uv run`, `uvx`, `poetry run`, `pipenv run`, `pipx run`, `pdm run`, `hatch run`, `rye run` | the wrapper's next argument **is** the command, so the workflow text still names `pre-commit` |
+| one leading runner out of `uv run`, `uv tool run`, `uvx`, `poetry run`, `pipenv run`, `pipx run`, `pdm run`, `hatch run`, `rye run` | the wrapper's next **non-option** argument is the command, so the workflow text still names `pre-commit` |
+| …and that runner may carry its own options first, with or without values | `uv run --frozen pre-commit run` is the ordinary CI spelling — `--frozen` skips re-locking — and `pipx run --spec pre-commit pre-commit run` needs the value form. Without option tolerance every one of those measured `fail`, which is a CI-blocking red on a standard idiom |
 
-The criterion in that last row is the whole rule for extending the list, and
+The criterion in that third row is the whole rule for extending the list, and
 it is what excludes `make lint`, `npm run pre-commit`, `tox -e lint`,
 `nox -s pre-commit` and `just pre-commit`: those name a **target**, and a
 target's name says nothing about what it runs. Accepting them would be the
 `name: pre-commit run` false green all over again. Adding a genuine runner is
 a one-token edit to an explicit list plus a line in the spelling matrix.
 
+The option tolerance is written to preserve that criterion rather than to
+relax it: a value is only ever consumed *after* an option token, so
+`poetry run --no-root make lint`, `pipx run --spec pre-commit make lint` and
+`uv run --frozen make lint` all still fail, and all three are in the matrix
+as rejections.
+
 `tests/baseline-core.test.sh` runs this rule's own `cmd`, straight out of the
-manifest, over every accepted and every rejected spelling above — one case
-per spelling, deliberately not folded into a single fixture, because the rule
-passes when **any** step matches and a combined fixture would stay green with
-only one spelling still recognised.
+manifest, over every spelling named in this section, accepted and rejected
+alike — one case per spelling, deliberately not folded into a single fixture,
+because the rule passes when **any** step matches and a combined fixture
+would stay green with only one spelling still recognised. Keep the table and
+the matrix in step: `py -m pre_commit run` was documented as accepted with no
+case behind it, and deleting `py` support was a **silent no-op** across the
+entire suite.
 
 #### What it cannot decide, and passes anyway
 
-Green, but the hooks may not run on a given change. None of it is statically
-decidable; each has a fixture so the gap cannot widen or close unnoticed.
+Green, but the hooks may not run on a given change. Each bullet is pinned by
+a measured case so the gap cannot widen or close unnoticed; the **mechanism
+differs and is named per bullet**, because "each has a fixture" has been
+written in this file twice when it was not true. The first two are not
+statically decidable. The third is a deliberate limit on what the rule
+asserts, and part of it *is* decidable.
 
-- **`paths:` / `branches:` filters.** A workflow with both triggers that
-  genuinely runs pre-commit, but filters every trigger to
+- **`paths:` / `branches:` filters.** *(undecidable)* A workflow with both
+  triggers that genuinely runs pre-commit, but filters every trigger to
   `paths: ["docs/**"]`, runs the hooks on almost nothing and still passes.
   Fixture: `ci-precommit-paths-filtered`.
-- **Arbitrary `if:` expressions.** Only the literal `false` is recognised;
-  `if: ${{ github.event_name == 'schedule' }}` is not evaluated. Fixture:
-  `ci-precommit-if-expression`.
-- **Invocation is not gating.** The rule asserts that a live step *invokes*
-  the hooks, not that a hook failure can fail the job.
+- **Arbitrary `if:` expressions.** *(undecidable)* Only the literal `false`
+  is recognised; `if: ${{ github.event_name == 'schedule' }}` is not
+  evaluated. Fixture: `ci-precommit-if-expression`.
+- **Invocation is not gating.** *(deliberate)* The rule asserts that a live
+  step *invokes* the hooks, not that a hook failure can fail the job.
   `pre-commit run --all-files || true`, `echo $(pre-commit run)` and a step
   carrying `continue-on-error: true` all pass, and none of them will ever
-  block a pull request. Pinned in the spelling matrix.
+  block a pull request. `|| true` and `set +e` are undecidable in general,
+  but `continue-on-error: true` is perfectly decidable and is still not
+  filtered: narrowing this rule from invocation to gating would change what
+  it claims rather than fix a bug, and quietly widening what a `required`
+  rule rejects turns a client's green red without warning. Gating belongs in
+  its own rule. **No fixture** — pinned in the spelling matrix and in
+  `tests/docs-claims.test.sh`.
 
 #### What it does not recognise, and fails anyway
 
@@ -216,8 +236,16 @@ that really does run the hooks gets a CI-blocking red.
   `push:` and `pull_request:` triggers alongside `workflow_call:` so it
   satisfies the rule in its own right. Both are one-line changes, and both
   leave the workflow doing what it already did.
-- **An unlisted runner.** A wrapper outside the accepted list above. The fix
-  is to add it to the list, with a case in the spelling matrix.
+- **An unrecognised invocation.** A wrapper outside the accepted list, or a
+  shape this pattern does not model at all: an environment-variable prefix
+  (`SKIP=flake8 pre-commit run --all-files`), a path-qualified command
+  (`.venv/bin/pre-commit run`), `bash -c '…'`, `xargs`, or a
+  `if …; then pre-commit run; fi` guard. All of these are pre-existing —
+  none was introduced by the runner whitelist — and all are recorded here for
+  a later deliberate decision rather than chased piecemeal. The fix for a
+  missing runner is to add it to the list with a case in the spelling matrix;
+  the fix for the other shapes is a step that names the command plainly.
+  **No fixture** — pinned by the rejected half of the spelling matrix.
 
 So read a green as: a live step in a workflow with both triggers invokes
 `pre-commit run`. Not that the hooks execute on the change in front of you,

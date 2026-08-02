@@ -320,35 +320,61 @@ rules:
   # does not always put the script on PATH and the module is spelt with an
   # UNDERSCORE while the command has a HYPHEN, so one pattern does not cover
   # both by accident; and one leading runner out of an explicit list —
-  # uv/uvx, poetry, pipenv, pipx, pdm, hatch, rye. The criterion for that
-  # list is that the wrapper's next argument IS the command, so the workflow
-  # text still names pre-commit. make, npm run, tox -e, nox -s and just name
-  # a TARGET instead, and a target's name says nothing about what it runs —
-  # accepting them would be the `name: pre-commit run` false green again.
-  # tests/baseline-core.test.sh runs this rule's own cmd over every accepted
-  # and every rejected spelling.
+  # `uv run`, `uv tool run`, `uvx`, `poetry run`, `pipenv run`, `pipx run`,
+  # `pdm run`, `hatch run`, `rye run` — each of which may carry its own
+  # options first, with or without values: `uv run --frozen pre-commit run`
+  # is the ordinary CI spelling (it skips re-locking), and
+  # `pipx run --spec pre-commit pre-commit run` needs the value form.
   #
-  # WHAT REMAINS UNDECIDED. Split by DIRECTION, because that is what matters
-  # to whoever reads the finding, and each has a fixture:
+  # The criterion for the list is that the wrapper's next NON-OPTION argument
+  # IS the command, so the workflow text still names pre-commit. The option
+  # tolerance is written to preserve exactly that: an option's value is only
+  # consumed after an option token, so `poetry run --no-root make lint` and
+  # `pipx run --spec pre-commit make lint` still fail. make, npm run, tox -e,
+  # nox -s and just name a TARGET rather than a command, and a target's name
+  # says nothing about what it runs — accepting them would be the
+  # `name: pre-commit run` false green again.
+  #
+  # tests/baseline-core.test.sh runs this rule's own cmd over every spelling
+  # named above, accepted and rejected alike, one case each. Keep that in
+  # step: `py -m pre_commit run` was documented as accepted with no case
+  # behind it, and deleting `py` support was a silent no-op across the whole
+  # suite.
+  #
+  # WHAT REMAINS UNDECIDED, split by DIRECTION, because that is what matters
+  # to whoever reads the finding. Each is pinned by a measured case; the
+  # mechanism differs and is named, because "each has a fixture" has been
+  # written here twice when it was not true.
   #
   #   PASSES ANYWAY (green, but the hooks may not run on a given change)
   #     paths:/branches: filters   Every trigger filtered to `paths:
-  #       ["docs/**"]` still passes. ci-precommit-paths-filtered.
+  #       ["docs/**"]` still passes. Not statically decidable.
+  #       Fixture: ci-precommit-paths-filtered.
   #     arbitrary `if:` expressions  Only the literal `false` is recognised;
-  #       `if: ${{ ... }}` is not evaluated. ci-precommit-if-expression.
+  #       `if: ${{ ... }}` is not evaluated. Not statically decidable.
+  #       Fixture: ci-precommit-if-expression.
   #     invocation is not gating   `pre-commit run || true`,
   #       `echo $(pre-commit run)` and a step marked
   #       `continue-on-error: true` all invoke the hooks and none of them can
-  #       fail the job. Pinned in the spelling matrix.
+  #       fail the job. `continue-on-error` IS decidable and is deliberately
+  #       not filtered: this rule asserts invocation, and narrowing it to
+  #       gating would change what it claims rather than fix a bug. Pinned in
+  #       the spelling matrix and in tests/docs-claims.test.sh, not a fixture.
   #
   #   FAILS ANYWAY (red on a repository that really does run the hooks —
   #   the more expensive direction, since this rule is `required`)
   #     reusable workflows        A job whose work is `uses:` another
   #       workflow is not followed, and the callee may live in a different
-  #       repository, so no static scan can. ci-precommit-reusable-caller.
-  #       The operator's fix is to add a direct pre-commit step, or to give
-  #       the callee its own push/pull_request triggers.
-  #     an unlisted runner        A wrapper outside the list above.
+  #       repository, so no static scan can. The operator's fix is to add a
+  #       direct pre-commit step, or to give the callee its own
+  #       push/pull_request triggers. Fixture: ci-precommit-reusable-caller.
+  #     an unrecognised invocation  A wrapper outside the list above, or a
+  #       shape this pattern does not model — an env-var prefix
+  #       (`SKIP=x pre-commit run`), a path-qualified command
+  #       (`.venv/bin/pre-commit run`), `bash -c`, `xargs`, or an `if ...;
+  #       then` guard. All pre-existing and all recorded for a later
+  #       deliberate decision. Pinned by the rejected half of the spelling
+  #       matrix, not a fixture.
   - id: quality.ci-workflow
     category: quality
     severity: required
@@ -365,7 +391,7 @@ rules:
         # (hyphen) and the module `pre_commit` (underscore), which is not the
         # same string and does not come along for free.
         anchor='(^|[;&|(])[[:space:]]*'
-        runner='((uv|poetry|pipenv|pipx|pdm|hatch|rye)[[:space:]]+run|uvx)[[:space:]]+'
+        runner='((uv[[:space:]]+tool|uv|poetry|pipenv|pipx|pdm|hatch|rye)[[:space:]]+run|uvx)(([[:space:]]+-[^[:space:]]+)([[:space:]]+[^-[:space:]][^[:space:]]*)?)*[[:space:]]+'
         invoke='(pre-commit|(python3?|py)[[:space:]]+-m[[:space:]]+pre_commit)[[:space:]]+run([^A-Za-z0-9_-]|$)'
         action="^[[:space:]]*[\"']?pre-commit/action@"
         scanned=""

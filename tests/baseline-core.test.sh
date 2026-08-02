@@ -262,6 +262,7 @@ pre-commit run
 set -e && pre-commit run --all-files
 python -m pre_commit run --all-files
 python3 -m pre_commit run --all-files
+py -m pre_commit run --all-files
 uv run pre-commit run --all-files
 uvx pre-commit run --all-files
 poetry run pre-commit run --all-files
@@ -270,6 +271,11 @@ pipx run pre-commit run --all-files
 pdm run pre-commit run --all-files
 hatch run pre-commit run --all-files
 rye run pre-commit run --all-files
+uv run --frozen pre-commit run --all-files
+uv run --no-sync pre-commit run --all-files
+uv tool run pre-commit run --all-files
+pipx run --spec pre-commit pre-commit run --all-files
+uvx --from pre-commit pre-commit run --all-files
 SPELLINGS
 
 # Rejected, each for a stated reason. The target runners (make, npm, tox,
@@ -290,6 +296,10 @@ just pre-commit run
 pre-commit install
 python -m pre-commit run
 pre-commit runner --all-files
+uv run --frozen make lint
+pipx run --spec pre-commit make lint
+poetry run --no-root make lint
+poetry run echo pre-commit run
 SPELLINGS
 
 # Accepted, and the reason the documentation has to say so: this rule asserts

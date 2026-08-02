@@ -182,11 +182,49 @@ claim references/quality.md '#### Mentioning pre-commit is not running it' \
   "$(mention_statuses ci-precommit-in-name ci-precommit-in-env ci-precommit-in-echo \
     ci-precommit-if-false)"
 
+# A scratch repo whose single workflow has both triggers and one step made of
+# the given YAML lines. Used for the claims whose subject is the shape of a
+# step rather than the shape of a whole workflow — cheaper to read than a
+# fixture per shape, and the shape is visible at the assertion.
+ci_step_repo() {
+  local dir="$WORK/ci-step-$1"
+  mkdir -p "$dir/.github/workflows"
+  {
+    printf 'name: CI\non:\n  push:\n  pull_request:\n'
+    printf 'permissions:\n  contents: read\njobs:\n  hooks:\n'
+    printf '    runs-on: ubuntu-latest\n    steps:\n'
+    shift
+    printf '      %s\n' "$@"
+  } >"$dir/.github/workflows/ci.yml"
+  printf '%s' "$dir"
+}
+
 # The accepted spellings. The module form is the one that mattered: it is a
 # real invocation of the same hooks and it used to FAIL this required rule,
 # which is a CI-blocking red on a repository doing the right thing.
+#
+# All three interpreter names the table lists, not just the one the fixture
+# happens to use. `py` was documented as accepted with nothing measuring it,
+# and deleting `py` support was a silent no-op across the whole suite — the
+# exact failure this file exists to prevent, reached by listing something in
+# prose that no case covered.
+mod_python="$(ci_step_repo mod-python '- run: python -m pre_commit run --all-files')"
+mod_py="$(ci_step_repo mod-py '- run: py -m pre_commit run --all-files')"
 claim references/quality.md '| `python -m pre_commit run …` (`python3`, `py`) |' \
-  "pass" "$(status_of "$DATA/ci-precommit-module-form" quality.ci-workflow)"
+  "pass pass pass" \
+  "$(status_of "$DATA/ci-precommit-module-form" quality.ci-workflow) $(status_of "$mod_python" quality.ci-workflow) $(status_of "$mod_py" quality.ci-workflow)"
+
+# Option tolerance between the runner and the command, and the criterion it
+# must not break, in one expectation because the two halves only mean
+# something together. `uv run --frozen` is the ordinary CI spelling and used
+# to measure `fail`; `poetry run --no-root make lint` must keep failing, or
+# the tolerance has quietly turned the whitelist into "any wrapper, any
+# argument".
+opt_accepted="$(ci_step_repo opt-accepted '- run: uv run --frozen pre-commit run --all-files')"
+opt_rejected="$(ci_step_repo opt-rejected '- run: poetry run --no-root make lint')"
+claim references/quality.md '| …and that runner may carry its own options first, with or without values |' \
+  "pass fail" \
+  "$(status_of "$opt_accepted" quality.ci-workflow) $(status_of "$opt_rejected" quality.ci-workflow)"
 
 # The residuals, split by DIRECTION, because a documented gap that passes and
 # a documented gap that fails are different problems for whoever reads the
@@ -200,26 +238,14 @@ claim references/quality.md '#### What it does not recognise, and fails anyway' 
   "fail" "$(status_of "$DATA/ci-precommit-reusable-caller" quality.ci-workflow)"
 
 # Invocation is not gating. All three of these run the hooks and none can
-# fail the job, so a green does not mean a hook failure blocks the PR.
-# Written out here rather than reusing a fixture: the point is the step's
-# shape, and three scratch workflows are cheaper to read than three fixtures.
-ci_step_repo() {
-  local dir="$WORK/ci-step-$1"
-  mkdir -p "$dir/.github/workflows"
-  {
-    printf 'name: CI\non:\n  push:\n  pull_request:\n'
-    printf 'permissions:\n  contents: read\njobs:\n  hooks:\n'
-    printf '    runs-on: ubuntu-latest\n    steps:\n'
-    shift
-    printf '      %s\n' "$@"
-  } >"$dir/.github/workflows/ci.yml"
-  printf '%s' "$dir"
-}
+# fail the job, so a green does not mean a hook failure blocks the PR. The
+# `continue-on-error` one is the decidable member of the set and is
+# deliberately still a pass — see the bullet this registers.
 ungated_or_true="$(ci_step_repo or-true '- run: pre-commit run --all-files || true')"
 ungated_subshell="$(ci_step_repo subshell '- run: echo $(pre-commit run)')"
 ungated_continue="$(ci_step_repo continue-on-error \
   '- continue-on-error: true' '  run: pre-commit run --all-files')"
-claim references/quality.md '- **Invocation is not gating.** The rule asserts that a live step *invokes*' \
+claim references/quality.md '- **Invocation is not gating.** *(deliberate)* The rule asserts that a live' \
   "pass pass pass" \
   "$(status_of "$ungated_or_true" quality.ci-workflow) $(status_of "$ungated_subshell" quality.ci-workflow) $(status_of "$ungated_continue" quality.ci-workflow)"
 
@@ -1050,7 +1076,7 @@ assert_eq "every guardable document has at least one registered claim" "" \
 # edit with a number attached, which a reviewer sees. Bump it when you add a
 # claim; if you are bumping it downward, say in the commit message why the
 # claim stopped being measurable.
-readonly REGISTERED_CLAIMS=55
+readonly REGISTERED_CLAIMS=56
 assert_eq "this file registers $REGISTERED_CLAIMS documented claims (bump this when you add one)" \
   "$REGISTERED_CLAIMS" "$(grep -cE '^claim +[A-Za-z0-9_./-]+' "$SELF")"
 
