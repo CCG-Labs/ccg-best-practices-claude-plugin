@@ -140,8 +140,10 @@ echo "Testing documented claims — quality.ci-workflow's narrowed assertion"
 # cheap half; the expensive half is below, because promoting a rule whose
 # remedy scaffolds a file is what turns three other `required` rules loose on
 # an asset this suite cannot execute.
-claim references/quality.md '`quality.ci-workflow` is `required`, and its assertion is deliberately' \
+claim references/quality.md '| `quality.ci-workflow` | `required` | a workflow exists under `.github/workflows/` and is triggered by **both** `push` and `pull_request` |' \
   "required" "$(severity_of quality.ci-workflow)"
+claim references/quality.md '| `quality.ci-runs-precommit` | `recommended` | a live step in such a workflow actually **invokes** this repository'"'"'s pre-commit hooks |' \
+  "recommended" "$(severity_of quality.ci-runs-precommit)"
 
 # The shipped asset, exactly as ccg-apply would write it, measured against
 # the three rules it activates merely by existing plus the one it satisfies.
@@ -156,25 +158,20 @@ wf_statuses() {
   printf '%s' "${out% }"
 }
 claim references/quality.md 'and asserts all three pass against it, plus' \
-  "pass pass pass pass" \
+  "pass pass pass pass pass" \
   "$(wf_statuses quality.ci-permissions quality.actions-sha-pinned \
-    quality.no-static-aws-keys quality.ci-workflow)"
+    quality.no-static-aws-keys quality.ci-workflow quality.ci-runs-precommit)"
 
 # What the rule does NOT assert, measured in both directions and in one
-# expectation, because the two halves only mean something together: the
-# shipped asset runs no tests whatever and passes, while a workflow that runs
-# a full test suite on both triggers and no pre-commit fails.
-claim references/quality.md 'whose test suite no workflow ever executes passes this rule.' \
-  "pass fail" \
-  "$(status_of "$asset_wf" quality.ci-workflow) $(status_of "$DATA/ci-tests-only" quality.ci-workflow)"
-claim references/quality.md 'Both triggers are required, not either one.' \
+# Both triggers are the required rule's whole second half.
+claim references/quality.md 'Both triggers, not either one. A workflow wired to `push` only never sees a' \
   "fail" "$(status_of "$DATA/ci-precommit-push-only" quality.ci-workflow)"
 
 # Mentioning is not running. Every one of these four scored a green on this
 # `required` rule under the first version of the check, which greped the file.
 mention_statuses() {
   local d out=""
-  for d in "$@"; do out="$out$(status_of "$DATA/$d" quality.ci-workflow) "; done
+  for d in "$@"; do out="$out$(status_of "$DATA/$d" quality.ci-runs-precommit) "; done
   printf '%s' "${out% }"
 }
 claim references/quality.md '#### Mentioning pre-commit is not running it' \
@@ -199,9 +196,19 @@ ci_step_repo() {
   printf '%s' "$dir"
 }
 
+echo_only="$(ci_step_repo echo-only '- run: echo hello')"
+
+# The required rule is satisfied by a workflow that does nothing this
+# baseline cares about; the recommended one is what says otherwise. Three
+# measurements in one expectation, because the split IS the claim.
+claim references/quality.md 'is `echo hello` satisfies it. So does one that runs a full test suite, and so' \
+  "pass pass fail" \
+  "$(status_of "$echo_only" quality.ci-workflow) $(status_of "$DATA/ci-tests-only" quality.ci-workflow) $(status_of "$DATA/ci-tests-only" quality.ci-runs-precommit)"
+
 # The accepted spellings. The module form is the one that mattered: it is a
-# real invocation of the same hooks and it used to FAIL this required rule,
-# which is a CI-blocking red on a repository doing the right thing.
+# real invocation of the same hooks and it read as red, which was a blocked
+# merge on a repository doing the right thing while this assertion still sat
+# at `required`.
 #
 # All three interpreter names the table lists, not just the one the fixture
 # happens to use. `py` was documented as accepted with nothing measuring it,
@@ -212,7 +219,7 @@ mod_python="$(ci_step_repo mod-python '- run: python -m pre_commit run --all-fil
 mod_py="$(ci_step_repo mod-py '- run: py -m pre_commit run --all-files')"
 claim references/quality.md '| `python -m pre_commit run …` (`python3`, `py`) |' \
   "pass pass pass" \
-  "$(status_of "$DATA/ci-precommit-module-form" quality.ci-workflow) $(status_of "$mod_python" quality.ci-workflow) $(status_of "$mod_py" quality.ci-workflow)"
+  "$(status_of "$DATA/ci-precommit-module-form" quality.ci-runs-precommit) $(status_of "$mod_python" quality.ci-runs-precommit) $(status_of "$mod_py" quality.ci-runs-precommit)"
 
 # Option tolerance between the runner and the command, and the criterion it
 # must not break, in one expectation because the two halves only mean
@@ -229,14 +236,14 @@ opt_spec_accepted="$(ci_step_repo opt-spec '- run: pipx run --spec pre-commit pr
 opt_rejected="$(ci_step_repo opt-rejected '- run: uv run --frozen echo pre-commit run')"
 claim references/quality.md '| …and that runner may carry its own options first — and an option'"'"'s value, **which must itself name pre-commit** |' \
   "pass pass fail" \
-  "$(status_of "$opt_accepted" quality.ci-workflow) $(status_of "$opt_spec_accepted" quality.ci-workflow) $(status_of "$opt_rejected" quality.ci-workflow)"
+  "$(status_of "$opt_accepted" quality.ci-runs-precommit) $(status_of "$opt_spec_accepted" quality.ci-runs-precommit) $(status_of "$opt_rejected" quality.ci-runs-precommit)"
 
 # The criterion itself, stated structurally because the previous wording was
 # measurably false. A target runner behind one option token is the shape that
 # broke it.
 crit_target="$(ci_step_repo crit-target '- run: poetry run --no-root just pre-commit run')"
 claim references/quality.md '**No slot accepts an arbitrary' \
-  "fail" "$(status_of "$crit_target" quality.ci-workflow)"
+  "fail" "$(status_of "$crit_target" quality.ci-runs-precommit)"
 
 # The environment prefix, same shape and same discipline. `SKIP=…` is
 # pre-commit's own documented way to skip a hook in CI, so leaving it red
@@ -249,20 +256,21 @@ env_accepted="$(ci_step_repo env-accepted \
 env_rejected="$(ci_step_repo env-rejected '- run: FOO=bar echo pre-commit run')"
 claim references/quality.md '| …and any of the above may carry a leading `NAME=value` environment prefix, or the `env NAME=value …` spelling |' \
   "pass fail" \
-  "$(status_of "$env_accepted" quality.ci-workflow) $(status_of "$env_rejected" quality.ci-workflow)"
+  "$(status_of "$env_accepted" quality.ci-runs-precommit) $(status_of "$env_rejected" quality.ci-runs-precommit)"
 
 # And the sentence that generalises the widenings, because it is the lesson
 # rather than the rule. Measured on the three controls that DEMONSTRATE it —
 # each contains the words its widening would newly admit, which is the whole
 # point of the sentence and exactly what the first version of this claim got
 # wrong by measuring a control that could not discriminate.
-ctl_optvalue="$(ci_step_repo ctl-optvalue '- run: poetry run echo pre-commit run')"
+ctl_optvalue="$(ci_step_repo ctl-optvalue '- run: uv run --frozen echo pre-commit run')"
+ctl_hyphen="$(ci_step_repo ctl-hyphen '- run: uv run --frozen my-script pre-commit run')"
 ctl_repeat="$(ci_step_repo ctl-repeat \
   '- run: pipx run --spec pre-commit pre-commit pre-commit run')"
 ctl_wrapper="$(ci_step_repo ctl-wrapper '- run: npm run pre-commit run')"
 claim references/quality.md '**Each widening needs its own negative control to be testable at all**, and' \
-  "fail fail fail fail" \
-  "$(status_of "$ctl_optvalue" quality.ci-workflow) $(status_of "$ctl_repeat" quality.ci-workflow) $(status_of "$ctl_wrapper" quality.ci-workflow) $(status_of "$env_rejected" quality.ci-workflow)"
+  "fail fail fail fail fail" \
+  "$(status_of "$ctl_optvalue" quality.ci-runs-precommit) $(status_of "$ctl_hyphen" quality.ci-runs-precommit) $(status_of "$ctl_repeat" quality.ci-runs-precommit) $(status_of "$ctl_wrapper" quality.ci-runs-precommit) $(status_of "$env_rejected" quality.ci-runs-precommit)"
 
 # The residuals, split by DIRECTION, because a documented gap that passes and
 # a documented gap that fails are different problems for whoever reads the
@@ -270,10 +278,21 @@ claim references/quality.md '**Each widening needs its own negative control to b
 # sentence, so re-labelling one without re-measuring goes red.
 claim references/quality.md '#### What it cannot decide, and passes anyway' \
   "pass pass" \
-  "$(status_of "$DATA/ci-precommit-paths-filtered" quality.ci-workflow) $(status_of "$DATA/ci-precommit-if-expression" quality.ci-workflow)"
+  "$(status_of "$DATA/ci-precommit-paths-filtered" quality.ci-runs-precommit) $(status_of "$DATA/ci-precommit-if-expression" quality.ci-runs-precommit)"
 
 claim references/quality.md '#### What it does not recognise, and fails anyway' \
-  "fail" "$(status_of "$DATA/ci-precommit-reusable-caller" quality.ci-workflow)"
+  "fail" "$(status_of "$DATA/ci-precommit-reusable-caller" quality.ci-runs-precommit)"
+
+# The four idioms the round-5 value constraint regressed. They are documented
+# limitations of a `recommended` rule now, not shipped false reds on a
+# `required` one, and the claim measures all four rather than describing them.
+regressed_python="$(ci_step_repo regressed-python '- run: uv run --python 3.12 pre-commit run --all-files')"
+regressed_uvx="$(ci_step_repo regressed-uvx '- run: uvx --from pre-commit --python 3.12 pre-commit run')"
+regressed_dir="$(ci_step_repo regressed-dir '- run: poetry run --directory subdir pre-commit run')"
+regressed_extras="$(ci_step_repo regressed-extras "- run: pipx run --spec 'pre-commit[toml]' pre-commit run")"
+claim references/quality.md '- **A runner option whose value is not a pre-commit spec.**' \
+  "fail fail fail fail recommended" \
+  "$(status_of "$regressed_python" quality.ci-runs-precommit) $(status_of "$regressed_uvx" quality.ci-runs-precommit) $(status_of "$regressed_dir" quality.ci-runs-precommit) $(status_of "$regressed_extras" quality.ci-runs-precommit) $(severity_of quality.ci-runs-precommit)"
 
 # Invocation is not gating. All three of these run the hooks and none can
 # fail the job, so a green does not mean a hook failure blocks the PR. The
@@ -285,7 +304,7 @@ ungated_continue="$(ci_step_repo continue-on-error \
   '- continue-on-error: true' '  run: pre-commit run --all-files')"
 claim references/quality.md '- **Invocation is not gating.** *(deliberate)* The rule asserts that a live' \
   "pass pass pass" \
-  "$(status_of "$ungated_or_true" quality.ci-workflow) $(status_of "$ungated_subshell" quality.ci-workflow) $(status_of "$ungated_continue" quality.ci-workflow)"
+  "$(status_of "$ungated_or_true" quality.ci-runs-precommit) $(status_of "$ungated_subshell" quality.ci-runs-precommit) $(status_of "$ungated_continue" quality.ci-runs-precommit)"
 
 # ...and that this repository complies with its own newly-required rule by
 # applying the remedy, not by exempting itself.
@@ -431,7 +450,12 @@ claim baseline/SCHEMA.md 'detail: "exit 1, want 0: "' \
 #               gated on applies_when.path_exists: .git, and no other fixture
 #               in this file is a git repository with an unprotected path.
 #
-# Those four reach all seven `command` rules that can produce a verdict in an
+#   ci-tests-only  real CI on both triggers that never runs pre-commit. The
+#               only fixture that drives quality.ci-runs-precommit to a
+#               verdict of fail: on bad-ci and bare it is vacuous or skipped,
+#               and the scaffolded repo satisfies it.
+#
+# Those five reach every `command` rule that can produce a verdict in an
 # offline suite. The remaining three are the branch rules, gated on
 # `online: true`, and the coverage assertion below derives its expectation
 # from the manifest rather than listing them, so a new `command` rule that no
@@ -449,7 +473,8 @@ mkdir -p "$bare_detail_gitonly"
 git -C "$bare_detail_gitonly" init -q
 
 bare_detail_reached=""
-for fixture in "$DATA/bad-ci" "$DATA/bare" "$bare_detail_scaffolded" "$bare_detail_gitonly"; do
+for fixture in "$DATA/bad-ci" "$DATA/bare" "$DATA/ci-tests-only" \
+  "$bare_detail_scaffolded" "$bare_detail_gitonly"; do
   bare_detail_report="$(cached_audit "$fixture")"
   assert_eq "no shipped rule reports a bare '$BARE_DETAIL' on the $(basename "$fixture") fixture" "" \
     "$(jq -r --arg d "$BARE_DETAIL" \
@@ -466,7 +491,7 @@ yq -r '.rules[] | select(.check.type == "command" and .applies_when.online != tr
   "$BASELINE/core.yaml" | sort >"$OFFLINE_COMMAND_IDS"
 bare_detail_covered="$(printf '%s' "$bare_detail_reached" | sort -u |
   grep -Fxf "$OFFLINE_COMMAND_IDS" | tr '\n' ' ')" || true
-assert_eq "every command rule that can fail offline is driven to a fail by one of those four fixtures" \
+assert_eq "every command rule that can fail offline is driven to a fail by one of those five fixtures" \
   "$(tr '\n' ' ' <"$OFFLINE_COMMAND_IDS")" "$bare_detail_covered"
 
 echo "Testing documented claims — the resting state after one ccg-apply"
@@ -1038,11 +1063,11 @@ count_by() {
   key="$1" want="$2" yq -r \
     '[.rules[] | select(.[strenv(key)] == strenv(want))] | length' "$BASELINE/core.yaml"
 }
-claim README.md '16 `required`, 20 `recommended`' \
-  "16 20" "$(count_by severity required) $(count_by severity recommended)"
-claim README.md 'holds 36 stack-independent rules' \
-  "36" "$(yq -r '.rules | length' "$BASELINE/core.yaml")"
-declare -A CATEGORY_COUNTS=([docs]=8 [quality]=8 [agent]=4 [github]=16)
+claim README.md '16 `required`, 21 `recommended`' \
+  "16 21" "$(count_by severity required) $(count_by severity recommended)"
+claim README.md 'holds 37 stack-independent rules' \
+  "37" "$(yq -r '.rules | length' "$BASELINE/core.yaml")"
+declare -A CATEGORY_COUNTS=([docs]=8 [quality]=9 [agent]=4 [github]=16)
 for cat in "${!CATEGORY_COUNTS[@]}"; do
   want="${CATEGORY_COUNTS[$cat]}"
   assert_eq "[README.md] the $cat category still has $want rules" \
@@ -1114,7 +1139,7 @@ assert_eq "every guardable document has at least one registered claim" "" \
 # edit with a number attached, which a reviewer sees. Bump it when you add a
 # claim; if you are bumping it downward, say in the commit message why the
 # claim stopped being measurable.
-readonly REGISTERED_CLAIMS=59
+readonly REGISTERED_CLAIMS=61
 assert_eq "this file registers $REGISTERED_CLAIMS documented claims (bump this when you add one)" \
   "$REGISTERED_CLAIMS" "$(grep -cE '^claim +[A-Za-z0-9_./-]+' "$SELF")"
 

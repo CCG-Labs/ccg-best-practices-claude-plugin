@@ -4,18 +4,18 @@ Background for the `quality.*` rules in `baseline/core.yaml`, in more depth
 than a `rationale` field allows. See `baseline/SCHEMA.md` for the rule and
 check-type reference; this file is prose, not spec.
 
-## The four CI hygiene rules
+## The five CI hygiene rules
 
-`quality.ci-workflow`, `quality.ci-permissions`, `quality.actions-sha-pinned`,
-and `quality.no-static-aws-keys` all look at `.github/workflows/`. Only the
-first has no `applies_when` — it is the one that notices the directory is
-missing, or present and holding nothing that runs the hooks. The other three
-inspect the contents of workflows and so are gated on
-`applies_when: {path_exists: .github/workflows}` so a repo with no CI
-collects exactly one finding about that, not four cascading ones about the
-contents of workflows that do not exist.
+`quality.ci-workflow`, `quality.ci-runs-precommit`, `quality.ci-permissions`,
+`quality.actions-sha-pinned` and `quality.no-static-aws-keys` all look at
+`.github/workflows/`. Only the first has no `applies_when` — it is the one
+that notices the directory is missing. The other four inspect what is in the
+workflows and so are gated on
+`applies_when: {path_exists: .github/workflows}`, so a repo with no CI
+collects exactly one finding about that rather than five cascading ones about
+the contents of workflows that do not exist.
 
-All four also restrict their search to files named `*.yml`/`*.yaml`
+All five also restrict their search to files named `*.yml`/`*.yaml`
 directly under `.github/workflows/` (`find ... -maxdepth 1 -type f \(
 -name "*.yml" -o -name "*.yaml" \)`), because that is exactly what GitHub
 itself treats as a workflow — never a nested path, never a non-YAML file.
@@ -28,54 +28,86 @@ workflows directory holding only a README reported `quality.ci-workflow:
 pass` — the repo looked like it had CI when it had none at all. Scoping the
 `find` to real workflow files fixes all three at once.
 
-### `quality.ci-workflow`: what it asserts, and what it does not
+### `quality.ci-workflow` and `quality.ci-runs-precommit`: the split
 
-`quality.ci-workflow` is `required`, and its assertion is deliberately
-narrower than its rule id: **some workflow file directly under
-`.github/workflows/` runs this repository's pre-commit hooks, on `push` and
-on `pull_request`.** Nothing more.
+These were one rule for five review rounds, and the split is the answer to
+what those rounds measured. **The severity follows what is decidable.**
 
-**It does not assert that this project's tests run in CI.** A repository
-whose test suite no workflow ever executes passes this rule. So does one with
-no build, no type check, and no deploy gate. A reader who takes a green here
-as "my tests run on every PR" is worse off than one who knows it is not being
-claimed, which is why the rule's own rationale says so before it says
-anything else. "CI runs the tests" is a **per-stack** `required` rule in
-`baseline/stacks/<stack>.yaml`, where the manifest knows what the tests are
-and can ship a workflow that runs them.
+| rule | severity | asserts |
+|---|---|---|
+| `quality.ci-workflow` | `required` | a workflow exists under `.github/workflows/` and is triggered by **both** `push` and `pull_request` |
+| `quality.ci-runs-precommit` | `recommended` | a live step in such a workflow actually **invokes** this repository's pre-commit hooks |
 
-What it does assert is a real gate over a real bar. `.pre-commit-config.yaml`
-is itself part of this baseline — gitleaks, `check-yaml`, `check-json`,
-`check-executables-have-shebangs`, and the whitespace fixers — and hooks run
-only for contributors who ran `pre-commit install`, which is nobody by
-default and no bot ever. A workflow that runs them is what turns that config
-from a suggestion into something a pull request cannot get past. And it needs
-to know nothing about the project's language, so it is the one CI claim a
-stack-independent manifest can both make and satisfy.
+The first is parsed out of YAML. It is exact, and across every round of
+review it never once gave a wrong answer.
 
-Both triggers are required, not either one. A pre-commit workflow wired to
-`push` only never sees a pull request from a fork branch — the one class of
-change that arrives from outside the team.
+The second is a textual judgement about shell command lines, and it **traded
+error direction on every single round**: `if: false` wrongly accepted, then
+the module form and reusable-workflow callers wrongly rejected, then `just`
+wrongly accepted behind one option token, then `--python 3.12` wrongly
+rejected. Each fix was correct, and each revealed the next. There is no
+reason to believe any particular iteration is the last one, so the assertion
+lives at `recommended`, where a wrong answer costs a line in a report instead
+of a blocked merge. That is the right price for a claim nobody can make
+exactly, and it is the whole argument for the split.
 
-#### How it got here, and why the earlier rejection does not apply
+Both rules require the triggers and the content to come from the **same**
+file, so a repository cannot satisfy either by pairing a trigger-only
+workflow with a hook-running one that never fires.
+`quality.ci-runs-precommit` is vacuously true when no workflow has both
+triggers — that is `quality.ci-workflow`'s finding, and one problem should
+produce one finding.
 
-The previous version of this rule asserted only that a workflow file existed,
-with a `manual` remedy, and had to be demoted to `recommended` to keep the
-baseline's headline claim true: an empty git repo plus one `ccg-apply` must
-leave zero `required` failures, and a `required` rule the tool cannot satisfy
-makes every scaffolded repo exit 1 on the day it is created.
+#### What `quality.ci-workflow` does not assert
+
+**It says nothing about what the workflow does.** A workflow whose only step
+is `echo hello` satisfies it. So does one that runs a full test suite, and so
+does one that runs nothing this baseline cares about. It asserts that CI
+exists and fires on both events that matter, and a reader who takes a green
+as "my checks run" is worse off than one who knows it is not being claimed.
+
+It also does not assert that this project's **tests** run. "CI runs the
+tests" is a **per-stack** `required` rule in `baseline/stacks/<stack>.yaml`,
+where the manifest knows what the tests are and can ship a workflow that runs
+them.
+
+Both triggers, not either one. A workflow wired to `push` only never sees a
+pull request from a fork branch — the one class of change that arrives from
+outside the team.
+
+#### What `quality.ci-runs-precommit` is for
+
+`.pre-commit-config.yaml` is itself part of this baseline — gitleaks,
+`check-yaml`, `check-json`, `check-executables-have-shebangs`, and the
+whitespace fixers — and hooks run only for contributors who ran
+`pre-commit install`, which is nobody by default and no bot ever. A workflow
+that runs them turns that config from a suggestion into something a pull
+request cannot get past. Everything from here to the end of this section
+describes **that** rule's matcher.
+
+#### How it got here
+
+The first version asserted only that a workflow file existed, with a `manual`
+remedy, and had to be `recommended` to keep the baseline's headline claim
+true: an empty git repo plus one `ccg-apply` must leave zero `required`
+failures, and a `required` rule the tool cannot satisfy makes every
+scaffolded repo exit 1 on the day it is created.
 
 The alternative rejected at the time was "invent an `assets/core/` workflow
 and keep the rule `required`", on the grounds that the only CI a
-stack-independent manifest can write is one that runs pre-commit, which is
-not what the rule's rationale was about — so scaffolding it would have made a
-`required` rule permanently green on repos whose tests never run.
+stack-independent manifest can write is one that runs pre-commit, which was
+not what the rule's rationale claimed — so scaffolding it would have made a
+`required` rule permanently green on repos whose tests never run. That
+objection was to the **pairing**, not to the workflow, and shipping the asset
+alongside a narrowed claim answered it.
 
-That objection was to the **pairing**, not to the workflow. Scaffolding the
-pre-commit workflow while still claiming "CI runs your tests" is the
-silently-green rule. Scaffolding it and narrowing the claim to what it
-actually does is not. Both halves shipped together, which is what makes the
-restored `required` honest.
+What the narrowed claim then ran into is the thing the split fixes. Five
+rounds of review each found the matcher wrong in the opposite direction from
+the last, and the cost of being wrong was set by the severity, not by the
+size of the mistake: at `required`, `--python 3.12` reading as red is a
+blocked merge on a repository doing exactly the right thing. Separating the
+decidable assertion from the undecidable one lets each carry the severity it
+has earned, which no amount of further work on one regex could have done.
 
 #### `assets/core/baseline.yml`, and the three rules it activates
 
@@ -203,8 +235,9 @@ caught by cases that were already rejected for an unrelated reason:
 
 | widening | invisible until |
 |---|---|
-| the option-value slot takes any token | `poetry run echo pre-commit run` |
+| the option-value slot takes any token | `uv run --frozen echo pre-commit run` — it needs an OPTION token, which `poetry run echo pre-commit run` has not got, so that control cannot detect this widening and pairing them was the fourth instance of this class |
 | that slot may repeat | `pipx run --spec pre-commit pre-commit pre-commit run` |
+| that slot takes any hyphenated word | `uv run --frozen my-script pre-commit run` |
 | `npm`/`tox`/`nox`/`make` join the wrapper list | `npm run pre-commit run`, `tox run pre-commit run` |
 
 The older controls could not discriminate the last one: `npm run pre-commit`
@@ -252,8 +285,10 @@ asserts, and part of it *is* decidable.
 
 #### What it does not recognise, and fails anyway
 
-The more expensive direction, because this rule is `required`: a repository
-that really does run the hooks gets a CI-blocking red.
+The more expensive direction — a repository that really does run the hooks
+reads as red. It is survivable only because this rule is `recommended`: every
+item below was a **blocked merge** while the assertion sat at `required`, and
+is now a line in a report.
 
 - **Reusable workflows.** A job whose entire work is `uses:` another
   workflow — `jobs.hooks.uses: ./.github/workflows/hooks.yml` — is not
@@ -269,6 +304,18 @@ that really does run the hooks gets a CI-blocking red.
   `push:` and `pull_request:` triggers alongside `workflow_call:` so it
   satisfies the rule in its own right. Both are one-line changes, and both
   leave the workflow doing what it already did.
+- **A runner option whose value is not a pre-commit spec.**
+  `uv run --python 3.12 pre-commit run`,
+  `uvx --from pre-commit --python 3.12 pre-commit run`,
+  `poetry run --directory subdir pre-commit run`, and
+  `pipx run --spec 'pre-commit[toml]' pre-commit run` all read as red. This
+  is the direct and deliberate cost of the constraint in the table above: the
+  value slot accepts only a pre-commit package spec, which is what makes the
+  criterion structural, and the price is that `--python`, `--directory` and
+  a quoted extras spec are not recognised. Widening the slot to accept any
+  word is exactly the change that produced a false **accept**
+  (`poetry run echo pre-commit run` passing), so it is not the fix. All four
+  are matrix rejections, so the limitation is pinned rather than described.
 - **An unrecognised invocation.** A wrapper outside the accepted list, or a
   shape this pattern does not model at all: a path-qualified command
   (`.venv/bin/pre-commit run`), `bash -c '…'`, `xargs`, a
@@ -284,9 +331,11 @@ that really does run the hooks gets a CI-blocking red.
   claimed they were pinned, which is the third coverage claim in this section
   to outrun its coverage; they were added rather than the claim softened.
 
-So read a green as: a live step in a workflow with both triggers invokes
-`pre-commit run`. Not that the hooks execute on the change in front of you,
-and not that their exit status can fail the job.
+So read a green from `quality.ci-runs-precommit` as: a live step in a
+workflow with both triggers invokes `pre-commit run`. Not that the hooks
+execute on the change in front of you, and not that their exit status can
+fail the job. And read a **red** from it as a finding to check rather than a
+verdict — the list above is why it is `recommended`.
 
 ### `quality.actions-sha-pinned` — the tj-actions incident
 

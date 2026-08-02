@@ -136,80 +136,97 @@ fi
 
 echo "Testing core baseline — quality"
 
-# quality.ci-workflow's assertion is narrow on purpose: some workflow file
-# must run this repository's pre-commit hooks on BOTH push and pull_request.
-# That claim is stack-independent, so unlike "CI runs the tests" it can be
-# scaffolded, which is what lets the rule be `required`. It is asserted here
-# rather than folded into FILE_RULE_IDS because its check is a command, not a
-# file_exists. See references/quality.md for what it does and does not prove.
+# THE SPLIT. quality.ci-workflow (`required`) asserts only the decidable
+# half — a workflow exists and is triggered by both push and pull_request —
+# and quality.ci-runs-precommit (`recommended`) asserts the undecidable half,
+# that a live step in such a workflow invokes the hooks. The severity follows
+# the decidability; see the note above both rules in baseline/core.yaml.
 assert_eq "quality.ci-workflow fails on a bare repo" "fail" \
   "$(cached_status "$DATA/bare" quality.ci-workflow)"
 assert_eq "quality.ci-workflow passes on the compliant fixture" "pass" \
   "$(cached_status "$DATA/compliant" quality.ci-workflow)"
 assert_eq "quality.ci-workflow passes after ccg-apply" "pass" \
   "$(cached_status "$WORK/applied" quality.ci-workflow)"
-assert_eq "quality.ci-workflow is required, now that a remedy can satisfy it" "required" \
+assert_eq "quality.ci-workflow is required, because its assertion is decidable" "required" \
   "$(yq -r '.rules[] | select(.id == "quality.ci-workflow") | .severity' "$BASELINE/core.yaml")"
+assert_eq "quality.ci-runs-precommit is recommended, because its assertion is not" "recommended" \
+  "$(yq -r '.rules[] | select(.id == "quality.ci-runs-precommit") | .severity' "$BASELINE/core.yaml")"
 
-# The narrowing, measured in both directions, because a rule that passed on
-# any CI at all would be the old rule wearing a new rationale. A workflow that
-# runs a full test suite on both triggers but never runs pre-commit does not
-# satisfy it; neither does a pre-commit workflow wired to push only.
-assert_eq "quality.ci-workflow fails a workflow that runs tests but not pre-commit" "fail" \
+# The required rule asserts the triggers and NOTHING about content: a
+# workflow that runs a full test suite and no hook satisfies it, and one
+# wired to push only does not. Those two assertions are the whole rule.
+assert_eq "quality.ci-workflow passes a workflow that runs tests but not pre-commit" "pass" \
   "$(cached_status "$DATA/ci-tests-only" quality.ci-workflow)"
-assert_eq "quality.ci-workflow fails a pre-commit workflow that omits pull_request" "fail" \
+assert_eq "quality.ci-workflow fails a workflow that omits pull_request" "fail" \
   "$(cached_status "$DATA/ci-precommit-push-only" quality.ci-workflow)"
 
+# ...and the recommended rule is the one that reads the content. The same two
+# fixtures, opposite answers, which is what makes the split visible rather
+# than merely declared.
+assert_eq "quality.ci-runs-precommit fails a workflow that runs tests but not pre-commit" "fail" \
+  "$(cached_status "$DATA/ci-tests-only" quality.ci-runs-precommit)"
+assert_eq "quality.ci-runs-precommit passes vacuously when no workflow has both triggers" "pass" \
+  "$(cached_status "$DATA/ci-precommit-push-only" quality.ci-runs-precommit)"
+assert_eq "quality.ci-runs-precommit skips when there are no workflows at all" "skip" \
+  "$(cached_status "$DATA/bare" quality.ci-runs-precommit)"
+assert_eq "quality.ci-runs-precommit passes on the compliant fixture" "pass" \
+  "$(cached_status "$DATA/compliant" quality.ci-runs-precommit)"
+assert_eq "quality.ci-runs-precommit passes after ccg-apply" "pass" \
+  "$(cached_status "$WORK/applied" quality.ci-runs-precommit)"
+assert_contains "quality.ci-runs-precommit names the file it looked at" \
+  "$(cached_detail "$DATA/ci-tests-only" quality.ci-runs-precommit)" \
+  ".github/workflows/ci.yml"
+
 # MENTIONING pre-commit is not RUNNING it. The first version of this check
-# greped the whole file, so every fixture below scored a green on a `required`
-# rule while running no hook at all. The check now extracts step `run:` and
-# `uses:` values with jq and requires the words in command position, which is
-# what separates the four cases below from a real invocation.
+# greped the whole file, so every fixture below scored a green while running
+# no hook at all. The check extracts step `run:` and `uses:` values with jq
+# and requires the words in command position, which is what separates the
+# four cases below from a real invocation.
 #
-# ci-precommit-if-false is the sharp one: baseline/core.yaml already states,
-# twenty lines above this rule, that a commented-out step must not satisfy a
-# required rule because GitHub never runs it. `if: false` is that same object
-# in different syntax, and both the job-level and step-level forms are in the
-# fixture.
+# ci-precommit-if-false is the sharp one: baseline/core.yaml states that a
+# commented-out step must not satisfy the rule because GitHub never runs it.
+# `if: false` is that same object in different syntax, and both the job-level
+# and step-level forms are in the fixture.
 for id_dir in ci-precommit-in-name ci-precommit-in-echo ci-precommit-in-env \
   ci-precommit-if-false; do
-  assert_eq "quality.ci-workflow fails a $id_dir workflow" "fail" \
+  assert_eq "quality.ci-runs-precommit fails a $id_dir workflow" "fail" \
+    "$(cached_status "$DATA/$id_dir" quality.ci-runs-precommit)"
+  assert_eq "...and quality.ci-workflow passes $id_dir, because the triggers are there" "pass" \
     "$(cached_status "$DATA/$id_dir" quality.ci-workflow)"
 done
 
 # The residuals, asserted rather than left to be discovered, and split by
-# DIRECTION because that is what matters to whoever reads the finding.
+# DIRECTION because that is what matters to whoever reads the finding. Every
+# one of them now sits on a `recommended` rule, which is the point of the
+# split: none of them can block a merge.
 #
-# These two pass while the hooks may not run — a green that is weaker than it
-# looks. Neither is statically decidable: whether a `paths:` filter can ever
-# match, or whether an `if:` expression can ever be true, is not knowable from
-# the file.
-assert_eq "quality.ci-workflow passes a path-filtered pre-commit workflow (known gap)" "pass" \
-  "$(cached_status "$DATA/ci-precommit-paths-filtered" quality.ci-workflow)"
-assert_eq "quality.ci-workflow passes a job gated on an if: expression (known gap)" "pass" \
-  "$(cached_status "$DATA/ci-precommit-if-expression" quality.ci-workflow)"
+# These two pass while the hooks may not run — a green weaker than it looks.
+# Neither is statically decidable.
+assert_eq "quality.ci-runs-precommit passes a path-filtered workflow (known gap)" "pass" \
+  "$(cached_status "$DATA/ci-precommit-paths-filtered" quality.ci-runs-precommit)"
+assert_eq "quality.ci-runs-precommit passes a job gated on an if: expression (known gap)" "pass" \
+  "$(cached_status "$DATA/ci-precommit-if-expression" quality.ci-runs-precommit)"
 
-# This one FAILS on a repository that really does run the hooks — a known
-# false negative on a `required` rule, which is the more expensive direction.
-# The callee of a reusable workflow may live in another repository entirely,
-# so no static scan can follow it. Pinned rather than merely documented, so
-# the day someone makes it work the documentation goes red with it.
-assert_eq "quality.ci-workflow fails a caller that delegates to a reusable workflow (known false negative)" "fail" \
+# This one FAILS on a repository that really does run the hooks. The callee
+# of a reusable workflow may live in another repository entirely, so no
+# static scan can follow it. Pinned rather than merely documented, so the day
+# someone makes it work the documentation goes red with it.
+assert_eq "quality.ci-runs-precommit fails a reusable-workflow caller (known false negative)" "fail" \
+  "$(cached_status "$DATA/ci-precommit-reusable-caller" quality.ci-runs-precommit)"
+assert_eq "...and quality.ci-workflow still passes it, so the required gate stays green" "pass" \
   "$(cached_status "$DATA/ci-precommit-reusable-caller" quality.ci-workflow)"
 
 # The module spelling. `pip install pre-commit` does not always put the
 # console script on PATH, so `python -m pre_commit run` is a real invocation
-# of the same hooks — and it used to fail this required rule. Note the module
-# is pre_commit with an underscore and the command is pre-commit with a
-# hyphen, so one regex does not cover both by accident.
-assert_eq "quality.ci-workflow passes the python -m pre_commit spelling" "pass" \
-  "$(cached_status "$DATA/ci-precommit-module-form" quality.ci-workflow)"
+# of the same hooks. Note the module is pre_commit with an underscore and the
+# command is pre-commit with a hyphen, so one regex does not cover both.
+assert_eq "quality.ci-runs-precommit passes the python -m pre_commit spelling" "pass" \
+  "$(cached_status "$DATA/ci-precommit-module-form" quality.ci-runs-precommit)"
 
 # ...and that each of those two fixtures still contains the shape it is named
 # for, the same guard the ./local and docker:// fixture carries. Without it,
 # editing the module-form fixture to use the console script leaves its
-# assertion green while proving nothing, and the same is true of replacing
-# the reusable caller's delegation with a real step.
+# assertion green while proving nothing.
 assert_contains "the module-form fixture still carries the underscore spelling" \
   "$(<"$DATA/ci-precommit-module-form/.github/workflows/ci.yml")" \
   "python3 -m pre_commit run"
@@ -220,20 +237,20 @@ assert_contains "the reusable-caller fixture still delegates instead of running 
 # The full spelling matrix, run against the rule's OWN cmd out of the
 # manifest rather than through a full audit: one audit per spelling would add
 # a second and a half each to the suite's long pole, and there is no
-# applies_when or placeholder on this rule for the audit to contribute. Same
-# technique tests/docs-claims.test.sh uses to exercise the branch rules.
+# placeholder on this rule for the audit to contribute. Same technique
+# tests/docs-claims.test.sh uses to exercise the branch rules.
 #
 # Every accepted spelling gets its own case, deliberately NOT folded into one
 # fixture the way the sha-edge-cases good refs are: this rule passes when ANY
 # step matches, so a single workflow holding all of them would stay green
 # with only one still recognised.
-CI_WORKFLOW_CMD="$(yq -r '.rules[] | select(.id == "quality.ci-workflow") | .check.cmd' \
+PRECOMMIT_CMD="$(yq -r '.rules[] | select(.id == "quality.ci-runs-precommit") | .check.cmd' \
   "$BASELINE/core.yaml")"
-readonly CI_WORKFLOW_CMD
+readonly PRECOMMIT_CMD
 
-# ci_workflow_on_step <shell command>: the rule's verdict on a minimal
+# precommit_on_step <shell command>: the rule's verdict on a minimal
 # workflow, both triggers present, whose single step runs that command.
-ci_workflow_on_step() {
+precommit_on_step() {
   local dir
   dir="$(mktemp -d "$WORK/spelling.XXXXXX")"
   mkdir -p "$dir/.github/workflows"
@@ -242,20 +259,19 @@ ci_workflow_on_step() {
     printf 'permissions:\n  contents: read\njobs:\n  hooks:\n'
     printf '    runs-on: ubuntu-latest\n    steps:\n      - run: %s\n' "$1"
   } >"$dir/.github/workflows/ci.yml"
-  if (cd "$dir" && bash -c "$CI_WORKFLOW_CMD" >/dev/null 2>&1); then
+  if (cd "$dir" && bash -c "$PRECOMMIT_CMD" >/dev/null 2>&1); then
     echo pass
   else
     echo fail
   fi
 }
 
-# Accepted: the console script, the module form, and the runner wrappers that
-# take the command VERBATIM as their next argument, so the workflow text
-# names pre-commit itself.
+# Accepted: the console script, the module form, and the runner wrappers
+# whose next non-option argument is the command.
 while IFS= read -r spelling; do
   [ -n "$spelling" ] || continue
-  assert_eq "quality.ci-workflow accepts: $spelling" "pass" \
-    "$(ci_workflow_on_step "$spelling")"
+  assert_eq "quality.ci-runs-precommit accepts: $spelling" "pass" \
+    "$(precommit_on_step "$spelling")"
 done <<'SPELLINGS'
 pre-commit run --all-files
 pre-commit run
@@ -285,14 +301,24 @@ env SKIP=no-commit-to-branch pre-commit run --all-files
 env SKIP=x python3 -m pre_commit run --all-files
 SPELLINGS
 
-# Rejected, each for a stated reason. The target runners (make, npm, tox,
-# nox, just) are the important group: they name a TARGET, and a target's name
-# says nothing about what it runs, so accepting them would be the
-# `name: pre-commit run` false green all over again.
+# Rejected, each for a stated reason, and two groups matter.
+#
+# The target runners (make, npm, tox, nox, just) name a TARGET, and a
+# target's name says nothing about what it runs, so accepting them would be
+# the `name: pre-commit run` false green again.
+# `uv run --frozen my-script pre-commit run` is the control for the value
+# slot itself: widen it to accept any hyphenated word and this flips to pass
+# with nothing else in the suite noticing.
+#
+# The last four are KNOWN FALSE NEGATIVES rather than defects to fix — a
+# runner option whose value is not a pre-commit spec. They are asserted as
+# rejections so the documented limitation is pinned, and they are tolerable
+# only because this rule is `recommended`: as `required` each one was a
+# blocked merge on a repository doing exactly the right thing.
 while IFS= read -r spelling; do
   [ -n "$spelling" ] || continue
-  assert_eq "quality.ci-workflow rejects: $spelling" "fail" \
-    "$(ci_workflow_on_step "$spelling")"
+  assert_eq "quality.ci-runs-precommit rejects: $spelling" "fail" \
+    "$(precommit_on_step "$spelling")"
 done <<'SPELLINGS'
 echo "we should add pre-commit run someday"
 make lint
@@ -323,6 +349,11 @@ bash -c "pre-commit run --all-files"
 git ls-files | xargs pre-commit run --files
 if true; then pre-commit run --all-files; fi
 SKIP="a b" pre-commit run --all-files
+uv run --frozen my-script pre-commit run
+uv run --python 3.12 pre-commit run --all-files
+uvx --from pre-commit --python 3.12 pre-commit run --all-files
+poetry run --directory subdir pre-commit run --all-files
+pipx run --spec 'pre-commit[toml]' pre-commit run --all-files
 SPELLINGS
 
 # Accepted, and the reason the documentation has to say so: this rule asserts
@@ -331,8 +362,8 @@ SPELLINGS
 # pull request.
 while IFS= read -r spelling; do
   [ -n "$spelling" ] || continue
-  assert_eq "quality.ci-workflow passes ungated invocation: $spelling" "pass" \
-    "$(ci_workflow_on_step "$spelling")"
+  assert_eq "quality.ci-runs-precommit passes ungated invocation: $spelling" "pass" \
+    "$(precommit_on_step "$spelling")"
 done <<'SPELLINGS'
 pre-commit run --all-files || true
 echo $(pre-commit run)
@@ -347,8 +378,8 @@ SPELLINGS
 asset_wf="$WORK/asset-workflow"
 mkdir -p "$asset_wf/.github/workflows"
 cp "$ASSETS/core/baseline.yml" "$asset_wf/.github/workflows/baseline.yml"
-for id in quality.ci-workflow quality.ci-permissions quality.actions-sha-pinned \
-  quality.no-static-aws-keys; do
+for id in quality.ci-workflow quality.ci-runs-precommit quality.ci-permissions \
+  quality.actions-sha-pinned quality.no-static-aws-keys; do
   assert_eq "$id passes against the shipped assets/core/baseline.yml" "pass" \
     "$(cached_status "$asset_wf" "$id")"
 done
@@ -378,7 +409,7 @@ done
 # to give the right count only because that rule is never the one that
 # fails on a bare repo — it would have kept passing even if the filter
 # were wrong in a way that mattered.
-readonly CI_FINDING_IDS='["quality.ci-workflow","quality.ci-permissions","quality.actions-sha-pinned","quality.no-static-aws-keys"]'
+readonly CI_FINDING_IDS='["quality.ci-workflow","quality.ci-runs-precommit","quality.ci-permissions","quality.actions-sha-pinned","quality.no-static-aws-keys"]'
 assert_eq "a CI-less repo reports one workflow finding" "1" \
   "$(cached_audit "$DATA/bare" |
     jq --argjson ids "$CI_FINDING_IDS" \
@@ -454,12 +485,14 @@ assert_contains "ci-workflow says what is missing" \
 # that would have tripped the old bare `grep -r` (must pass all four).
 assert_eq "ci-workflow fails when the directory holds only a README" "fail" \
   "$(cached_status "$DATA/workflows-readme-only" quality.ci-workflow)"
-for id in quality.ci-permissions quality.actions-sha-pinned quality.no-static-aws-keys; do
+for id in quality.ci-runs-precommit quality.ci-permissions quality.actions-sha-pinned \
+  quality.no-static-aws-keys; do
   assert_eq "$id passes vacuously when the directory holds only a README" "pass" \
     "$(cached_status "$DATA/workflows-readme-only" "$id")"
 done
 
-for id in quality.ci-workflow quality.ci-permissions quality.actions-sha-pinned quality.no-static-aws-keys; do
+for id in quality.ci-workflow quality.ci-runs-precommit quality.ci-permissions \
+  quality.actions-sha-pinned quality.no-static-aws-keys; do
   assert_eq "$id ignores a colocated README and helper script" "pass" \
     "$(cached_status "$DATA/workflows-with-extras" "$id")"
 done

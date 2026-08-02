@@ -253,43 +253,99 @@ rules:
   # directory. Restricting to real workflow files at the top level fixes
   # all three false positives at once.
   #
-  # THE ASSERTION IS NARROWER THAN THE RULE ID SUGGESTS, AND THAT IS THE
-  # WHOLE DESIGN. This rule asks one question: does some workflow file run
-  # this repository's pre-commit hooks, on push and on pull_request? It does
-  # not ask whether the project's tests run in CI. A repository whose test
-  # suite is never executed by any workflow passes this rule. Anyone reading
-  # a green here as "my tests run" is worse off than someone who knows it is
-  # not being claimed, which is why the rationale says so out loud.
+  # THE SPLIT: two rules, one per assertion, and the severity follows what is
+  # decidable.
   #
-  # The narrowing is what makes `required` honest. An earlier version asserted
-  # "a workflow exists" with a `manual` remedy, and had to be demoted to
-  # `recommended` to keep the baseline's headline claim (an empty git repo
-  # plus one `ccg-apply` leaves zero required failures) true: a required rule
-  # the tool it ships with cannot satisfy makes every scaffolded repo exit 1
-  # on the day it is created. The rejected alternative at the time was to
-  # invent a stack-independent `ci.yml` and keep the rule required, on the
-  # grounds that the only CI such a manifest can write is one that runs
-  # pre-commit — which would have made a required rule permanently green on
-  # repos whose tests never run.
+  # quality.ci-workflow (`required`) asserts only the decidable half — a
+  # workflow exists and is triggered by both push and pull_request. That is
+  # parsed out of YAML, it is exact, and across five review rounds it never
+  # once gave a wrong answer.
   #
-  # That objection was to the pairing, not to the workflow. Scaffolding the
-  # pre-commit workflow while STILL claiming "CI runs your tests" is the
-  # silently-green rule. Scaffolding it and narrowing the claim to what it
-  # actually does is not: .pre-commit-config.yaml is itself part of this
-  # baseline (gitleaks, check-yaml, check-json, the whitespace fixers), so a
-  # workflow that runs it is a real gate over a real quality bar, and it
-  # needs to know nothing about the project's language or test runner.
-  # "CI runs the tests" moves to the per-stack manifests, which know what the
-  # tests are. See references/quality.md.
+  # quality.ci-runs-precommit (`recommended`) asserts the undecidable half —
+  # that some live step in such a workflow actually invokes the hooks. That
+  # is a textual judgement about shell command lines, and it traded error
+  # DIRECTION on every round it was reviewed: `if: false` wrongly accepted,
+  # then the module form and reusable-workflow callers wrongly rejected, then
+  # `just` wrongly accepted behind one option token, then `--python 3.12`
+  # wrongly rejected. Each fix was correct and each revealed the next. There
+  # is no reason to believe the next iteration would be the last, so the
+  # assertion is `recommended`: a wrong answer costs a line in a report
+  # instead of a blocked merge, which is the right price for a claim nobody
+  # can make exactly.
   #
-  # Both triggers are required, not either. A pre-commit workflow wired to
-  # push only never sees a pull request from a fork, which is the one class
-  # of change that arrives from outside the team.
+  # Both rules require the triggers and the content to come from the SAME
+  # file, so a repository cannot satisfy either by pairing a trigger-only
+  # workflow with a hook-running one that never fires.
+
+  # `required`. The assertion is "there is CI, and it fires on both the events
+  # that matter". It says NOTHING about what the workflow does — a workflow
+  # whose only step is `echo hello` satisfies it — and the rationale says so,
+  # because a reader who takes this as "my checks run" is worse off than one
+  # who knows it is not being claimed.
+  #
+  # Both triggers, not either. A workflow wired to push only never sees a
+  # pull request from a fork branch, which is the one class of change that
+  # arrives from outside the team.
   #
   # `on:` survives `yq -o=json` as the string key "on" (measured, mikefarah
   # v4). `.["true"]` is the fallback for a YAML 1.1 loader that would coerce
   # it to a boolean, so this does not silently answer "no triggers" if the
   # parser underneath ever changes.
+  #
+  # The copy_asset remedy is what makes `required` honest: an empty git repo
+  # plus one `ccg-apply` still leaves zero required failures. An earlier
+  # version of this rule was `required` with a `manual` remedy and had to be
+  # demoted, because a required rule the tool it ships with cannot satisfy
+  # makes every scaffolded repo exit 1 on the day it is created.
+  - id: quality.ci-workflow
+    category: quality
+    severity: required
+    check:
+      type: command
+      cmd: |
+        scanned=""
+        while IFS= read -r -d '' f; do
+          scanned="$scanned $f"
+          json="$(yq -o=json -I=0 '.' "$f" 2>/dev/null)" || json=""
+          [ -n "$json" ] || continue
+          if jq -e '(.on // .["true"]) as $t
+            | ($t | type) as $ty
+            | if $ty == "object" then ($t | has("push")) and ($t | has("pull_request"))
+              elif $ty == "array" then (($t | index("push")) != null) and (($t | index("pull_request")) != null)
+              else false end' <<<"$json" >/dev/null 2>&1; then
+            exit 0
+          fi
+        done < <(find .github/workflows -maxdepth 1 -type f \
+          \( -name "*.yml" -o -name "*.yaml" \) -print0 2>/dev/null)
+        if [ -z "$scanned" ]; then
+          echo "No workflow file under .github/workflows/ — nothing at all runs on a push or a pull request."
+        else
+          echo "No workflow under .github/workflows/ is triggered by both push and pull_request (looked at:$scanned)."
+        fi
+        exit 1
+    remedy:
+      type: copy_asset
+      src: core/baseline.yml
+      dest: .github/workflows/baseline.yml
+    rationale: >-
+      With nothing triggered on push and on pull request, every check this
+      repository has runs only where somebody remembers to run it, and a pull
+      request can be merged without a single automated opinion on it. This
+      asserts that CI exists and fires on both events, and NOTHING about what
+      it does: a workflow whose only step is `echo hello` satisfies it. What
+      the workflow should actually run is asserted separately — by
+      quality.ci-runs-precommit for this baseline's own hooks, and by the
+      per-stack manifests for the project's tests.
+
+  # `recommended`, and that demotion is the whole reason this rule exists
+  # separately — see the split note above quality.ci-workflow. Everything
+  # below describes the MATCHER, which is the undecidable part.
+  #
+  # Vacuously true when no workflow is triggered by both push and
+  # pull_request: that is quality.ci-workflow's finding, and one problem
+  # should produce one finding. applies_when.path_exists keeps a repo with no
+  # .github/workflows/ at all out of this rule entirely, the same gate the
+  # three content rules below carry.
   #
   # MENTIONING pre-commit is not RUNNING it, and the first version of this
   # check could not tell the difference. It greped the whole file, so a
@@ -404,9 +460,10 @@ rules:
   #       not when this comment first claimed they were pinned, which is the
   #       third time a coverage claim in this block outran the coverage. No
   #       fixture; the matrix is the pin.
-  - id: quality.ci-workflow
+  - id: quality.ci-runs-precommit
     category: quality
-    severity: required
+    severity: recommended
+    applies_when: {path_exists: .github/workflows}
     check:
       type: command
       cmd: |
@@ -424,15 +481,18 @@ rules:
         #
         # `pcspec` is the ONLY thing an option's value may be, and it is the
         # whole reason the criterion holds. An earlier version let an option
-        # take any non-option token, which was a false ACCEPT on a required
-        # rule: one option in front re-admitted `poetry run echo pre-commit
-        # run` — the negative control written to forbid exactly that — and
+        # take any non-option token, which was a false ACCEPT: one option in
+        # front re-admitted `poetry run echo pre-commit run` — the negative
+        # control written to forbid exactly that — and
         # `poetry run --no-root just pre-commit run`, a pinned rejection.
         # Both real idioms that need a value, `pipx run --spec pre-commit` and
         # `uvx --from pre-commit`, name pre-commit ITSELF as the value, so the
-        # slot is constrained to a pre-commit package spec: the name, with an
-        # optional extras bracket and an optional version specifier. Nothing
-        # else fits.
+        # slot is a pre-commit package spec: the name, optionally pinned.
+        # Nothing else fits. The cost is recorded honestly in the fails-anyway
+        # list below: a runner option whose value is NOT a pre-commit spec —
+        # `uv run --python 3.12 pre-commit run` — reads as red. At
+        # `recommended` that is a line in a report, which is exactly the
+        # trade this severity exists to make.
         #
         # So every token between the anchor and the command is one of exactly
         # four things: an assignment (must contain `=`), an option (must start
@@ -446,9 +506,8 @@ rules:
         runner='((uv[[:space:]]+tool|uv|poetry|pipenv|pipx|pdm|hatch|rye)[[:space:]]+run|uvx)(([[:space:]]+-[^[:space:]]+)([[:space:]]+'"$pcspec"')?)*[[:space:]]+'
         invoke='(pre-commit|(python3?|py)[[:space:]]+-m[[:space:]]+pre_commit)[[:space:]]+run([^A-Za-z0-9_-]|$)'
         action="^[[:space:]]*[\"']?pre-commit/action@"
-        scanned=""
+        qualifying=""
         while IFS= read -r -d '' f; do
-          scanned="$scanned $f"
           json="$(yq -o=json -I=0 '.' "$f" 2>/dev/null)" || json=""
           [ -n "$json" ] || continue
           jq -e '(.on // .["true"]) as $t
@@ -456,6 +515,7 @@ rules:
             | if $ty == "object" then ($t | has("push")) and ($t | has("pull_request"))
               elif $ty == "array" then (($t | index("push")) != null) and (($t | index("pull_request")) != null)
               else false end' <<<"$json" >/dev/null 2>&1 || continue
+          qualifying="$qualifying $f"
           if jq -r '
             def literal_false: (. == false)
               or ((type == "string") and ((ascii_downcase | gsub("^\\s+|\\s+$"; "")) == "false"));
@@ -471,11 +531,8 @@ rules:
           fi
         done < <(find .github/workflows -maxdepth 1 -type f \
           \( -name "*.yml" -o -name "*.yaml" \) -print0 2>/dev/null)
-        if [ -z "$scanned" ]; then
-          echo "No workflow file under .github/workflows/ — nothing runs this repository's pre-commit hooks on push or pull request."
-        else
-          echo "No workflow under .github/workflows/ runs pre-commit on both push and pull_request (looked at:$scanned)."
-        fi
+        if [ -z "$qualifying" ]; then exit 0; fi
+        echo "No workflow triggered by both push and pull_request invokes pre-commit (looked at:$qualifying). If one does and this cannot see it, references/quality.md lists the spellings recognised and the shapes known to read as red."
         exit 1
     remedy:
       type: copy_asset
@@ -483,15 +540,16 @@ rules:
       dest: .github/workflows/baseline.yml
     rationale: >-
       This baseline scaffolds a set of pre-commit hooks — secret scanning,
-      YAML and JSON parsing, whitespace — and hooks only run for contributors
-      who installed them, which is nobody by default and no bot ever. A
-      workflow that runs them on push and on pull request is what turns that
-      config from a suggestion into a gate. What this asserts is exactly
-      that and no more: it does NOT assert that this project's tests, build,
-      or type checks run in CI. A repository whose test suite no workflow
-      ever executes passes this rule. "CI runs the tests" is a per-stack
-      required rule, because only a manifest that knows the stack knows what
-      the tests are.
+      YAML and JSON parsing, whitespace — and hooks run only for contributors
+      who ran `pre-commit install`, which is nobody by default and no bot
+      ever. A workflow that runs them turns that config from a suggestion
+      into something a pull request cannot get past. It is `recommended`
+      rather than `required` because recognising a shell command line as an
+      invocation is not decidable: the matcher has produced both false greens
+      and false reds, and at this severity a wrong answer costs a line in a
+      report instead of a blocked merge. It also does NOT assert that this
+      project's tests run, or that a hook failure can fail the job — only
+      that a live step invokes the hooks.
 
   # A command check whose grep target is missing exits 2, and a leading `!`
   # inverts that to a pass — the exact failure mode that let a prior rule in

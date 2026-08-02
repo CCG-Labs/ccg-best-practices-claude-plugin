@@ -48,22 +48,25 @@ ignored — keeps fixture data out of stack detection.
 
 ## What the core baseline enforces
 
-[`baseline/core.yaml`](baseline/core.yaml) holds 36 stack-independent rules —
-16 `required`, 20 `recommended` — in four categories. Every rule carries its
+[`baseline/core.yaml`](baseline/core.yaml) holds 37 stack-independent rules —
+16 `required`, 21 `recommended` — in four categories. Every rule carries its
 own rationale; the summary below is what each category is for.
 
 | Category | Rules | What it covers |
 |---|---|---|
 | `docs` | 8 | README, SECURITY.md, LICENSE, CONTRIBUTING, and the PR and bug-report templates — plus two rules that catch a scaffolded README or SECURITY.md still carrying its placeholder text. |
-| `quality` | 8 | `.gitignore`, `.editorconfig`, pre-commit, Dependabot, and four rules over `.github/workflows/`: a workflow runs the repo's pre-commit hooks on push and pull request, no job inherits the default `GITHUB_TOKEN` scope and nothing grants `write-all`, every `uses:` with a ref is pinned to a full commit SHA, and no workflow references static AWS keys. |
+| `quality` | 9 | `.gitignore`, `.editorconfig`, pre-commit, Dependabot, and five rules over `.github/workflows/`: a workflow exists and is triggered by both push and pull request, one of them runs the repo's pre-commit hooks, no job inherits the default `GITHUB_TOKEN` scope and nothing grants `write-all`, every `uses:` with a ref is pinned to a full commit SHA, and no workflow references static AWS keys. |
 | `agent` | 4 | A committed `CLAUDE.md` and `.claude/settings.json`, `.claude/settings.local.json` covered by the repo's own ignore rules, and a rule that catches a scaffolded `CLAUDE.md` still made of TODO comments. |
 | `github` | 16 | Repository settings read through the GitHub API: squash-only merges, branch deletion on merge, auto-merge, wiki and projects off, a description and topics, `main` protected with linear history and no force pushes, and — on public repos only — secret scanning, push protection, and private vulnerability reporting. |
 
-The CI rule is narrower than its name suggests, on purpose. It asserts that a
-workflow runs this repository's **pre-commit hooks** on every push and pull
-request — not that the project's tests run. A repo whose test suite no
-workflow ever executes passes it. That is the strongest claim a manifest that
-does not know the stack can honestly make and still scaffold; see
+The CI rules are two, and the severity follows what is decidable.
+`quality.ci-workflow` is `required` and asserts only that a workflow exists
+and is triggered by both push and pull request — nothing about what it does.
+`quality.ci-runs-precommit` is `recommended` and asserts that one of those
+workflows runs this repository's **pre-commit hooks**; recognising a shell
+command line as an invocation is not decidable, so a wrong answer there costs
+a line in a report rather than a blocked merge. Neither asserts that the
+project's tests run — that is a per-stack rule. See
 [`references/quality.md`](references/quality.md).
 
 Scaffolding is the point: `ccg-apply` takes an empty git repository to zero
