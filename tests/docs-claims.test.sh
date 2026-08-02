@@ -1346,9 +1346,14 @@ cache_reset
 assert_eq "[references/bash.md] ...and green after the second" "pass" \
   "$(status_of "$bash_scaffold" bash.editorconfig-sh)"
 
-# The repo: local collision. It is a limitation this stack lives with and a
-# bug tasks 5-7 would otherwise rediscover, so it is measured here as well as
-# in the stack's own suite.
+# The shared `repo: local` namespace, measured through the stack's REAL
+# remedy out of the manifest rather than a copy of it, because the
+# `subkeys` line the sentence credits is part of that remedy.
+#
+# The expectation is the joined, ordered pair of hook ids. A count of 2 is
+# satisfied by two copies of either side; "lint-bash is present" is satisfied
+# by a merge that threw the repository's own hook away; and "other is
+# present" is satisfied by the old behaviour of doing nothing at all.
 collide="$WORK/bash-collide"
 mkdir -p "$collide"
 printf 'repos:\n  - repo: local\n    hooks:\n      - id: other\n        name: other\n        entry: true\n        language: system\n' \
@@ -1360,9 +1365,25 @@ collide_rule="$(id=bash.precommit-hook yq -o=json -I=0 \
   source "$SCRIPT_DIR/../bin/lib/remedies.sh"
   apply_remedy "$collide_rule" "$collide" "$ASSETS" 0 >/dev/null 2>&1 || true
 )
-claim references/bash.md 'keeps it and silently does not gain' \
-  "0" \
-  "$(yq '[.repos[].hooks[] | select(.id == "lint-bash")] | length' "$collide/.pre-commit-config.yaml")"
+claim references/bash.md '**The engine merges into the matched element now,**' \
+  "other,lint-bash" \
+  "$(yq -r '[.repos[].hooks[].id] | join(",")' "$collide/.pre-commit-config.yaml")"
+
+# ...and the half of the sentence that says what `subkeys` buys: a repository
+# that has customised its copy of the hook keeps the customisation and does
+# not get a second hook with the same id.
+customised="$WORK/bash-customised"
+mkdir -p "$customised"
+printf 'repos:\n  - repo: local\n    hooks:\n      - id: lint-bash\n        entry: scripts/ci/lint-bash.sh\n        verbose: true\n' \
+  >"$customised/.pre-commit-config.yaml"
+(
+  # shellcheck source=bin/lib/remedies.sh
+  source "$SCRIPT_DIR/../bin/lib/remedies.sh"
+  apply_remedy "$collide_rule" "$customised" "$ASSETS" 0 >/dev/null 2>&1 || true
+)
+claim references/bash.md '`subkeys: {hooks: id}` is what makes that safe' \
+  "1 true true" \
+  "$(yq '[.repos[].hooks[] | select(.id == "lint-bash")] | length' "$customised/.pre-commit-config.yaml") $(yq -r '.repos[0].hooks[0].verbose' "$customised/.pre-commit-config.yaml") $(yq -r '.repos[0].hooks[0].require_serial' "$customised/.pre-commit-config.yaml")"
 
 # require_serial, and the exit-status contract that makes the Baseline
 # decision honest. Both are sentences somebody will act on: the first is a
@@ -1453,24 +1474,230 @@ else
   echo "  SKIP: the four lint tools are not all installed, so the leg contract was not measured"
 fi
 
-# The keyless workaround, which is the first thing anyone will reach for.
-# Three merges, because the defect is invisible after one.
+# The keyless workaround, which is the first thing anyone will reach for. It
+# used to append a duplicate on every merge after the first; it is refused
+# outright now, and the refusal is what both documents state. Three merges,
+# because the old defect was invisible after one and this expectation has to
+# discriminate against it as well as against a silent no-op.
 keyless="$WORK/keyless"
 mkdir -p "$keyless"
 printf 'repos:\n  - repo: https://example.com/a\n    rev: abc\n    hooks:\n      - id: x\n' \
   >"$keyless/.pre-commit-config.yaml"
+cp "$keyless/.pre-commit-config.yaml" "$keyless/orig"
 keyless_rule='{"id":"t","remedy":{"type":"merge_asset","src":"bash/precommit-fragment.yaml",
   "dest":".pre-commit-config.yaml","strategy":"append_unique","path":".repos"}}'
+keyless_rc=0
 (
   # shellcheck source=bin/lib/remedies.sh
   source "$SCRIPT_DIR/../bin/lib/remedies.sh"
   for _ in 1 2 3; do
-    apply_remedy "$keyless_rule" "$keyless" "$ASSETS" 0 >/dev/null 2>&1 || true
+    apply_remedy "$keyless_rule" "$keyless" "$ASSETS" 0 >/dev/null 2>&1 || exit $?
   done
-)
-claim baseline/SCHEMA.md 'appends a duplicate on
-every subsequent merge' \
-  "3" "$(yq '[.repos[] | select(.repo == "local")] | length' "$keyless/.pre-commit-config.yaml")"
+) || keyless_rc=$?
+claim references/bash.md '**Dropping `key` is still not the workaround**' \
+  "1 0 same" \
+  "$keyless_rc $(yq '[.repos[] | select(.repo == "local")] | length' "$keyless/.pre-commit-config.yaml") $(cmp -s "$keyless/orig" "$keyless/.pre-commit-config.yaml" && echo same || echo differs)"
+
+echo "Testing documented claims — append_unique's merge into a matched element"
+
+# Fragments written here rather than under tests/testdata, so each claim's
+# input is readable at the point the claim is made. apply_remedy takes the
+# assets directory as an argument, which is all it takes to keep them local.
+schema_frags="$WORK/schema-frags/core"
+mkdir -p "$schema_frags"
+cat >"$schema_frags/hooks.yaml" <<'YAML'
+repos:
+  - repo: local
+    hooks:
+      # a comment the fragment carries
+      - id: lint-cfn
+        name: lint cfn
+      - id: lint-bash
+        name: renamed by the fragment
+YAML
+printf '{"repos":[{"repo":"local","hooks":[{"id":"lint-cfn"},{"id":"lint-bash"}]}]}\n' \
+  >"$schema_frags/hooks.json"
+cat >"$schema_frags/hostile.yaml" <<'YAML'
+repos:
+  - repo: local
+    'quote"and\backslash': 1
+YAML
+
+# schema_merge <repo dir> <rule json> — one remedy, in a subshell so the
+# engine's own `source` cannot leak into this file's namespace. Returns the
+# remedy's exit status.
+schema_merge() {
+  (
+    # shellcheck source=bin/lib/remedies.sh
+    source "$SCRIPT_DIR/../bin/lib/remedies.sh"
+    apply_remedy "$2" "$1" "$WORK/schema-frags" 0 >/dev/null 2>&1
+  )
+}
+
+schema_rule() { # <src> <dest> [extra json fields]
+  printf '{"id":"t","remedy":{"type":"merge_asset","src":"%s","dest":"%s","strategy":"append_unique","path":".repos"%s}}' \
+    "$1" "$2" "${3:+,$3}"
+}
+readonly KEYED_HOOKS='"key":"repo","subkeys":{"hooks":"id"}'
+
+sm_yaml="$WORK/schema-yaml"
+mkdir -p "$sm_yaml"
+cat >"$sm_yaml/.pre-commit-config.yaml" <<'YAML'
+# a comment the target already had
+repos:
+  - repo: local
+    hooks:
+      - id: lint-bash
+        name: original
+        onlyhere: kept by the merge
+YAML
+chmod 640 "$sm_yaml/.pre-commit-config.yaml"
+sm_yaml_rule="$(schema_rule core/hooks.yaml .pre-commit-config.yaml "$KEYED_HOOKS")"
+schema_merge "$sm_yaml" "$sm_yaml_rule"
+
+sm_json="$WORK/schema-json"
+mkdir -p "$sm_json"
+printf '{"repos":[{"repo":"local","hooks":[{"id":"lint-bash"}]}]}\n' >"$sm_json/list.json"
+schema_merge "$sm_json" "$(schema_rule core/hooks.json list.json "$KEYED_HOOKS")"
+
+# The headline. Both engines, in one expectation, because the sentence is
+# about append_unique and not about YAML: the *.json destination goes through
+# jq and everything else through yq, and only one of the two was ever
+# measured before. The joined, ORDERED pair discriminates against every
+# plausible near-miss — a count of 2 is two copies of either side, and either
+# id alone is satisfied by a merge that dropped one document's contribution.
+claim baseline/SCHEMA.md 'whose identity is already there is merged into, not skipped**' \
+  "lint-bash,lint-cfn lint-bash,lint-cfn" \
+  "$(yq -r '[.repos[].hooks[].id] | join(",")' "$sm_yaml/.pre-commit-config.yaml") $(jq -r '[.repos[].hooks[].id] | join(",")' "$sm_json/list.json")"
+claim baseline/SCHEMA.md 'expression text is handed to `jq` for a `*.json` destination and to `yq` for' \
+  "lint-bash,lint-cfn lint-bash,lint-cfn" \
+  "$(yq -r '[.repos[].hooks[].id] | join(",")' "$sm_yaml/.pre-commit-config.yaml") $(jq -r '[.repos[].hooks[].id] | join(",")' "$sm_json/list.json")"
+
+claim baseline/SCHEMA.md '| has a different scalar | **the fragment wins**, the same convention `deep_merge` follows |' \
+  "renamed by the fragment" \
+  "$(yq -r '.repos[0].hooks[0].name' "$sm_yaml/.pre-commit-config.yaml")"
+claim baseline/SCHEMA.md '**Nothing in the target is ever removed** — a field only the target'"'"'s copy' \
+  "kept by the merge" \
+  "$(yq -r '.repos[0].hooks[0].onlyhere' "$sm_yaml/.pre-commit-config.yaml")"
+
+# Both comments, in one expectation: the target's own is what plan 1 bought
+# by refusing a JSON round trip, and the fragment's is what the plan-of-path-
+# pairs buys — the right-hand side of every edit is a node of the fragment
+# document rather than a literal, so its comments travel with it.
+claim baseline/SCHEMA.md 'fragment rides across into a YAML target** alongside the target'"'"'s own; and' \
+  "yes yes" \
+  "$(grep -qF '# a comment the target already had' "$sm_yaml/.pre-commit-config.yaml" && echo yes || echo no) $(grep -qF '# a comment the fragment carries' "$sm_yaml/.pre-commit-config.yaml" && echo yes || echo no)"
+claim baseline/SCHEMA.md 'file mode is preserved and the write is atomic' \
+  "640" "$(stat -c '%a' "$sm_yaml/.pre-commit-config.yaml")"
+
+# Idempotence, byte for byte, on both engines. Every remedy before the bash
+# stack was a copy_asset, which refuses to touch an existing file at all, so
+# this is the first time the suite's idempotence assertion has been able to
+# fail.
+cp "$sm_yaml/.pre-commit-config.yaml" "$sm_yaml/after-one"
+cp "$sm_json/list.json" "$sm_json/after-one"
+schema_merge "$sm_yaml" "$sm_yaml_rule"
+schema_merge "$sm_json" "$(schema_rule core/hooks.json list.json "$KEYED_HOOKS")"
+
+# The third measurement is the "copies the file across" half, and nothing
+# else in the suite can see it: after one merge a YAML target has already
+# been through yq, so re-emitting it is a no-op and a round trip is
+# indistinguishable from a copy. This target is indented four spaces and
+# already carries everything the fragment does, so it plans no edits — and
+# only a copy leaves it byte for byte.
+sm_stable="$WORK/schema-stable"
+mkdir -p "$sm_stable"
+cat >"$sm_stable/.pre-commit-config.yaml" <<'YAML'
+repos:
+    - repo: local
+      hooks:
+          - id: lint-cfn
+            name: lint cfn
+          - id: lint-bash
+            name: renamed by the fragment
+YAML
+cp "$sm_stable/.pre-commit-config.yaml" "$sm_stable/orig"
+schema_merge "$sm_stable" "$sm_yaml_rule"
+claim baseline/SCHEMA.md 'leaves the target byte for byte identical**: the second pass plans no edits' \
+  "same same same" \
+  "$(cmp -s "$sm_yaml/after-one" "$sm_yaml/.pre-commit-config.yaml" && echo same || echo differs) $(cmp -s "$sm_json/after-one" "$sm_json/list.json" && echo same || echo differs) $(cmp -s "$sm_stable/orig" "$sm_stable/.pre-commit-config.yaml" && echo same || echo differs)"
+
+# The two refusals in the table, each measured for its exit status AND for
+# the target being untouched, because a refusal that half-wrote the file
+# would satisfy the first alone.
+sm_nokey="$WORK/schema-nokey"
+mkdir -p "$sm_nokey"
+printf 'repos:\n  - repo: local\n' >"$sm_nokey/.pre-commit-config.yaml"
+cp "$sm_nokey/.pre-commit-config.yaml" "$sm_nokey/orig"
+nokey_rc=0
+schema_merge "$sm_nokey" "$(schema_rule core/hooks.yaml .pre-commit-config.yaml)" || nokey_rc=$?
+
+sm_nosub="$WORK/schema-nosub"
+mkdir -p "$sm_nosub"
+printf 'repos:\n  - repo: local\n    hooks:\n      - id: lint-bash\n' \
+  >"$sm_nosub/.pre-commit-config.yaml"
+cp "$sm_nosub/.pre-commit-config.yaml" "$sm_nosub/orig"
+nosub_rc=0
+schema_merge "$sm_nosub" "$(schema_rule core/hooks.yaml .pre-commit-config.yaml '"key":"repo"')" ||
+  nosub_rc=$?
+claim baseline/SCHEMA.md '| array of mappings | merged, element by element | refused — `is an array of mappings, so it needs an identity field` |' \
+  "1 same 1 same" \
+  "$nokey_rc $(cmp -s "$sm_nokey/orig" "$sm_nokey/.pre-commit-config.yaml" && echo same || echo differs) $nosub_rc $(cmp -s "$sm_nosub/orig" "$sm_nosub/.pre-commit-config.yaml" && echo same || echo differs)"
+
+sm_scalars="$WORK/schema-scalars"
+mkdir -p "$sm_scalars"
+printf 'repos:\n  - local\n' >"$sm_scalars/.pre-commit-config.yaml"
+cp "$sm_scalars/.pre-commit-config.yaml" "$sm_scalars/orig"
+scalars_rc=0
+schema_merge "$sm_scalars" "$(schema_rule core/hooks.yaml .pre-commit-config.yaml "$KEYED_HOOKS")" ||
+  scalars_rc=$?
+claim baseline/SCHEMA.md '| array of scalars | refused — `must be an array of mappings that each carry` | deduped by value |' \
+  "1 same" \
+  "$scalars_rc $(cmp -s "$sm_scalars/orig" "$sm_scalars/.pre-commit-config.yaml" && echo same || echo differs)"
+
+# The relative-path spelling, measured by the mis-spelling it rules out. A
+# subkeys entry naming `repos.hooks` — the absolute path, array level and
+# all — leaves the hooks array undeclared, so the merge is refused; `hooks`
+# is the spelling that works. Without the negative half the claim would pass
+# on any spelling at all.
+sm_relpath() {
+  local d="$WORK/schema-rel-$1" rc=0
+  mkdir -p "$d"
+  printf 'repos:\n  - repo: local\n    hooks:\n      - id: lint-bash\n' \
+    >"$d/.pre-commit-config.yaml"
+  schema_merge "$d" \
+    "$(schema_rule core/hooks.yaml .pre-commit-config.yaml "\"key\":\"repo\",\"subkeys\":{\"$2\":\"id\"}")" ||
+    rc=$?
+  printf '%s' "$rc"
+}
+claim baseline/SCHEMA.md 'a **relative field path: mapping field names only, array levels elided**, so' \
+  "0 1" "$(sm_relpath ok hooks) $(sm_relpath abs repos.hooks)"
+
+# A mapping key out of the fragment is spliced into the generated expression,
+# so it is whitelisted rather than escaped. The fixture's key carries both a
+# double quote and a backslash — the two characters that would end the string
+# literal the key lands inside.
+sm_hostile="$WORK/schema-hostile"
+mkdir -p "$sm_hostile"
+printf 'repos:\n  - repo: local\n' >"$sm_hostile/.pre-commit-config.yaml"
+cp "$sm_hostile/.pre-commit-config.yaml" "$sm_hostile/orig"
+#
+# The DIAGNOSTIC is measured, not just the exit status, and that is the whole
+# assertion: those two characters also break the generated expression, so yq
+# rejects it and the remedy fails either way. Deleting the whitelist left an
+# exit-status-only version of this claim green — it passed for a reason other
+# than the one it names. Only the engine's own message tells the two apart.
+hostile_rc=0
+hostile_rule="$(schema_rule core/hostile.yaml .pre-commit-config.yaml '"key":"repo"')"
+schema_merge "$sm_hostile" "$hostile_rule" || hostile_rc=$?
+hostile_err="$(
+  # shellcheck source=bin/lib/remedies.sh
+  source "$SCRIPT_DIR/../bin/lib/remedies.sh"
+  apply_remedy "$hostile_rule" "$sm_hostile" "$WORK/schema-frags" 0 2>&1 >/dev/null || true
+)"
+claim baseline/SCHEMA.md 'checked against `[A-Za-z0-9_.-]+` first and the' \
+  "1 same names-the-field" \
+  "$hostile_rc $(cmp -s "$sm_hostile/orig" "$sm_hostile/.pre-commit-config.yaml" && echo same || echo differs) $(case "$hostile_err" in *"cannot address"*) echo names-the-field ;; *) echo "$hostile_err" ;; esac)"
 
 # No bash rule reaches the network, which is the whole of the "these do not
 # contradict each other" argument about branch protection.
@@ -1582,7 +1809,7 @@ assert_eq "every guardable document has at least one registered claim" "" \
 # edit with a number attached, which a reviewer sees. Bump it when you add a
 # claim; if you are bumping it downward, say in the commit message why the
 # claim stopped being measurable.
-readonly REGISTERED_CLAIMS=84
+readonly REGISTERED_CLAIMS=96
 assert_eq "this file registers $REGISTERED_CLAIMS documented claims (bump this when you add one)" \
   "$REGISTERED_CLAIMS" "$(grep -cE "$CLAIM_RE" "$SELF")"
 

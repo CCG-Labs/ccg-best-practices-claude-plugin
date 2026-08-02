@@ -1,0 +1,12 @@
+# A second stack's project-local hook block. `repo: local` is the only
+# spelling pre-commit has for a hook that runs a script out of the
+# repository, so this collides with any fragment that already shipped one —
+# which is the whole point of the fixture.
+repos:
+  - repo: local
+    hooks:
+      - id: lint-cfn
+        name: lint cfn
+        entry: scripts/ci/lint-cfn.sh
+        language: script
+        files: \.yaml$

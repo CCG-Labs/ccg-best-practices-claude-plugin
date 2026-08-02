@@ -502,20 +502,35 @@ merge_query="$(id=bash.precommit-hook yq -r \
 assert_eq "bash.precommit-hook's own query is satisfied by the merged config" "true" \
   "$(yq -r "$merge_query" "$merged/.pre-commit-config.yaml")"
 
-# THE COLLISION, and it is a limitation rather than a bug in this stack.
-# append_unique dedupes by `repo`, and every stack that ships a project-local
-# hook uses the single namespace `repo: local`. A repo that already has ANY
-# local hook block therefore keeps it and silently does not gain lint-bash.
-# Tasks 5-7 add a second local block each; measured here so they inherit the
-# knowledge rather than the bug report.
+# THE SHARED `repo: local` NAMESPACE. Every stack that ships a project-local
+# hook spells the block `repo: local`, because that is the only spelling
+# pre-commit has. For as long as append_unique skipped an element whose key
+# already matched, a repo holding ANY local block kept it and silently did
+# not gain lint-bash — and tasks 5-7 each add a second local block, so
+# whichever merged second would have been dropped in full.
+#
+# The assertion is the joined, ORDERED pair of hook ids rather than a count
+# or a membership test: a count of 2 is satisfied by two copies of either
+# side, "lint-bash is present" is satisfied by a merge that threw the repo's
+# own hook away, and "something-else is present" is satisfied by the old
+# behaviour of doing nothing at all.
 collide="$WORK/collide"
 mkdir -p "$collide"
-printf 'repos:\n  - repo: local\n    hooks:\n      - id: something-else\n        name: something else\n        entry: true\n        language: system\n' \
+printf 'repos:\n  - repo: local\n    hooks:\n      - id: something-else\n        name: something else\n        entry: /bin/true\n        language: system\n' \
   >"$collide/.pre-commit-config.yaml"
 apply_remedy "$merge_rule" "$collide" "$ASSETS" 0 >/dev/null
-assert_eq "append_unique keyed on repo cannot add a second local block" "0" \
-  "$(yq '[.repos[].hooks[] | select(.id == "lint-bash")] | length' \
+assert_eq "the merge lands lint-bash beside a local hook the repo already had" \
+  "something-else,lint-bash" \
+  "$(yq -r '[.repos[].hooks[].id] | join(",")' "$collide/.pre-commit-config.yaml")"
+assert_eq "...in the one local block, not a second one" "1" \
+  "$(yq '[.repos[] | select(.repo == "local")] | length' \
     "$collide/.pre-commit-config.yaml")"
+assert_eq "...and the rule the remedy exists for is now satisfied" "true" \
+  "$(yq -r "$merge_query" "$collide/.pre-commit-config.yaml")"
+cp "$collide/.pre-commit-config.yaml" "$collide/after-one"
+apply_remedy "$merge_rule" "$collide" "$ASSETS" 0 >/dev/null
+assert_exit_code "...and a second merge into it changes nothing at all" 0 \
+  cmp "$collide/after-one" "$collide/.pre-commit-config.yaml"
 
 # ...and a target whose .repos is an array of scalars is a hard failure
 # rather than a merge that silently does nothing. Plan 1 fixed this; the

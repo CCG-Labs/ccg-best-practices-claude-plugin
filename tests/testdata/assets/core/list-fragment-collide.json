@@ -1,0 +1,13 @@
+{
+  "items": [
+    {
+      "id": "a",
+      "note": "from fragment",
+      "hooks": [
+        {
+          "id": "lint-cfn"
+        }
+      ]
+    }
+  ]
+}

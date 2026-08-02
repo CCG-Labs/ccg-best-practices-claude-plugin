@@ -1,0 +1,4 @@
+# An element carrying no value at the `id` the remedy declares as its key.
+# It would match any target element that also lacks one.
+items:
+  - nothing: here

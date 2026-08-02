@@ -187,7 +187,8 @@ mkdir -p "$WORK/precommit"
 printf 'repos:\n  - repo: local\n    hooks:\n      - id: other\n' \
   >"$WORK/precommit/.pre-commit-config.yaml"
 rule='{"id":"t","remedy":{"type":"merge_asset","src":"core/precommit-fragment.yaml",
-  "dest":".pre-commit-config.yaml","strategy":"append_unique","path":".repos","key":"repo"}}'
+  "dest":".pre-commit-config.yaml","strategy":"append_unique","path":".repos","key":"repo",
+  "subkeys":{"hooks":"id"}}}'
 apply_remedy "$rule" "$WORK/precommit" "$ASSETS" 0 >/dev/null
 apply_remedy "$rule" "$WORK/precommit" "$ASSETS" 0 >/dev/null
 assert_eq "append_unique does not duplicate on a second run" "1" \
@@ -235,6 +236,7 @@ cat >"$WORK/jsonlist/list.json" <<'EOF'
     {
       "id": "a",
       "note": "orig",
+      "kept": "target-only",
       "weight": 1.50
     }
   ]
@@ -245,7 +247,10 @@ rule='{"id":"t","remedy":{"type":"merge_asset","src":"core/list-fragment.json",
 apply_remedy "$rule" "$WORK/jsonlist" "$ASSETS" 0 >/dev/null
 assert_exit_code "append_unique JSON destination stays valid JSON" 0 \
   jq -e . "$WORK/jsonlist/list.json"
-assert_eq "append_unique on JSON keeps the pre-existing item's fields" "orig" \
+assert_eq "append_unique on JSON keeps a field only the target has" "target-only" \
+  "$(jq -r '.items[] | select(.id=="a") | .kept' "$WORK/jsonlist/list.json")"
+assert_eq "append_unique on JSON lets the fragment win a scalar conflict" \
+  "from fragment, wins the scalar conflict" \
   "$(jq -r '.items[] | select(.id=="a") | .note' "$WORK/jsonlist/list.json")"
 assert_eq "append_unique on JSON adds the new distinct item" "new" \
   "$(jq -r '.items[] | select(.id=="b") | .note' "$WORK/jsonlist/list.json")"
@@ -295,6 +300,186 @@ rule='{"id":"t","remedy":{"type":"merge_asset","src":"core/list-fragment.json",
 err="$(apply_remedy "$rule" "$WORK/keyscaljson" "$ASSETS" 0 2>&1 >/dev/null || true)"
 assert_contains "keyed append_unique on a scalar JSON array names the real cause" \
   "$err" "array of mappings"
+
+echo ""
+echo "Testing append_unique merging INTO an element its key already matched"
+
+# THE COLLISION. `repo: local` is the only spelling pre-commit has for a hook
+# that runs a script out of the repository, so every stack that ships one
+# lands in the same namespace. Skipping the whole element on a key match
+# dropped the second stack's hook in full and returned 0.
+#
+# The assertion is the JOINED, ORDERED list of hook ids rather than a count
+# or a membership test. A count of 2 is satisfied by two copies of either
+# side; "lint-cfn is present" is satisfied by a merge that threw the
+# target's own hook away; and "lint-bash is present" is satisfied by a merge
+# that did nothing at all — which is exactly the defect. Only the exact pair
+# requires both sides to have survived.
+collide_rule='{"id":"t","remedy":{"type":"merge_asset",
+  "src":"core/precommit-fragment-collide.yaml","dest":".pre-commit-config.yaml",
+  "strategy":"append_unique","path":".repos","key":"repo","subkeys":{"hooks":"id"}}}'
+mkdir -p "$WORK/collide"
+printf '# managed by ccg\nrepos:\n  - repo: local\n    hooks:\n      - id: lint-bash\n        name: lint bash\n' \
+  >"$WORK/collide/.pre-commit-config.yaml"
+chmod 640 "$WORK/collide/.pre-commit-config.yaml"
+apply_remedy "$collide_rule" "$WORK/collide" "$ASSETS" 0 >/dev/null
+assert_eq "a keyed append_unique merges into the element it matched" "lint-bash,lint-cfn" \
+  "$(yq -r '[.repos[].hooks[].id] | join(",")' "$WORK/collide/.pre-commit-config.yaml")"
+assert_eq "...without adding a second element carrying the same key" "1" \
+  "$(yq '[.repos[] | select(.repo == "local")] | length' "$WORK/collide/.pre-commit-config.yaml")"
+assert_contains "...and the target's comment survives the merge into the element" \
+  "$(cat "$WORK/collide/.pre-commit-config.yaml")" "# managed by ccg"
+assert_eq "...and the target's file mode survives it" "640" \
+  "$(stat -c '%a' "$WORK/collide/.pre-commit-config.yaml")"
+
+# Idempotence, byte for byte. This is the property plan 2's assertion has
+# never been able to fail: every remedy before the bash stack was a
+# copy_asset, and copy_asset refuses to touch an existing file at all.
+cp "$WORK/collide/.pre-commit-config.yaml" "$WORK/collide/after-one"
+apply_remedy "$collide_rule" "$WORK/collide" "$ASSETS" 0 >/dev/null
+assert_exit_code "a second merge leaves the file byte-for-byte unchanged" 0 \
+  cmp "$WORK/collide/after-one" "$WORK/collide/.pre-commit-config.yaml"
+
+# The same collision against a *.json destination, which goes through jq
+# rather than yq. Both engines need the behaviour, and until this pair
+# existed only one of them was measured at all.
+mkdir -p "$WORK/collidejson"
+printf '{"items":[{"id":"a","hooks":[{"id":"lint-bash"}]}]}\n' \
+  >"$WORK/collidejson/list.json"
+collide_json_rule='{"id":"t","remedy":{"type":"merge_asset",
+  "src":"core/list-fragment-collide.json","dest":"list.json",
+  "strategy":"append_unique","path":".items","key":"id","subkeys":{"hooks":"id"}}}'
+apply_remedy "$collide_json_rule" "$WORK/collidejson" "$ASSETS" 0 >/dev/null
+assert_eq "the jq engine merges into the matched element too" "lint-bash,lint-cfn" \
+  "$(jq -r '[.items[].hooks[].id] | join(",")' "$WORK/collidejson/list.json")"
+assert_eq "...without adding a second item carrying the same key" "1" \
+  "$(jq '.items | length' "$WORK/collidejson/list.json")"
+cp "$WORK/collidejson/list.json" "$WORK/collidejson/after-one"
+apply_remedy "$collide_json_rule" "$WORK/collidejson" "$ASSETS" 0 >/dev/null
+assert_exit_code "the jq engine's second merge changes nothing either" 0 \
+  cmp "$WORK/collidejson/after-one" "$WORK/collidejson/list.json"
+
+# A nested element the fragment RE-DECLARES, with one field changed and one
+# the target does not carry. `id` is the declared subkey, so this is one hook
+# merged rather than two hooks appended — the nested half of the same defect.
+# All four assertions are needed: the count says it did not duplicate, the
+# target-only field says it did not overwrite the element wholesale, the
+# changed scalar says the fragment wins, and the array union says a nested
+# array is unioned rather than replaced or appended blindly.
+mkdir -p "$WORK/drift"
+printf 'repos:\n  - repo: local\n    hooks:\n      - id: lint-bash\n        name: lint bash\n        exclude: (^|/)testdata/\n        args: ["-x", "-z"]\n' \
+  >"$WORK/drift/.pre-commit-config.yaml"
+drift_rule='{"id":"t","remedy":{"type":"merge_asset",
+  "src":"core/precommit-fragment-drift.yaml","dest":".pre-commit-config.yaml",
+  "strategy":"append_unique","path":".repos","key":"repo","subkeys":{"hooks":"id"}}}'
+apply_remedy "$drift_rule" "$WORK/drift" "$ASSETS" 0 >/dev/null
+assert_eq "a re-declared nested element is merged, not appended" "1" \
+  "$(yq '[.repos[].hooks[] | select(.id == "lint-bash")] | length' \
+    "$WORK/drift/.pre-commit-config.yaml")"
+assert_eq "...keeping a field only the target's copy has" '(^|/)testdata/' \
+  "$(yq -r '.repos[0].hooks[0].exclude' "$WORK/drift/.pre-commit-config.yaml")"
+assert_eq "...letting the fragment win a scalar conflict" "lint-bash (renamed upstream)" \
+  "$(yq -r '.repos[0].hooks[0].name' "$WORK/drift/.pre-commit-config.yaml")"
+assert_eq "...and unioning a nested scalar array rather than replacing it" "-x,-z,-y" \
+  "$(yq -r '.repos[0].hooks[0].args | join(",")' "$WORK/drift/.pre-commit-config.yaml")"
+
+# An anchor and its alias outside the merged region must survive. Plan 1
+# bought comment survival with a yq-native expression; the recursion must
+# not quietly reintroduce the JSON round trip that destroyed both.
+mkdir -p "$WORK/anchor"
+printf 'defaults: &d\n  language: script\nrepos:\n  - repo: local\n    hooks:\n      - id: lint-bash\nalias_user: *d\n' \
+  >"$WORK/anchor/.pre-commit-config.yaml"
+apply_remedy "$collide_rule" "$WORK/anchor" "$ASSETS" 0 >/dev/null
+assert_contains "an anchor definition survives the merge" \
+  "$(cat "$WORK/anchor/.pre-commit-config.yaml")" "&d"
+assert_contains "...and so does the alias that refers to it" \
+  "$(cat "$WORK/anchor/.pre-commit-config.yaml")" "*d"
+
+echo ""
+echo "Testing the append_unique shapes that must fail loudly"
+
+# A nested array of mappings with no declared identity field. Deep equality
+# is the only identity left, and it makes the merge non-idempotent the moment
+# a user edits their copy of the element: the fragment's version no longer
+# compares equal, so it is appended beside the edited one. Refusing says so
+# at the moment the manifest is applied, naming the field to add.
+mkdir -p "$WORK/nosub"
+printf 'repos:\n  - repo: local\n    hooks:\n      - id: lint-bash\n' \
+  >"$WORK/nosub/.pre-commit-config.yaml"
+cp "$WORK/nosub/.pre-commit-config.yaml" "$WORK/nosub/orig"
+nosub_rule='{"id":"t","remedy":{"type":"merge_asset",
+  "src":"core/precommit-fragment-collide.yaml","dest":".pre-commit-config.yaml",
+  "strategy":"append_unique","path":".repos","key":"repo"}}'
+assert_exit_code "an undeclared nested array of mappings returns non-zero" 1 \
+  apply_remedy "$nosub_rule" "$WORK/nosub" "$ASSETS" 0
+assert_exit_code "...and leaves the target byte-for-byte unchanged" 0 \
+  cmp "$WORK/nosub/orig" "$WORK/nosub/.pre-commit-config.yaml"
+nosub_err="$(apply_remedy "$nosub_rule" "$WORK/nosub" "$ASSETS" 0 2>&1 >/dev/null || true)"
+assert_contains "...and names the subkeys entry the manifest is missing" \
+  "$nosub_err" "subkeys"
+assert_contains "...and names the array it is missing it for" "$nosub_err" "hooks"
+assert_eq "...and leaves no stray .ccg-merge temp file" "0" \
+  "$(find "$WORK/nosub" -maxdepth 1 -name '.ccg-merge.*' | wc -l)"
+
+# Keyless append_unique over an array of mappings. It was non-idempotent —
+# yq answers false for two structurally identical mapping nodes, so the file
+# grew by one entry per ccg-apply. Deep equality in the plan would make it
+# idempotent for free; it is refused anyway, because identity-by-whole-value
+# duplicates the moment the target's copy is edited, and `key` is the
+# expression that says what identity actually is.
+mkdir -p "$WORK/keylessmap"
+printf 'repos:\n  - repo: https://example.com/a\n    rev: abc\n' \
+  >"$WORK/keylessmap/.pre-commit-config.yaml"
+cp "$WORK/keylessmap/.pre-commit-config.yaml" "$WORK/keylessmap/orig"
+keylessmap_rule='{"id":"t","remedy":{"type":"merge_asset",
+  "src":"core/precommit-fragment-collide.yaml","dest":".pre-commit-config.yaml",
+  "strategy":"append_unique","path":".repos"}}'
+assert_exit_code "keyless append_unique over an array of mappings returns non-zero" 1 \
+  apply_remedy "$keylessmap_rule" "$WORK/keylessmap" "$ASSETS" 0
+assert_exit_code "...and leaves the target byte-for-byte unchanged" 0 \
+  cmp "$WORK/keylessmap/orig" "$WORK/keylessmap/.pre-commit-config.yaml"
+keylessmap_err="$(apply_remedy "$keylessmap_rule" "$WORK/keylessmap" "$ASSETS" 0 2>&1 >/dev/null || true)"
+assert_contains "...and says a key is what the array needs" "$keylessmap_err" "key"
+
+# A fragment element with no value at the declared key matches any target
+# element that also lacks it, so it would be silently dropped into the wrong
+# place — or silently dropped altogether.
+mkdir -p "$WORK/nokeyval"
+printf 'items:\n  - id: a\n' >"$WORK/nokeyval/list.yaml"
+cp "$WORK/nokeyval/list.yaml" "$WORK/nokeyval/orig"
+nokeyval_rule='{"id":"t","remedy":{"type":"merge_asset","src":"core/keyless-element.yaml",
+  "dest":"list.yaml","strategy":"append_unique","path":".items","key":"id"}}'
+assert_exit_code "a fragment element with no value at the key returns non-zero" 1 \
+  apply_remedy "$nokeyval_rule" "$WORK/nokeyval" "$ASSETS" 0
+assert_exit_code "...and leaves the target byte-for-byte unchanged" 0 \
+  cmp "$WORK/nokeyval/orig" "$WORK/nokeyval/list.yaml"
+
+# A fragment that gives two of its own elements the same key. Each is matched
+# against the target's contents as they were before the merge, so both are
+# appended — and the pair is then unresolvable, because the next merge cannot
+# tell which of the two duplicates it should merge into.
+mkdir -p "$WORK/dupkey"
+printf 'repos:\n  - repo: other\n' >"$WORK/dupkey/.pre-commit-config.yaml"
+cp "$WORK/dupkey/.pre-commit-config.yaml" "$WORK/dupkey/orig"
+dupkey_rule='{"id":"t","remedy":{"type":"merge_asset",
+  "src":"core/duplicate-key-fragment.yaml","dest":".pre-commit-config.yaml",
+  "strategy":"append_unique","path":".repos","key":"repo","subkeys":{"hooks":"id"}}}'
+assert_exit_code "a fragment with two elements sharing a key returns non-zero" 1 \
+  apply_remedy "$dupkey_rule" "$WORK/dupkey" "$ASSETS" 0
+assert_exit_code "...and leaves the target byte-for-byte unchanged" 0 \
+  cmp "$WORK/dupkey/orig" "$WORK/dupkey/.pre-commit-config.yaml"
+
+# A malformed YAML target must fail the same way a malformed JSON one does.
+# The deep_merge case has been pinned since plan 1; append_unique now reads
+# the target itself to plan the merge, so it has its own way to get this
+# wrong.
+mkdir -p "$WORK/badyaml"
+printf 'repos:\n  - repo: local\n   hooks: [\n' >"$WORK/badyaml/.pre-commit-config.yaml"
+cp "$WORK/badyaml/.pre-commit-config.yaml" "$WORK/badyaml/orig"
+assert_exit_code "a malformed YAML append_unique target returns non-zero" 1 \
+  apply_remedy "$collide_rule" "$WORK/badyaml" "$ASSETS" 0
+assert_exit_code "...and is left byte-for-byte unchanged, not truncated" 0 \
+  cmp "$WORK/badyaml/orig" "$WORK/badyaml/.pre-commit-config.yaml"
 
 # A merge target the parser cannot read must be left byte-for-byte
 # untouched and must return non-zero — not silently truncated to empty

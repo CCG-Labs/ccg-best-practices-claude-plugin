@@ -33,7 +33,7 @@ readonly CCG_CHECK_SCHEMA='{
 }'
 readonly CCG_REMEDY_SCHEMA='{
   "copy_asset":  {"required": ["src", "dest"], "optional": []},
-  "merge_asset": {"required": ["src", "dest"], "optional": ["strategy", "path", "key"]},
+  "merge_asset": {"required": ["src", "dest"], "optional": ["strategy", "path", "key", "subkeys"]},
   "command":     {"required": ["cmd"],         "optional": []},
   "manual":      {"required": ["text"],        "optional": []}
 }'
@@ -143,7 +143,20 @@ validate_rules() {
                 | "\($id): invalid remedy.strategy \($m.strategy)" ),
               ( select((($m.strategy // "deep_merge") == "append_unique")
                        and (filled($m; "path") | not))
-                | "\($id): remedy.path is required for the append_unique strategy" ) )
+                | "\($id): remedy.path is required for the append_unique strategy" ),
+              # subkeys names the identity field for each array nested inside a
+              # matched element, so it only means anything to append_unique.
+              # Carried on a deep_merge it would be read by nothing at all,
+              # which is the silent-typo shape every other check here exists
+              # to reject.
+              ( select(($m | has("subkeys"))
+                       and (($m.strategy // "deep_merge") != "append_unique"))
+                | "\($id): remedy.subkeys has no effect without the append_unique strategy" ),
+              ( select(($m | has("subkeys"))
+                       and ((($m.subkeys | type) != "object")
+                            or (($m.subkeys | to_entries
+                                 | all(((.value | type) == "string") and (.value != ""))) | not)))
+                | "\($id): remedy.subkeys must be a mapping of field path to identity field" ) )
         end;
 
     def applies_when_errors($id):

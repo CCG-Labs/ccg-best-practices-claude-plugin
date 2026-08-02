@@ -1,0 +1,11 @@
+# Two elements with the same value at the key the remedy declares. The first
+# would be appended and the second matched against the target's ORIGINAL
+# contents, which do not yet hold the first — so both land, and the next
+# merge finds a duplicate it cannot resolve.
+repos:
+  - repo: local
+    hooks:
+      - id: one
+  - repo: local
+    hooks:
+      - id: two

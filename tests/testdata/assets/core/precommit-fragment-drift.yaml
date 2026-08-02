@@ -1,0 +1,9 @@
+# Re-declares a hook the target already carries, with one field changed and
+# one field the target does not have. Used to pin what happens INSIDE a
+# matched element: same `id`, so it must not become a second hook.
+repos:
+  - repo: local
+    hooks:
+      - id: lint-bash
+        name: lint-bash (renamed upstream)
+        args: ["-x", "-y"]

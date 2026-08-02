@@ -2,7 +2,7 @@
   "items": [
     {
       "id": "a",
-      "note": "from fragment, should be skipped"
+      "note": "from fragment, wins the scalar conflict"
     },
     {
       "id": "b",

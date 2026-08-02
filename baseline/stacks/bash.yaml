@@ -259,6 +259,13 @@ rules:
       strategy: append_unique
       path: .repos
       key: repo
+      # `repo: local` is the only spelling pre-commit has for a hook that
+      # runs a script out of the repository, so this fragment and every
+      # other stack's land on the same element. The merge goes INTO it, and
+      # `subkeys` is what says which field identifies one of its hooks —
+      # without it the engine refuses the merge rather than dedupe a
+      # customised hook block by whole-value equality and duplicate it.
+      subkeys: {hooks: id}
     rationale: >-
       The CI job catches a formatting or policy violation minutes after the
       push, by which point the branch is shared and the fix is another

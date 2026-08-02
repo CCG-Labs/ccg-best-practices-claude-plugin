@@ -282,7 +282,10 @@ Three things a later task should weigh before adding it:
 ### gitleaks is not re-declared in the pre-commit fragment
 
 `assets/core/pre-commit-config.yaml` already ships it. A second entry with the
-same `repo` value would be dropped by `append_unique` anyway.
+same `repo` value is now merged into the first rather than dropped, so
+re-declaring it here would mean shipping a second copy of the `rev` core
+already pins — one that goes stale on its own schedule and, being the
+fragment's, wins the scalar conflict. One declaration, in core.
 
 ## Core's Baseline job must survive this stack's toolchain
 
@@ -345,36 +348,39 @@ out, either is fine:
   overwrite the workflow with the current asset. Check the diff first: force
   overwrites *every* copy_asset target, not only this one.
 
-## The `repo: local` collision, and what tasks 5-7 inherit
+## The `repo: local` namespace, and what tasks 5-7 inherit
 
 `bash.precommit-hook`'s remedy is the first live `merge_asset` in this
-project: `append_unique` over `.repos`, keyed on `repo`. It is idempotent,
-YAML comments and the target's file mode survive it, and an existing
-`.repos` that is an array of scalars is a hard failure rather than a merge
-that silently did nothing.
+project: `append_unique` over `.repos`, keyed on `repo`, with
+`subkeys: {hooks: id}`. It is idempotent, YAML comments and the target's file
+mode survive it, and an existing `.repos` that is an array of scalars is a
+hard failure rather than a merge that silently did nothing.
 
-**But `append_unique` dedupes by `repo`, and every stack that ships a
-project-local hook uses the single namespace `repo: local`.** A repository
-that already has *any* `local` hook block keeps it and silently does not gain
-`lint-bash` — the remedy reports success and the rule stays red. Measured in
-`tests/baseline-bash.test.sh`.
+**Every stack that ships a project-local hook uses the single namespace
+`repo: local`,** because that is the only spelling pre-commit has for a hook
+that runs a script out of the repository. For as long as `append_unique`
+skipped an element whose key already matched, that meant a repository holding
+*any* `local` block kept it and silently did not gain `lint-bash`: the remedy
+reported success and the rule stayed red. Two stacks would have been worse
+than one — whichever of bash and CloudFormation merged second would have been
+dropped in full.
 
-That is survivable for one stack. It is not survivable for four: the
-CloudFormation stack's fragment will also be `repo: local`, so whichever of
-the two merges second is dropped in full. Closing it is engine work — a
-`deep_merge` on the matched element, or an `append_unique` whose `path` can
-select one — and the dot-path grammar (`^\.[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)*$`)
-cannot express it today.
+**The engine merges into the matched element now,** so the namespace is
+shared rather than contested: merging this fragment into a config whose only
+`local` block runs some other hook leaves that hook in place and adds
+`lint-bash` beside it. `subkeys: {hooks: id}` is what makes that safe — it
+tells the engine that a hook is identified by its `id`, so a repository that
+has added `verbose: true` to its copy of `lint-bash` keeps that and has the
+fragment's own fields merged over the top, rather than collecting a second
+`lint-bash` hook beside the first. Without the `subkeys` line the
+engine refuses the merge rather than guess; see `baseline/SCHEMA.md`, which
+is the normative statement and which tasks 5-7 should read before writing a
+fragment of their own.
 
-**Dropping `key` is not the workaround**, and it is the first thing anyone
-will try. Without it the comparison is `. == $item`, which yq answers `false`
-for two structurally identical mapping nodes: measured, a keyless
-`append_unique` over an array of mappings appends correctly once and then
-adds a duplicate on **every** subsequent merge, so the remedy stops being
-idempotent and the file grows by one entry per `ccg-apply`.
-
-Both limits are now recorded in `baseline/SCHEMA.md`, which is the normative
-document tasks 5-7 read; this section is the worked example behind them.
+**Dropping `key` is still not the workaround**, and it is the first thing
+anyone will try. It is now refused outright rather than merely
+ill-advised: an array of mappings with no declared identity field fails the
+remedy and leaves the target unchanged.
 
 ## Dependabot has no bash ecosystem
 

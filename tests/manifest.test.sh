@@ -71,6 +71,19 @@ assert_contains "manual remedy with no text reported" "$errors" "bad.nomanualtex
 assert_contains "unknown merge strategy reported" "$errors" "bad.strategy: invalid remedy.strategy"
 assert_contains "append_unique with no path reported" "$errors" \
   "bad.appendnopath: remedy.path is required"
+assert_contains "subkeys on a non-append_unique merge reported" "$errors" \
+  "bad.subkeysstrategy: remedy.subkeys has no effect"
+assert_contains "subkeys whose value is not a field name reported" "$errors" \
+  "bad.subkeysshape: remedy.subkeys must be a mapping"
+
+# ...and the shape the bash stack actually ships must validate, or the
+# assertions above are satisfied by a rule that rejects everything.
+subkey_rules='[{"id":"s.ok","category":"quality","severity":"required",
+  "check":{"type":"file_exists","path":"X"},
+  "remedy":{"type":"merge_asset","src":"a.yaml","dest":"b.yaml",
+    "strategy":"append_unique","path":".repos","key":"repo","subkeys":{"hooks":"id"}},
+  "rationale":"r"}]'
+assert_exit_code "append_unique with subkeys validates" 0 validate_rules "$subkey_rules"
 
 # Unknown keys. A typo'd key is what makes all of the above reachable in
 # practice, and it is invisible unless the closed sets are enforced.

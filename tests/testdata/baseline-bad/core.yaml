@@ -156,6 +156,27 @@ rules:
     check: {type: file_exists, path: X}
     remedy: {type: merge_asset, src: a.yaml, dest: b.yaml, strategy: append_unique}
     rationale: "append_unique with no path"
+  # subkeys names the identity field for arrays nested inside a matched
+  # element, which only append_unique ever looks at. On a deep_merge it is
+  # read by nothing, so it is an author error rather than a no-op.
+  - id: bad.subkeysstrategy
+    category: docs
+    severity: required
+    check: {type: file_exists, path: X}
+    remedy: {type: merge_asset, src: a.yaml, dest: b.yaml, subkeys: {hooks: id}}
+    rationale: "subkeys on a deep_merge"
+  - id: bad.subkeysshape
+    category: docs
+    severity: required
+    check: {type: file_exists, path: X}
+    remedy:
+      type: merge_asset
+      src: a.yaml
+      dest: b.yaml
+      strategy: append_unique
+      path: .repos
+      subkeys: {hooks: [id]}
+    rationale: "subkeys whose value is not a field name"
   # applies_when.online has exactly one useful value. `online: false` reads as
   # "only run this offline", which nothing means, and the YAML string "true"
   # is not the boolean the loader produces — both are author errors.

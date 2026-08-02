@@ -285,7 +285,8 @@ remedy: {type: copy_asset, src: core/gitignore, dest: .gitignore}
 | `dest` | yes | Repo-relative destination. If absent it is created from `src` verbatim. |
 | `strategy` | no | `deep_merge` (default) \| `append_unique` |
 | `path` | with `append_unique` | Dot-path to the array, e.g. `.repos`. Matches `^\.[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)*$`. |
-| `key` | no | Field that identifies an `append_unique` element. |
+| `key` | no | Field that identifies an element of the array at `path`. |
+| `subkeys` | no | Mapping of relative field path to identity field, one entry per array nested inside a matched element. `append_unique` only. |
 
 The destination's suffix picks the engine: `*.json` is merged with `jq`,
 everything else with `yq`, so YAML comments and anchors survive. The target's
@@ -308,13 +309,14 @@ remedy:
   strategy: deep_merge
 ```
 
-**`append_unique`** appends the fragment's array elements at `path` that are
-not already present.
-
-With `key`, elements are objects and two elements are the same when their
-`key` fields match. Every element already in the target array must be a
-mapping; if any is a scalar the remedy fails rather than reporting a merge it
-did not perform.
+**`append_unique`** unions the fragment's array at `path` into the target's.
+An element whose identity is not already there is appended. **An element
+whose identity is already there is merged into, not skipped** — that is the
+whole of the strategy, and skipping was a data-loss bug rather than a
+policy: `repo: local` is the only spelling pre-commit has for a hook that
+runs a script out of the repository, so every stack that ships one lands on
+the same element, and whichever merged second used to contribute nothing at
+all while the remedy printed success and exited 0.
 
 ```yaml
 remedy:
@@ -324,10 +326,69 @@ remedy:
   strategy: append_unique
   path: .repos
   key: repo
+  subkeys: {hooks: id}
 ```
 
-Without `key`, elements are compared by their own value — use this for arrays
-of scalars.
+#### Identity is declared, never inferred
+
+`key` names the field that identifies an element of the array at `path`.
+`subkeys` names it for each array nested inside a matched element, written as
+a **relative field path: mapping field names only, array levels elided**, so
+the `hooks` array inside an element of `.repos` is `hooks` and the `args`
+array inside one of those hooks is `hooks.args`. A field whose own name
+contains a dot cannot be addressed this way.
+
+Inference was the alternative and it is worse. Deduping a nested array on
+`id` "when the elements look like they have one" is right for pre-commit
+hooks and wrong for a Dependabot `allow:` list, whose elements are keyed on
+`dependency-type`, and an author reading the manifest cannot see which rule
+applied. One extra line says it instead.
+
+**An array of mappings must have a declared identity field, and an array of
+scalars must not have one.** Both violations are refused with a non-zero
+exit and the target left byte-for-byte unchanged:
+
+| shape | with an identity field | without one |
+|---|---|---|
+| array of scalars | refused — `must be an array of mappings that each carry` | deduped by value |
+| array of mappings | merged, element by element | refused — `is an array of mappings, so it needs an identity field` |
+
+Four more shapes are refused the same way — non-zero, nothing written:
+
+- the fragment gives two elements of one array the same identity value, so
+  the second merge could not tell which of the two to merge into;
+- `path` names something that is not an array, in either document;
+- the target file exists but is empty, which reads as a document of `null`
+  and would otherwise be overwritten wholesale;
+- the fragment carries a mapping key outside `[A-Za-z0-9_.-]+` (see below).
+
+Refusing the keyless mapping array is a choice rather than a limitation: the engine plans
+the merge in `jq`, where deep equality over two mapping nodes works fine, so
+keyless dedupe of mappings could have been made idempotent for nothing.
+Identity-by-whole-value stops being identity the moment somebody edits their
+copy of an element — the fragment's version no longer compares equal and is
+appended beside the edited one — so the engine insists the manifest say what
+identity actually is.
+
+#### What merging into a matched element does
+
+For each field the fragment's element carries:
+
+| the target's element | result |
+|---|---|
+| does not have the field | the fragment's value is added, unless it is `null` |
+| has an array, and so does the fragment | unioned by these same rules, recursively |
+| has a mapping, and so does the fragment | recursed into, field by field |
+| has a different scalar | **the fragment wins**, the same convention `deep_merge` follows |
+
+**Nothing in the target is ever removed** — a field only the target's copy
+carries survives the merge untouched. And **applying the same fragment twice
+leaves the target byte for byte identical**: the second pass plans no edits
+at all and copies the file across rather than round-tripping it through the
+engine.
+
+Keyless `append_unique` over an array of scalars is unchanged, and is what
+`subkeys` is not needed for:
 
 ```yaml
 remedy:
@@ -338,34 +399,21 @@ remedy:
   path: .topics
 ```
 
-#### Two limits of `append_unique`, both measured
+#### How the merge is carried out, and why it is shaped that way
 
-Neither is a bug in the engine. Both decide what a manifest can express, so
-they belong here rather than in one stack's reference page.
+One `jq` program reads a JSON view of both documents and emits a **plan: a
+list of path pairs, never values**. Each pair becomes `<target path> +=
+[$f<fragment path>]` or `<target path> = $f<fragment path>`, and that same
+expression text is handed to `jq` for a `*.json` destination and to `yq` for
+every other one.
 
-**`key` dedupes on one field, and a namespace shared by several fragments
-collapses.** `baseline/stacks/bash.yaml` merges a pre-commit hook block keyed
-on `repo`, and a project-local hook block is spelt `repo: local` — the only
-spelling pre-commit has. A target that already holds *any* `local` block
-therefore matches, the fragment's block is treated as already present, and
-**the remedy reports success while adding nothing**. Measured: merging the
-bash fragment into a config whose only `local` block runs some other hook
-leaves zero `lint-bash` hooks and the rule still red.
-
-One stack survives this. Two do not: the CloudFormation fragment is also a
-`repo: local` block, so whichever merges second is dropped in full. Do not
-write a second fragment that appends into a namespace an earlier one already
-occupies until the engine can merge *into* a matched element — `remedy.path`
-is a plain dot-path (`^\.[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)*$`) and cannot select
-one.
-
-**Dropping `key` is not the workaround.** Without it, elements are compared
-with `. == $item`, and yq answers `false` for two structurally identical
-*mapping* nodes. Measured: a keyless `append_unique` over an array of
-mappings appends correctly the first time and then **appends a duplicate on
-every subsequent merge** — so the remedy stops being idempotent, silently,
-and the file grows by one entry per `ccg-apply`. Keyless comparison is for
-arrays of scalars, as the example above says, and for nothing else.
+Two things fall out of that and both are load-bearing. The right-hand side is
+a node of the fragment *document*, not a literal, so **a comment in the
+fragment rides across into a YAML target** alongside the target's own; and
+one program decides the whole merge, so the two engines cannot drift apart on
+what `append_unique` means. A mapping key from the fragment is spliced into
+that expression, so it is checked against `[A-Za-z0-9_.-]+` first and the
+merge is refused if it does not match.
 
 ### `command`
 

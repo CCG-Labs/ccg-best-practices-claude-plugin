@@ -82,57 +82,122 @@ _ccg_remedy_copy_asset() {
   echo "created $dest"
 }
 
-# Builds the jq program for append_unique against a JSON target. $path is
-# spliced in (already validated against a strict dot-path pattern by the
-# caller); $key is passed as jq data via --arg, never spliced. An empty key
-# means "dedupe array elements by their own value" (scalar arrays).
-_ccg_append_unique_jq_program() {
-  local path="$1" key="$2"
-  if [ -n "$key" ]; then
-    printf '%s\n' "
-      .[0] as \$t | .[1] as \$f
-      | (\$t${path} // []) as \$existing
-      | (\$f${path} // []) as \$newitems
-      | (\$existing + [\$newitems[]
-           | select(. as \$item | ([\$existing[][\$key]]) | index(\$item[\$key]) | not)]) as \$merged
-      | \$t | ${path} = \$merged
-    "
-  else
-    printf '%s\n' "
-      .[0] as \$t | .[1] as \$f
-      | (\$t${path} // []) as \$existing
-      | (\$f${path} // []) as \$newitems
-      | (\$existing + [\$newitems[]
-           | select(. as \$item | (\$existing | index(\$item)) | not)]) as \$merged
-      | \$t | ${path} = \$merged
-    "
-  fi
+# Renders a document as JSON so the merge can be PLANNED over it. Nothing
+# written back to the repository comes from this: the plan is a list of paths,
+# and the values are read out of the fragment's own node by the engine that
+# writes the file. That is what keeps the YAML path comment- and
+# anchor-preserving while still letting one jq program decide the whole merge
+# for both engines. A parse failure is reported by the exit status, which is
+# why the *.json branch is `jq .` and not `cat`.
+_ccg_doc_json() {
+  case "$1" in
+    *.json) jq -c '.' "$1" ;;
+    *) yq -o=json -I=0 '.' "$1" ;;
+  esac
 }
 
-# Same semantics as _ccg_append_unique_jq_program, but as a yq-native
-# expression so YAML comments and anchors survive the merge (a JSON round
-# trip loses them). $key is passed via env(CCG_MERGE_KEY), never spliced.
-# Equality is used instead of yq's contains(), which does substring
-# matching on strings and would wrongly treat "app" as already present
-# when "apple" exists.
-_ccg_append_unique_yq_program() {
-  local path="$1" key="$2"
-  if [ -n "$key" ]; then
-    printf '%s\n' "
-      select(fi == 0) as \$t | select(fi == 1) as \$f
-      | \$t | ${path} = ((${path} // []) + [\$f${path}[]
-          | select(. as \$item
-              | ([\$t${path}[]? | select(.[env(CCG_MERGE_KEY)] == \$item[env(CCG_MERGE_KEY)])]
-                 | length == 0))])
-    "
-  else
-    printf '%s\n' "
-      select(fi == 0) as \$t | select(fi == 1) as \$f
-      | \$t | ${path} = ((${path} // []) + [\$f${path}[]
-          | select(. as \$item
-              | ([\$t${path}[]? | select(. == \$item)] | length == 0))])
-    "
-  fi
+# The whole of append_unique's decision-making, as one jq program over the
+# JSON views of the target and the fragment. It emits
+# {ops: [...], errors: [...]}; a non-empty `errors` means the merge is
+# refused outright and the target is not touched.
+#
+# An op is a PATH PAIR, never a value:
+#   {kind: "append", tpath: <array>,       fpath: <fragment element>}
+#   {kind: "set",    tpath: <field>,       fpath: <fragment field>}
+# The caller turns each into `<tpath> += [$f<fpath>]` or `<tpath> = $f<fpath>`,
+# which both jq and yq accept verbatim. Because the right-hand side is a node
+# of the fragment document rather than a literal, the fragment's own comments
+# ride across into a YAML target too.
+#
+# WHY A MATCHED ELEMENT IS MERGED RATHER THAN SKIPPED. `repo: local` is the
+# only spelling pre-commit has for a hook that runs a script out of the
+# repository, so every stack that ships one lands in the same namespace.
+# Skipping the element on a key match meant whichever stack merged second
+# contributed nothing at all, while the remedy printed success and returned 0.
+#
+# IDENTITY IS ALWAYS DECLARED, NEVER INFERRED. $ids maps a relative field path
+# — mapping field names only, array levels elided, so `.repos[].hooks[]` is
+# `hooks` — to the field that identifies an element of the array found there.
+# The top-level array's entry is "" and is the remedy's own `key`. An array of
+# mappings with no entry is refused: deep equality is the only identity left,
+# and it stops being idempotent the moment somebody edits their copy of an
+# element, at which point the fragment's version is appended beside it.
+_ccg_append_unique_plan_program() {
+  cat <<'JQ'
+    def dotted($rel; $k): if $rel == "" then $k else $rel + "." + $k end;
+    def pathstr($a): "." + ($a | map(tostring) | join("."));
+    def relstr($rel): if $rel == "" then "the array at " + pathstr($p) else "." + $rel end;
+    def declare($rel):
+      if $rel == "" then "declare `key: <field>` on the remedy"
+      else "declare `subkeys: {" + $rel + ": <field>}` on the remedy" end;
+    def none: {ops: [], errors: []};
+    def plus($a; $b): {ops: ($a.ops + $b.ops), errors: ($a.errors + $b.errors)};
+
+    def mergearr($ta; $fa; $tp; $fp; $rel):
+      def mergeobj($tv; $fv; $tp2; $fp2; $rel2):
+        reduce ($fv | keys_unsorted[]) as $k (none;
+          . as $acc
+          | ($tv[$k]) as $a
+          | ($fv[$k]) as $b
+          | if (($a | type) == "array" and ($b | type) == "array") then
+              plus($acc; mergearr($a; $b; ($tp2 + [$k]); ($fp2 + [$k]); dotted($rel2; $k)))
+            elif (($a | type) == "object" and ($b | type) == "object") then
+              plus($acc; mergeobj($a; $b; ($tp2 + [$k]); ($fp2 + [$k]); dotted($rel2; $k)))
+            elif $a == $b then $acc
+            else
+              plus($acc; {ops: [{kind: "set", tpath: ($tp2 + [$k]), fpath: ($fp2 + [$k])}], errors: []})
+            end);
+      ($ids[$rel] // "") as $k
+      | if $k == "" and ([($ta + $fa)[] | select(type == "object")] | length) > 0 then
+          {ops: [], errors: ["\(relstr($rel)) is an array of mappings, so it needs an identity field: \(declare($rel))"]}
+        elif $k != "" and ([($ta + $fa)[] | select((type != "object") or (.[$k] == null))] | length) > 0 then
+          {ops: [], errors: ["\(relstr($rel)) must be an array of mappings that each carry `\($k)`"]}
+        elif $k != "" and (([$fa[] | .[$k]] | unique | length) != ($fa | length)) then
+          {ops: [], errors: ["the fragment gives two elements of \(relstr($rel)) the same `\($k)`"]}
+        else
+          reduce range(0; ($fa | length)) as $i (none;
+            . as $acc
+            | ($fa[$i]) as $item
+            | ( if $k == "" then [range(0; ($ta | length)) | select($ta[.] == $item)] | first
+                else [range(0; ($ta | length)) | select($ta[.][$k] == $item[$k])] | first
+                end ) as $m
+            | if $m == null then
+                plus($acc; {ops: [{kind: "append", tpath: $tp, fpath: ($fp + [$i])}], errors: []})
+              elif (($ta[$m] | type) == "object" and ($item | type) == "object") then
+                plus($acc; mergeobj($ta[$m]; $item; ($tp + [$m]); ($fp + [$i]); $rel))
+              else $acc
+              end)
+        end;
+
+    ($t | getpath($p)) as $ta
+    | ($f | getpath($p)) as $fa
+    | if ($fa | type) != "array" then
+        {ops: [], errors: ["the fragment has no array at \(pathstr($p))"]}
+      elif ($ta != null and ($ta | type) != "array") then
+        {ops: [], errors: ["the target's \(pathstr($p)) is a \($ta | type), not an array"]}
+      else
+        mergearr(($ta // []); $fa; $p; $p; "")
+      end
+JQ
+}
+
+# Turns the plan's ops into the edit clauses appended to `$t`. Identical text
+# is fed to jq and to yq, which is the only reason the two engines cannot
+# drift apart on semantics.
+_ccg_append_unique_edits() {
+  jq -r '
+    def comp: if type == "number" then "[\(.)]" else "[\"\(.)\"]" end;
+    def pe: map(comp) | join("");
+    .ops[]
+    | if .kind == "append" then "| .\(.tpath | pe) += [$f\(.fpath | pe)]"
+      else "| .\(.tpath | pe) = $f\(.fpath | pe)" end' <<<"$1"
+}
+
+# Every mapping-key that will be spliced into that expression, one per line.
+# They come out of the fragment, so they are checked against a whitelist
+# before any of them reaches a jq or yq program text.
+_ccg_append_unique_fields() {
+  jq -r '[.ops[] | (.tpath + .fpath)[] | select(type == "string")] | unique | .[]' <<<"$1"
 }
 
 # Reads a target's mode, dereferencing any symlink, so a merge into a
@@ -148,26 +213,119 @@ _ccg_target_mode() {
   stat -Lc '%a' "$1"
 }
 
-# Returns 0 only when every element already at $path in $file is a mapping.
-# A keyed append_unique dedupes objects by that key; against an array of
-# scalars yq's lenient indexing makes .[key] null on every element, so every
-# candidate compares equal to an existing null, nothing is appended, and the
-# merge reports success on an unchanged file. Refusing up front turns that
-# silent lie into a diagnostic. $path has already been validated against a
-# strict dot-path pattern by the caller before it is spliced in here.
-_ccg_array_is_all_mappings() {
-  local file="$1" path="$2" json
-  case "$file" in
-    *.json) json="$(cat "$file")" || return 1 ;;
-    *) json="$(yq -o=json -I=0 '.' "$file")" || return 1 ;;
+# Plans and performs one append_unique, writing the merged document to $tmp.
+# Returns 1 with a diagnostic on stderr and nothing written to $tmp's final
+# destination; the caller removes $tmp and leaves the target alone, so every
+# refusal below leaves the repository byte-for-byte as it was.
+#
+# Split out of _ccg_remedy_merge_asset because it has nine ways to refuse and
+# each one of them would otherwise need its own `rm -f "$tmp"`.
+_ccg_append_unique() {
+  local rule="$1" target="$2" fragment="$3" dest="$4" src="$5" tmp="$6"
+  local path key subkeys patharr tjson fjson plan errors edits field program
+
+  path="$(jq -r '.remedy.path' <<<"$rule")"
+  key="$(jq -r '.remedy.key // empty' <<<"$rule")"
+  subkeys="$(jq -c '.remedy.subkeys // {}' <<<"$rule")"
+
+  if ! [[ "$path" =~ ^\.[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)*$ ]]; then
+    echo "ccg: invalid append_unique path: ${path:-<missing>}" >&2
+    return 1
+  fi
+  if [ -n "$key" ] && ! [[ "$key" =~ ^[A-Za-z0-9_-]+$ ]]; then
+    echo "ccg: invalid append_unique key: $key" >&2
+    return 1
+  fi
+  # A subkeys entry is <relative field path> -> <identity field>. The path
+  # names mapping fields only; array levels are elided, so the hooks array
+  # inside an element of .repos is `hooks` and not `repos.hooks` or
+  # `hooks[]`. A field whose own name contains a dot cannot be addressed.
+  if ! jq -e 'to_entries | all(
+        (.key | test("^[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+)*$"))
+        and ((.value | type) == "string") and (.value | test("^[A-Za-z0-9_-]+$")))' \
+    <<<"$subkeys" >/dev/null 2>&1; then
+    echo "ccg: invalid append_unique subkeys: $subkeys" >&2
+    return 1
+  fi
+
+  if ! tjson="$(_ccg_doc_json "$target")"; then
+    echo "ccg: append_unique failed: could not parse $dest" >&2
+    return 1
+  fi
+  if ! fjson="$(_ccg_doc_json "$fragment")"; then
+    echo "ccg: append_unique failed: could not parse $src" >&2
+    return 1
+  fi
+  # An empty document reads as JSON null, and `select(fi == 0)` over an empty
+  # file yields nothing at all — which would write an empty $tmp over the
+  # target and call it a merge.
+  if [ -z "$tjson" ] || [ "$tjson" = "null" ]; then
+    echo "ccg: append_unique failed: $dest is empty" >&2
+    return 1
+  fi
+
+  patharr="$(jq -Rc 'split(".")' <<<"${path#.}")"
+  if ! plan="$(jq -cn --argjson t "$tjson" --argjson f "$fjson" \
+    --argjson p "$patharr" \
+    --argjson ids "$(jq -c --arg k "$key" '. + {"": $k}' <<<"$subkeys")" \
+    "$(_ccg_append_unique_plan_program)")"; then
+    echo "ccg: append_unique failed: could not plan the merge into $dest" >&2
+    return 1
+  fi
+
+  errors="$(jq -r '.errors[]' <<<"$plan")"
+  if [ -n "$errors" ]; then
+    printf 'ccg: append_unique into %s: %s\n' "$dest" "$errors" >&2
+    return 1
+  fi
+
+  # The plan's mapping keys are spliced into a jq/yq program, so they are
+  # checked against a whitelist first rather than escaped. A fragment is an
+  # asset this plugin ships, but the check costs one loop and the failure it
+  # prevents is arbitrary expression injection into the engine.
+  while IFS= read -r field; do
+    [ -n "$field" ] || continue
+    if ! [[ "$field" =~ ^[A-Za-z0-9_.-]+$ ]]; then
+      echo "ccg: append_unique into $dest: $src has a field name this engine" \
+        "cannot address: $field" >&2
+      return 1
+    fi
+  done < <(_ccg_append_unique_fields "$plan")
+
+  edits="$(_ccg_append_unique_edits "$plan")"
+  # Nothing to do: copy the target across verbatim rather than round-tripping
+  # it through the engine, so a second application is byte-for-byte identical
+  # rather than merely equivalent.
+  if [ -z "$edits" ]; then
+    if ! cp "$target" "$tmp"; then
+      echo "ccg: append_unique failed: could not stage $dest" >&2
+      return 1
+    fi
+    return 0
+  fi
+
+  # shellcheck disable=SC2016 # $t is the engines' variable, not a bash one
+  program="$(printf '%s\n' '$t' "$edits")"
+  case "$dest" in
+    *.json)
+      if ! jq -s ".[0] as \$t | .[1] as \$f | $program" "$target" "$fragment" >"$tmp"; then
+        echo "ccg: append_unique failed: could not merge $src into $dest" >&2
+        return 1
+      fi
+      ;;
+    *)
+      if ! yq eval-all "select(fi == 0) as \$t | select(fi == 1) as \$f | $program" \
+        "$target" "$fragment" >"$tmp"; then
+        echo "ccg: append_unique failed: could not merge $src into $dest" >&2
+        return 1
+      fi
+      ;;
   esac
-  jq -e "[(${path} // [])[] | select(type != \"object\")] | length == 0" \
-    <<<"$json" >/dev/null 2>&1
 }
 
 _ccg_remedy_merge_asset() {
   local rule="$1" repo="$2" assets="$3" dry="$4"
-  local src dest strategy path key target tmp mode program
+  local src dest strategy target tmp mode
 
   src="$(jq -r '.remedy.src' <<<"$rule")"
   dest="$(jq -r '.remedy.dest' <<<"$rule")"
@@ -235,45 +393,10 @@ _ccg_remedy_merge_asset() {
       esac
       ;;
     append_unique)
-      path="$(jq -r '.remedy.path' <<<"$rule")"
-      key="$(jq -r '.remedy.key // empty' <<<"$rule")"
-
-      if ! [[ "$path" =~ ^\.[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)*$ ]]; then
+      if ! _ccg_append_unique "$rule" "$target" "$assets/$src" "$dest" "$src" "$tmp"; then
         rm -f "$tmp"
-        echo "ccg: invalid append_unique path: ${path:-<missing>}" >&2
         return 1
       fi
-      if [ -n "$key" ] && ! [[ "$key" =~ ^[A-Za-z0-9_-]+$ ]]; then
-        rm -f "$tmp"
-        echo "ccg: invalid append_unique key: $key" >&2
-        return 1
-      fi
-      if [ -n "$key" ] && ! _ccg_array_is_all_mappings "$target" "$path"; then
-        rm -f "$tmp"
-        echo "ccg: append_unique with key '$key' needs $path in $dest to be an" \
-          "array of mappings" >&2
-        return 1
-      fi
-
-      case "$dest" in
-        *.json)
-          program="$(_ccg_append_unique_jq_program "$path" "$key")"
-          if ! jq -s --arg key "$key" "$program" "$target" "$assets/$src" >"$tmp"; then
-            rm -f "$tmp"
-            echo "ccg: append_unique failed: could not parse $dest or $src as JSON" >&2
-            return 1
-          fi
-          ;;
-        *)
-          program="$(_ccg_append_unique_yq_program "$path" "$key")"
-          if ! CCG_MERGE_KEY="$key" yq eval-all --inplace=false "$program" \
-            "$target" "$assets/$src" >"$tmp"; then
-            rm -f "$tmp"
-            echo "ccg: append_unique failed: could not parse $dest or $src as YAML" >&2
-            return 1
-          fi
-          ;;
-      esac
       ;;
     *)
       rm -f "$tmp"
