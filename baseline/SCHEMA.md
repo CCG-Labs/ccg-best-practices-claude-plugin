@@ -338,6 +338,35 @@ remedy:
   path: .topics
 ```
 
+#### Two limits of `append_unique`, both measured
+
+Neither is a bug in the engine. Both decide what a manifest can express, so
+they belong here rather than in one stack's reference page.
+
+**`key` dedupes on one field, and a namespace shared by several fragments
+collapses.** `baseline/stacks/bash.yaml` merges a pre-commit hook block keyed
+on `repo`, and a project-local hook block is spelt `repo: local` — the only
+spelling pre-commit has. A target that already holds *any* `local` block
+therefore matches, the fragment's block is treated as already present, and
+**the remedy reports success while adding nothing**. Measured: merging the
+bash fragment into a config whose only `local` block runs some other hook
+leaves zero `lint-bash` hooks and the rule still red.
+
+One stack survives this. Two do not: the CloudFormation fragment is also a
+`repo: local` block, so whichever merges second is dropped in full. Do not
+write a second fragment that appends into a namespace an earlier one already
+occupies until the engine can merge *into* a matched element — `remedy.path`
+is a plain dot-path (`^\.[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)*$`) and cannot select
+one.
+
+**Dropping `key` is not the workaround.** Without it, elements are compared
+with `. == $item`, and yq answers `false` for two structurally identical
+*mapping* nodes. Measured: a keyless `append_unique` over an array of
+mappings appends correctly the first time and then **appends a duplicate on
+every subsequent merge** — so the remedy stops being idempotent, silently,
+and the file grows by one entry per `ccg-apply`. Keyless comparison is for
+arrays of scalars, as the example above says, and for nothing else.
+
 ### `command`
 
 | Field | Required | Notes |

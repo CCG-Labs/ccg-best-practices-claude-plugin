@@ -177,6 +177,20 @@ assert_eq "bash.precommit-hook fails when no hook runs the linter at all" "fail"
 assert_eq "bash.precommit-hook accepts a wrapped entry" "pass" \
   "$(cached_status "$pc_wrapped" bash.precommit-hook)"
 
+# The control for the entry anchor. pre-commit runs `entry` as a command and
+# appends the file list, so the script has to BE the command; unanchored,
+# this passed a required rule while linting nothing.
+pc_echo="$(pc_repo echo 'repos:
+  - repo: local
+    hooks:
+      - id: lint-bash
+        name: lint-bash
+        entry: echo scripts/ci/lint-bash.sh
+        language: system
+        files: \.sh$')"
+assert_eq "bash.precommit-hook rejects an entry that merely names the script" "fail" \
+  "$(cached_status "$pc_echo" bash.precommit-hook)"
+
 echo "Testing bash stack — bash.ci-job, and the controls for each widening"
 
 # ci_repo <name> <trigger block> <step lines...>: a repo whose single
@@ -219,14 +233,29 @@ assert_eq "bash.ci-job accepts ./ and a bash wrapper" "pass pass" \
 #             Dropping the same-file trigger requirement admits it.
 #   splitfile triggers in one workflow, the invocation in another that has
 #             none. Reading the two files independently admits it.
-ci_mention="$(ci_repo mention "$BOTH_TRIGGERS" \
-  '- run: echo "TODO: wire up scripts/ci/lint-bash.sh one day"')"
+# A BLOCK SCALAR, not `- run: echo "TODO: …"`. The plain form contains `: `
+# and is invalid YAML, so yq errored, the file was skipped, and this control
+# reported a fail from the TRIGGER step having found no parseable workflow —
+# a verdict reached for the wrong reason. Measured: with the plain form,
+# deleting the command-position anchor left this assertion green, which is
+# exactly the silent no-op a negative control exists to prevent.
+ci_mention="$(ci_repo mention "$BOTH_TRIGGERS" '- run: |' \
+  '    echo "TODO: wire up scripts/ci/lint-bash.sh one day"')"
 ci_comment="$(ci_repo comment "$BOTH_TRIGGERS" '- run: |' \
   '    # scripts/ci/lint-bash.sh goes here eventually' '    true')"
 ci_iffalse="$(ci_repo iffalse "$BOTH_TRIGGERS" '- if: false' \
   '  run: scripts/ci/lint-bash.sh a.sh')"
 ci_pushonly="$(ci_repo pushonly 'on:
   push:' '- run: scripts/ci/lint-bash.sh a.sh')"
+# Every control must be a workflow GitHub would actually accept, or it tests
+# the YAML parser instead of the rule. One assertion for the whole set,
+# because the failure mode is silent and applies to all of them equally.
+for ci_fixture in "$ci_plain" "$ci_dotslash" "$ci_bash" "$ci_mention" \
+  "$ci_comment" "$ci_iffalse" "$ci_pushonly"; do
+  assert_eq "the $(basename "$ci_fixture") control is valid YAML" "ok" \
+    "$(yq -o=json '.' "$ci_fixture/.github/workflows/ci.yml" >/dev/null 2>&1 && echo ok || echo unparseable)"
+done
+
 assert_eq "bash.ci-job rejects a mention inside an echo" "fail" \
   "$(cached_status "$ci_mention" bash.ci-job)"
 assert_eq "bash.ci-job rejects a mention in a comment inside a run block" "fail" \
@@ -297,6 +326,28 @@ assert_contains "...and names the offending file rather than dumping shellcheck"
 # that swept them would report every compliant repository red.
 assert_eq "bash.shellcheck-clean ignores anything under a testdata directory" "pass" \
   "$(cached_status "$DATA/bash-compliant" bash.shellcheck-clean)"
+
+# .ccgignore is the mechanism this project already documents for "this shell
+# is fixture data", and detect_stacks obeys it. A rule that pruned a
+# different set from the one that decided this manifest should load would
+# report findings in files the engine had been told to ignore. Both
+# directions, because a prune that ignored everything would also pass the
+# first half.
+sc_ignored="$WORK/sc-ignored"
+mkdir -p "$sc_ignored/examples"
+printf '#!/usr/bin/env bash\nset -euo pipefail\necho ok\n' >"$sc_ignored/script.sh"
+printf '#!/usr/bin/env bash\ncd $1\necho $undefined_var\n' >"$sc_ignored/examples/dirty.sh"
+assert_eq "bash.shellcheck-clean fails on a dirty script with no .ccgignore" "fail" \
+  "$(cached_status "$sc_ignored" bash.shellcheck-clean)"
+printf '# sample code, not production source\nexamples/\n' >"$sc_ignored/.ccgignore"
+cache_reset
+assert_eq "bash.shellcheck-clean honours .ccgignore" "pass" \
+  "$(cached_status "$sc_ignored" bash.shellcheck-clean)"
+# ...and an entry that names nothing must not prune everything.
+printf '# nothing real\nno-such-directory\n' >"$sc_ignored/.ccgignore"
+cache_reset
+assert_eq "an unrelated .ccgignore entry prunes nothing" "fail" \
+  "$(cached_status "$sc_ignored" bash.shellcheck-clean)"
 
 # With no shellcheck on PATH the rule must say it could not check, not pass.
 # A vacuous pass here is the silently-green-rule failure this project has
@@ -376,6 +427,14 @@ assert_eq "the target's leading comment survives the merge" "yes" \
   "$(grep -q '^# kept by ccg$' "$merged/.pre-commit-config.yaml" && echo yes || echo no)"
 assert_eq "the target's file mode survives the merge" "644" \
   "$(stat -c '%a' "$merged/.pre-commit-config.yaml")"
+# require_serial is what stops pre-commit partitioning the file list across
+# concurrent invocations, which makes ShellCheck raise SC1091 on every script
+# that sources a helper it was not handed. Asserted on the merged output
+# rather than on the fragment, because the fragment is only correct if it
+# survives the merge.
+assert_eq "the merged hook is serial, so ShellCheck sees every file at once" "true" \
+  "$(yq -r '.repos[] | select(.repo == "local") | .hooks[0].require_serial' \
+    "$merged/.pre-commit-config.yaml")"
 # The discriminating assertion: a merge that appended unconditionally would
 # leave two `repo: local` entries and two lint-bash hooks here.
 assert_eq "a second merge adds nothing" "$after_one" "$after_two"

@@ -36,3 +36,4 @@ repos:
         language: script
         files: \.sh$
         exclude: (^|/)testdata/
+        require_serial: true

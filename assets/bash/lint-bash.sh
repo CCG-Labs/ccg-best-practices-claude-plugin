@@ -11,11 +11,30 @@
 # the gate.
 #
 # Usage: scripts/ci/lint-bash.sh file1.sh [file2.sh ...]
+#
+# Exit: 0 clean, 1 findings, 2 usage error, 3 a required tool is not installed.
+# 3 is its own status because "nothing was checked" and "nothing was found"
+# must never look alike to whatever is reading the exit code. Running the
+# tools and letting each one exit 127 would report `command not found` as if
+# it were a policy violation, and a run that quietly skipped a missing tool
+# would be the vacuous-green failure this baseline exists to prevent.
 set -euo pipefail
 
 if [ "$#" -eq 0 ]; then
   echo "usage: $0 <file.sh> [file.sh ...]" >&2
   exit 2
+fi
+
+# The preflight runs before anything external, so this script can report a
+# bare environment using only shell builtins.
+missing=()
+for tool in shfmt shellcheck semgrep gitleaks; do
+  command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
+done
+if [ "${#missing[@]}" -gt 0 ]; then
+  echo "lint-bash.sh: not installed: ${missing[*]}" >&2
+  echo "lint-bash.sh: nothing was checked. This is a finding about this machine, not about the files." >&2
+  exit 3
 fi
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

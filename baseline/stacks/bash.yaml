@@ -223,7 +223,13 @@ rules:
   # and the commit fails for a reason that has nothing to do with shell.
   #
   # `entry` is matched with test() rather than compared for equality, for the
-  # same reason: `bash scripts/ci/lint-bash.sh` is a legitimate entry.
+  # same reason: `bash scripts/ci/lint-bash.sh` is a legitimate entry. The
+  # match is ANCHORED to the start of the string, the same way bash.ci-job
+  # anchors to command position and for the same reason — pre-commit runs
+  # `entry` as a command and appends the file list, so the script has to be
+  # the command and not an argument to one. Unanchored,
+  # `entry: echo scripts/ci/lint-bash.sh` passed a `required` rule while
+  # linting nothing.
   - id: bash.precommit-hook
     category: quality
     severity: required
@@ -232,7 +238,8 @@ rules:
       path: .pre-commit-config.yaml
       query: >-
         [.repos[] | .hooks[]?
-        | select((.entry // "") | test("lint-bash\.sh"))
+        | select((.entry // "")
+          | test("^ *(sudo +)?((ba)?sh +)?(\./)?scripts/ci/lint-bash\.sh( |$)"))
         | select((.files // "") != "")] | length > 0
       expect: "true"
     remedy:
@@ -375,6 +382,14 @@ rules:
   # designed to fail every tool, so a sweep that included it would report
   # every compliant repository red.
   #
+  # .ccgignore is honoured too, and that is not an extra: it is the mechanism
+  # this project already documents for saying "this shell is fixture data",
+  # and detect_stacks obeys it. A rule that pruned a different set from the
+  # one that decided this manifest should load at all would report findings
+  # in files the engine had already been told to ignore. The parse below is
+  # _ccg_ignore_paths', line for line. Tasks 5-7 copying this `find` get the
+  # behaviour with it.
+  #
   # Extensionless shell executables (bin/foo with a bash shebang) are not
   # examined. That matches detect_stacks, which also looks only for *.sh, and
   # it is a residual in the pass direction — recorded in references/bash.md
@@ -397,11 +412,29 @@ rules:
           echo "shellcheck is not installed, so this repository's shell scripts could not be checked. This is a finding about the machine running the audit, not about the repository."
           exit 1
         fi
+        # The prune list is detect_stacks' own, plus `testdata`, plus every
+        # prefix in the repo's .ccgignore — parsed exactly the way
+        # _ccg_ignore_paths parses it (strip a # comment, trim, drop a
+        # leading ./ and any trailing /, reject empty and absolute). A repo
+        # that has already declared "this shell is fixture data" must not be
+        # told about it again by a different rule using a different list.
+        prune=(-type d \( -name .git -o -name node_modules -o -name vendor \
+          -o -name .venv -o -name dist -o -name build -o -name testdata \))
+        if [ -f .ccgignore ]; then
+          while IFS= read -r line || [ -n "$line" ]; do
+            line="${line%%#*}"
+            line="${line#"${line%%[![:space:]]*}"}"
+            line="${line%"${line##*[![:space:]]}"}"
+            line="${line#./}"
+            while [ -n "$line" ] && [ "${line%/}" != "$line" ]; do line="${line%/}"; done
+            case "$line" in "" | /*) continue ;; esac
+            prune+=(-o -path "./$line")
+          done <.ccgignore
+        fi
         files=()
         while IFS= read -r -d '' f; do
           files+=("$f")
-        done < <(find . -type d \( -name .git -o -name node_modules -o -name vendor \
-          -o -name .venv -o -name dist -o -name build -o -name testdata \) -prune \
+        done < <(find . \( "${prune[@]}" \) -prune \
           -o -type f -name '*.sh' -print0 2>/dev/null)
         if [ "${#files[@]}" -eq 0 ]; then exit 0; fi
         bad="$(shellcheck -f gcc -- "${files[@]}" 2>/dev/null |

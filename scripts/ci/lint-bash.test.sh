@@ -39,6 +39,14 @@ assert_exit_code "clean file passes" 0 "$LINT" "$GOOD"
 assert_exit_code "file with issues fails" 1 "$LINT" "$BAD"
 assert_exit_code "no arguments is a usage error" 2 "$LINT"
 
+# The status that keeps "nothing was checked" from looking like "nothing was
+# found". PATH is emptied rather than PATH-shadowed, which is why the
+# preflight has to come before the script touches dirname or pwd.
+empty_bin="$(mktemp -d)"
+trap 'rm -rf "$empty_bin"' EXIT # nosemgrep: rm-rf-unguarded-variable -- a readonly-by-convention mktemp -d created on the line above
+assert_exit_code "a missing tool is exit 3, not a finding" 3 \
+  env PATH="$empty_bin" "$BASH" "$LINT" "$GOOD"
+
 echo ""
 echo "Results: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

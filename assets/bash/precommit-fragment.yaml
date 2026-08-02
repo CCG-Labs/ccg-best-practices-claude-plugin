@@ -9,6 +9,18 @@
 # `exclude:` is not optional. testdata/bash/bad.sh is designed to fail every
 # tool lint-bash.sh runs, so a hook scoped to `\.sh$` alone would fail the
 # commit that adds the self-test's own fixtures.
+#
+# `require_serial: true` is not optional either, and the reason is a WRONG
+# VERDICT rather than a slow one. pre-commit partitions the file list across
+# concurrent invocations of the entry; ShellCheck resolves a `source` only
+# against files it was handed, so a partitioned run raises SC1091 — "not
+# following" — on every script that sources a helper. Measured on this
+# baseline's own repository: without the flag `pre-commit run lint-bash
+# --all-files` exits 1 on ten files with nothing wrong with them; with it,
+# Passed. Upstream shellcheck-py sets exactly this flag for exactly this
+# reason, which is why the hosted hook has never shown the defect. It is the
+# same batching trap baseline/stacks/bash.yaml documents for
+# bash.shellcheck-clean, on the other path.
 repos:
   - repo: local
     hooks:
@@ -18,3 +30,4 @@ repos:
         language: script
         files: \.sh$
         exclude: (^|/)testdata/
+        require_serial: true

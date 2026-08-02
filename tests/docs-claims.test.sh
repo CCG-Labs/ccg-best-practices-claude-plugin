@@ -115,8 +115,14 @@ for _m in "$BASELINE"/stacks/*.yaml; do
   [ -f "$_m" ] && MANIFESTS+=("$_m")
 done
 readonly MANIFESTS
-assert_eq "the stack manifests are in the guarded set" "core.yaml bash.yaml" \
-  "$(basename -a "${MANIFESTS[@]}" | tr '\n' ' ' | sed 's/ $//')"
+# Both sides derived from the filesystem, independently, so task 5 does not
+# have to edit this line — and so that narrowing MANIFESTS back to core.yaml
+# still goes red. That last part is why the assertion exists at all: the
+# coverage assertion further down compares two sets that BOTH shrink when the
+# array shrinks, so it cannot catch the revert on its own.
+assert_eq "every stack manifest is in the guarded set" \
+  "$(($(find "$BASELINE/stacks" -maxdepth 1 -name '*.yaml' 2>/dev/null | wc -l) + 1))" \
+  "${#MANIFESTS[@]}"
 
 severity_of() {
   id="$1" yq -r '.rules[] | select(.id == strenv(id)) | .severity' "${MANIFESTS[@]}"
@@ -1222,8 +1228,13 @@ jobs:
   lint:
     runs-on: ubuntu-latest
     steps:'
+# A block scalar. `- run: echo "TODO: …"` is a plain scalar containing `: `,
+# which is invalid YAML — yq errors, the workflow is skipped, and the control
+# reports a fail from the trigger step rather than from the anchor. Measured:
+# in that form, deleting the anchor left this claim green.
 ci_echo="$(ci_wf echo "$WF_HEAD
-      - run: echo \"TODO: wire up scripts/ci/lint-bash.sh one day\"")"
+      - run: |
+          echo \"TODO: wire up scripts/ci/lint-bash.sh one day\"")"
 ci_cmt="$(ci_wf cmt "$WF_HEAD
       - run: |
           # scripts/ci/lint-bash.sh goes here eventually
@@ -1243,6 +1254,10 @@ jobs:
       - run: scripts/ci/lint-bash.sh a.sh')"
 ci_ok="$(ci_wf ok "$WF_HEAD
       - run: sudo bash ./scripts/ci/lint-bash.sh a.sh")"
+for ci_fixture in "$ci_echo" "$ci_cmt" "$ci_iff" "$ci_push" "$ci_ok"; do
+  assert_eq "[references/bash.md] the $(basename "$ci_fixture") row is valid YAML" "ok" \
+    "$(yq -o=json '.' "$ci_fixture/.github/workflows/ci.yml" >/dev/null 2>&1 && echo ok || echo unparseable)"
+done
 claim references/bash.md '| `echo "TODO: wire up scripts/ci/lint-bash.sh one day"` | **fail** | dropping the command-position anchor |' \
   "fail fail fail fail pass" \
   "$(status_of "$ci_echo" bash.ci-job) $(status_of "$ci_cmt" bash.ci-job) $(status_of "$ci_iff" bash.ci-job) $(status_of "$ci_push" bash.ci-job) $(status_of "$ci_ok" bash.ci-job)"
@@ -1259,8 +1274,23 @@ claim references/bash.md '**It runs ShellCheck, not `scripts/ci/lint-bash.sh`,**
   "no" \
   "$(id=bash.shellcheck-clean yq -r '.rules[] | select(.id == strenv(id)) | .check.cmd' \
     "$BASELINE/stacks/bash.yaml" | grep -q 'lint-bash' && echo yes || echo no)"
-claim references/bash.md 'prunes the same' \
-  "pass" "$(status_of "$BDATA/bash-compliant" bash.shellcheck-clean)"
+# The prune set, all three of its parts, and both directions of the
+# .ccgignore half — a rule that pruned everything would satisfy the first two
+# measurements on its own.
+sc_ign="$WORK/sc-ccgignore"
+mkdir -p "$sc_ign/examples"
+printf '#!/usr/bin/env bash\nset -euo pipefail\necho ok\n' >"$sc_ign/script.sh"
+printf '#!/usr/bin/env bash\ncd $1\n' >"$sc_ign/examples/dirty.sh"
+sc_before="$(status_of "$sc_ign" bash.shellcheck-clean)"
+printf 'examples/\n' >"$sc_ign/.ccgignore"
+cache_reset
+sc_after="$(status_of "$sc_ign" bash.shellcheck-clean)"
+printf 'no-such-directory\n' >"$sc_ign/.ccgignore"
+cache_reset
+sc_unrelated="$(status_of "$sc_ign" bash.shellcheck-clean)"
+claim references/bash.md '**It prunes exactly what `detect_stacks` prunes, plus `testdata`.**' \
+  "pass fail pass fail" \
+  "$(status_of "$BDATA/bash-compliant" bash.shellcheck-clean) $sc_before $sc_after $sc_unrelated"
 sc_missing_cmd="$(id=bash.shellcheck-clean yq -r '.rules[] | select(.id == strenv(id)) | .check.cmd' \
   "$BASELINE/stacks/bash.yaml")"
 sc_nobin="$WORK/sc-nobin"
@@ -1333,6 +1363,62 @@ collide_rule="$(id=bash.precommit-hook yq -o=json -I=0 \
 claim references/bash.md 'keeps it and silently does not gain' \
   "0" \
   "$(yq '[.repos[].hooks[] | select(.id == "lint-bash")] | length' "$collide/.pre-commit-config.yaml")"
+
+# require_serial, and the exit-status contract that makes the Baseline
+# decision honest. Both are sentences somebody will act on: the first is a
+# wrong VERDICT if it is dropped, the second is what stops "nothing was
+# checked" being reported as "nothing was found".
+claim references/bash.md '**`require_serial: true` is part of the hook, not decoration.**' \
+  "true true" \
+  "$(yq -r '.repos[] | select(.repo == "local") | .hooks[0].require_serial' \
+    "$ASSETS/bash/precommit-fragment.yaml") $(yq -r '.repos[] | select(.repo == "local") | .hooks[0].require_serial' "$ROOT/.pre-commit-config.yaml")"
+
+lb_empty_bin="$WORK/lb-empty-bin"
+mkdir -p "$lb_empty_bin"
+lb_rc() {
+  local rc=0
+  (cd "$ROOT" && PATH="$1" "$(command -v bash)" "$ASSETS/bash/lint-bash.sh" \
+    "${@:2}" >/dev/null 2>&1) || rc=$?
+  printf '%s' "$rc"
+}
+claim references/bash.md 'exit status 3** for it — `0` clean, `1` findings, `2` usage, `3` a required' \
+  "3 2 0" \
+  "$(lb_rc "$lb_empty_bin" "$ASSETS/bash/testdata/bash/good.sh") $(lb_rc "$lb_empty_bin") $(lb_rc "$PATH" "$ASSETS/bash/testdata/bash/good.sh")"
+assert_eq "[references/bash.md] ...and 1 stays reserved for findings" "1" \
+  "$(lb_rc "$PATH" "$ASSETS/bash/testdata/bash/bad.sh")"
+
+# Core's Baseline job must not be breakable by a stack's toolchain. The
+# assertion is on the shipped asset and on this repository's copy of it,
+# because a SKIP that only exists in the asset protects nobody here.
+skip_of() {
+  yq -r '[.jobs["pre-commit"].steps[] | .run // ""]
+         | map(select(test("pre-commit run"))) | .[0]' "$1"
+}
+claim references/bash.md 'now runs `SKIP=lint-bash,lint-cfn pre-commit run --all-files …`.' \
+  "SKIP=lint-bash,lint-cfn pre-commit run --all-files --show-diff-on-failure SKIP=lint-bash,lint-cfn pre-commit run --all-files --show-diff-on-failure" \
+  "$(skip_of "$ASSETS/core/baseline.yml") $(skip_of "$ROOT/.github/workflows/baseline.yml")"
+# ...and the skip must not have broken the rule that asserts the hooks run.
+assert_eq "[references/bash.md] the Baseline asset still satisfies quality.ci-runs-precommit" \
+  "pass" "$(status_of "$asset_wf" quality.ci-runs-precommit)"
+
+# The keyless workaround, which is the first thing anyone will reach for.
+# Three merges, because the defect is invisible after one.
+keyless="$WORK/keyless"
+mkdir -p "$keyless"
+printf 'repos:\n  - repo: https://example.com/a\n    rev: abc\n    hooks:\n      - id: x\n' \
+  >"$keyless/.pre-commit-config.yaml"
+keyless_rule='{"id":"t","remedy":{"type":"merge_asset","src":"bash/precommit-fragment.yaml",
+  "dest":".pre-commit-config.yaml","strategy":"append_unique","path":".repos"}}'
+(
+  # shellcheck source=bin/lib/remedies.sh
+  source "$SCRIPT_DIR/../bin/lib/remedies.sh"
+  for _ in 1 2 3; do
+    apply_remedy "$keyless_rule" "$keyless" "$ASSETS" 0 >/dev/null 2>&1 || true
+  done
+)
+claim baseline/SCHEMA.md 'appends a duplicate on
+every subsequent merge' \
+  "3" "$(yq '[.repos[] | select(.repo == "local")] | length' "$keyless/.pre-commit-config.yaml")"
 
 # No bash rule reaches the network, which is the whole of the "these do not
 # contradict each other" argument about branch protection.
@@ -1439,7 +1525,7 @@ assert_eq "every guardable document has at least one registered claim" "" \
 # edit with a number attached, which a reviewer sees. Bump it when you add a
 # claim; if you are bumping it downward, say in the commit message why the
 # claim stopped being measurable.
-readonly REGISTERED_CLAIMS=78
+readonly REGISTERED_CLAIMS=82
 assert_eq "this file registers $REGISTERED_CLAIMS documented claims (bump this when you add one)" \
   "$REGISTERED_CLAIMS" "$(grep -cE '^claim +[A-Za-z0-9_./-]+' "$SELF")"
 

@@ -91,7 +91,22 @@ matters is that *some* scope is set: an unscoped `local` hook runs
 and the commit fails for a reason that has nothing to do with shell.
 
 `entry` is matched rather than compared, so `bash scripts/ci/lint-bash.sh`
-is accepted.
+and `./scripts/ci/lint-bash.sh` are accepted. **The match is anchored to the
+start of the string**, the same way `bash.ci-job` anchors to command
+position and for the same reason: pre-commit runs `entry` as a command and
+appends the file list, so the script has to *be* the command. Unanchored,
+`entry: echo scripts/ci/lint-bash.sh` passed this `required` rule while
+linting nothing.
+
+**`require_serial: true` is part of the hook, not decoration.** pre-commit
+partitions the file list across concurrent invocations of `entry` by default.
+ShellCheck resolves a `source` only against files it was handed, so a
+partitioned run raises SC1091 — "not following" — on every script that
+sources a helper. Measured on this repository: without the flag,
+`pre-commit run lint-bash --all-files` exits 1 naming ten files with nothing
+wrong with them; with it, `Passed`. Upstream `shellcheck-py` sets the same
+flag for the same reason. It is the batching trap described under
+`bash.shellcheck-clean` below, on the other path.
 
 ### `bash.shellcheck-clean`
 
@@ -111,12 +126,22 @@ weight:
    medium repository would arrive as an unreadable fragment of a ShellCheck
    dump, and semgrep alone is tens of seconds.
 
-So the rule runs one tool that never touches the network, prunes the same
-vendored directories `detect_stacks` does plus anything named `testdata`, and
-reports the *names* of the offending files rather than the diagnostics. There
-is no `CCG_OFFLINE` guard because there is nothing to guard: ShellCheck makes
-no network call, and the suite that exercises this rule runs `--offline`
+So the rule runs one tool that never touches the network and reports the
+*names* of the offending files rather than the diagnostics. There is no
+`CCG_OFFLINE` guard because there is nothing to guard: ShellCheck makes no
+network call, and the suite that exercises this rule runs `--offline`
 throughout.
+
+**It prunes exactly what `detect_stacks` prunes, plus `testdata`.** That is
+the six hardcoded vendored directories **and every prefix in the repository's
+`.ccgignore`**, parsed line for line the way `_ccg_ignore_paths` parses it.
+The `.ccgignore` half is not an extra: it is the mechanism this project
+already documents for saying "this shell is fixture data", and it is what
+decided the bash manifest should load at all. A rule pruning a different set
+from the one that loaded it would report findings in files the engine had
+already been told to ignore. `testdata` is added on top because every
+repository this baseline scaffolds gets `scripts/ci/testdata/bash/bad.sh`,
+which is designed to fail every tool.
 
 **It is `recommended` because a missing ShellCheck cannot be reported
 honestly.** A `command` check can only pass or fail; there is no
@@ -161,12 +186,13 @@ would move six deliberate violations into a file that *is* linted: semgrep's
 generic-mode rules match text, not syntax, so a heredoc hides nothing from
 them.
 
-## Three deviations from the ported material
+## Where this differs from the ported material
 
-The source is the personal `quality-baseline` skill. Three things changed,
-each because porting it verbatim would have produced a rule this repository
-itself could not satisfy — and complying is the point of shipping a baseline
-you are subject to.
+The source is the personal `quality-baseline` skill. Two patterns changed
+because porting them verbatim would have produced a rule this repository
+itself could not satisfy — complying is the point of shipping a baseline you
+are subject to — one requirement is deliberately not ported, and one asset
+line is redundant. All four are listed, including the omission.
 
 ### `no-backticks` is anchored to the start of the line
 
@@ -195,10 +221,83 @@ booleans point is house style, and **pinning them to `true` would have
 rewritten 1715 lines of this repository** in a task about adding a manifest.
 The set of keys is unchanged; the values are CCG Labs'.
 
+### The source bar's third wiring requirement is not ported
+
+The skill this stack came from lists a third item under "Required wiring":
+
+> `.claude/settings.json` must include a `PostToolUse` hook that runs
+> `scripts/ci/lint-bash.sh` (warn-only, non-blocking) against any `.sh` file
+> touched by `Edit` or `Write`.
+
+**No rule here asserts it, and none is planned in this task.** The plan's
+rule table has seven rows and none covers it, and inventing an eighth rule
+against a spec nobody had reviewed is how a baseline acquires requirements
+its author cannot defend. It is recorded here rather than dropped, because a
+document presenting itself as this stack's compliance bar that silently omits
+a line from the bar it was ported from is worse than one that says which line
+it omitted.
+
+Three things a later task should weigh before adding it:
+
+- The hook would run **repo-supplied code from an agent session**, and it
+  needs the four tools. That is the same trade `bash.shellcheck-clean`
+  resolved by not doing it; the answer may differ for a hook the user
+  installs in their own checkout, but it is the same question.
+- `agent.settings-committed` (core) already asserts `.claude/settings.json`
+  exists, and its remedy is a `copy_asset` of `assets/core/settings.json`.
+  A stack rule that needed a key inside that file would be the second
+  `merge_asset` into a core-owned asset, with `deep_merge` this time.
+- "Warn-only, non-blocking" is not decidable from the file: whether a
+  `PostToolUse` hook blocks depends on its exit status at run time.
+
 ### gitleaks is not re-declared in the pre-commit fragment
 
 `assets/core/pre-commit-config.yaml` already ships it. A second entry with the
 same `repo` value would be dropped by `append_unique` anyway.
+
+## Core's Baseline job must survive this stack's toolchain
+
+`assets/core/baseline.yml` runs `pre-commit run --all-files` and installs
+pre-commit and nothing else — it is the workflow a *stack-independent*
+baseline can honestly write. The hook this stack merges in shells out to
+shfmt, semgrep and gitleaks. Left alone, the two compose into a red Baseline
+job in every repository the bash stack is added to, over tools that workflow
+was never meant to have. Simulated on a runner PATH carrying ShellCheck but
+not the other three: three `command not found`, hook exit 1.
+
+**The decision: core's Baseline job skips the stacks' project-local hooks by
+id, and the stack's own workflow is the gate.** `assets/core/baseline.yml`
+now runs `SKIP=lint-bash,lint-cfn pre-commit run --all-files …`.
+
+Why this shape and not the alternatives:
+
+- **Not "let the script exit 0 when its tools are missing".** That is the
+  vacuous-green class, and it is the failure this whole baseline exists to
+  prevent. `scripts/ci/lint-bash.sh` now has a preflight and a **dedicated
+  exit status 3** for it — `0` clean, `1` findings, `2` usage, `3` a required
+  tool is not installed — because "nothing was checked" and "nothing was
+  found" must never look alike to whatever reads the status. Its self-test
+  asserts all four.
+- **Not "have the script tolerate a `CCG_*` opt-out env var".** That is the
+  same silence wearing a flag, and it puts the decision inside the script,
+  where a stack workflow could inherit it by accident.
+- **`SKIP` is pre-commit's own documented mechanism and it is loud.** The
+  Baseline log prints `lint-bash....Skipped` on its own line. An id in `SKIP`
+  that no hook uses is ignored, so the list is safe on a repository with no
+  stack hooks at all — verified.
+- **The gate is not lost, it moves.** `.github/workflows/bash-lint.yml`
+  installs the toolchain and runs the same script over the same files, and a
+  developer running `pre-commit run` locally sets no `SKIP` and gets the real
+  hook. Verified both ways on this repository: `pre-commit run --all-files`
+  passes with the tools installed, and passes with the hook `Skipped` on a
+  runner PATH without them.
+
+The cost is that core's asset names two stack hook ids. That is data rather
+than logic, it is visible in the file, and the alternative — core knowing
+nothing while every bash repository's CI is red — is worse. `copy_asset`
+never overwrites, so a repository scaffolded before this change keeps its old
+`baseline.yml` and needs the `SKIP=` added by hand; that is the one migration
+step this stack imposes on an existing repo.
 
 ## The `repo: local` collision, and what tasks 5-7 inherit
 
@@ -220,6 +319,16 @@ the two merges second is dropped in full. Closing it is engine work — a
 `deep_merge` on the matched element, or an `append_unique` whose `path` can
 select one — and the dot-path grammar (`^\.[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)*$`)
 cannot express it today.
+
+**Dropping `key` is not the workaround**, and it is the first thing anyone
+will try. Without it the comparison is `. == $item`, which yq answers `false`
+for two structurally identical mapping nodes: measured, a keyless
+`append_unique` over an array of mappings appends correctly once and then
+adds a duplicate on **every** subsequent merge, so the remedy stops being
+idempotent and the file grows by one entry per `ccg-apply`.
+
+Both limits are now recorded in `baseline/SCHEMA.md`, which is the normative
+document tasks 5-7 read; this section is the worked example behind them.
 
 ## Dependabot has no bash ecosystem
 

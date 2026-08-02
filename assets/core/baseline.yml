@@ -35,4 +35,24 @@ jobs:
         with:
           python-version: "3.x"
       - run: python -m pip install --disable-pip-version-check pre-commit
-      - run: pre-commit run --all-files --show-diff-on-failure
+      # SKIP names the project-local hooks the PER-STACK manifests merge into
+      # .pre-commit-config.yaml, and it is what keeps this job stack-
+      # independent in fact and not merely in intent. Those hooks shell out to
+      # a stack's toolchain — the bash one needs shfmt, semgrep and gitleaks —
+      # and this job installs pre-commit and nothing else, by design. Without
+      # SKIP, adding the bash stack to a repository turns THIS workflow red on
+      # the next push, in every client repo, over tools it was never meant to
+      # have.
+      #
+      # The gate is not lost, it moves: each stack ships its own workflow
+      # (.github/workflows/bash-lint.yml) that installs the toolchain and runs
+      # the same script over the same files, and a developer running
+      # `pre-commit run` locally sets no SKIP and gets the real hook. What is
+      # deliberately NOT done is letting the hook script exit 0 when its tools
+      # are missing: lint-bash.sh exits 3 and says so, because "nothing was
+      # checked" must never be reported as "nothing was found". Skipping is
+      # loud here too — pre-commit prints `lint-bash....Skipped` in the log.
+      #
+      # An id in SKIP that no hook uses is ignored, so this list is safe on a
+      # repository with no stack hooks at all.
+      - run: SKIP=lint-bash,lint-cfn pre-commit run --all-files --show-diff-on-failure
