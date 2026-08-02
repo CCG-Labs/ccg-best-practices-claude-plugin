@@ -443,8 +443,45 @@ and it is deliberately the broader one: the three shapes that reach it
 (`repos: *lst`, `repos: [*blk]`, and one element's `hooks: *h`) all come from
 the audited repository's own file rather than from any fragment, so no care
 in `assets/` prevents them, and the next engine quirk of the same kind will
-be caught by the same check. The diagnostic names the alias as the usual
-cause and tells the operator to resolve it by hand.
+be caught by the same check.
+
+**The second plan's errors are read as well as its ops**, and that is where
+two more green-on-run-one/red-on-run-two shapes are caught: a fragment whose
+nested array holds an element with no value at its declared subkey, or two
+elements sharing one. Both are copied across whole on the first run, because
+there is nothing in the target to walk them against, and refused on the
+second. The second plan has already computed that refusal, so a merge that
+landed but **could not be repeated is refused** rather than reported as a
+success the next run will contradict.
+
+**The create-from-scratch path is planned too.** When `dest` does not exist
+the fragment is copied verbatim and nothing there would otherwise look at it,
+so the fragment is planned against an empty document first. A fresh
+repository is the commonest target there is, and it now gets the same answer
+as an already-scaffolded one.
+
+Three outcomes, three diagnostics, because they send the operator to
+different files. A merged document that **cannot be read back** blames the
+fragment: it used an anchor that did not come across with the node using it.
+A non-empty `errors` blames the fragment's shape. A non-empty `ops` blames an
+alias or a merge key **in the target**.
+
+#### One known limit: integers above 2^53
+
+The planner compares values through a JSON view, and `yq -o=json` renders a
+YAML integer as a JSON number. Two integers above 2^53 that differ only below
+the sixteenth significant digit therefore **compare equal to the planner**, so
+a fragment that changes one plans no edit at all and the remedy reports
+success with the fragment's value absent. Measured with a 23-digit `rev:`.
+
+**Verify does not catch this, and cannot.** Verify asks "did the write take",
+and the planner's answer was that there was nothing to write — the failure is
+that the planner could not see the difference, one layer earlier.
+
+It is recorded rather than fixed. Nothing in `assets/` comes near it: a
+pre-commit `rev:` is a 40-character hex string, which is a *string*, and yq's
+own marshaller rejects a 20-digit integer outright, so the window is
+17-to-19-digit integers differing in their low digits.
 
 ### `command`
 

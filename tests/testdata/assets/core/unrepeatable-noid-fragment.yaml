@@ -1,0 +1,8 @@
+# A nested element with no value at the declared subkey. Copied across whole
+# on the first merge, because there is nothing in the target to walk it
+# against; refused by the second, which walks it.
+repos:
+  - repo: local
+    hooks:
+      - id: lint-bash
+      - name: no-id-here

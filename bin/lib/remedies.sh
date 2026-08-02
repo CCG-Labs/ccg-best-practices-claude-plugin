@@ -260,17 +260,31 @@ _ccg_target_mode() {
   stat -Lc '%a' "$1"
 }
 
-# Plans and performs one append_unique, writing the merged document to $tmp.
-# Returns 1 with a diagnostic on stderr and nothing written to $tmp's final
-# destination; the caller removes $tmp and leaves the target alone, so every
-# refusal below leaves the repository byte-for-byte as it was.
-#
-# Split out of _ccg_remedy_merge_asset because it has nine ways to refuse and
-# each one of them would otherwise need its own `rm -f "$tmp"`.
-_ccg_append_unique() {
-  local rule="$1" target="$2" fragment="$3" dest="$4" src="$5" tmp="$6"
-  local path key subkeys patharr ids tjson fjson plan errors edits field program
-  local vjson vplan
+# Runs the plan program over two JSON views. Callers must have validated the
+# remedy's path/key/subkeys first — this only builds the arguments and runs
+# it. stderr is dropped: a document this engine cannot reduce to one JSON
+# value — a multi-document YAML file, most obviously — makes jq print its own
+# "invalid JSON text" before the engine gets to say anything useful.
+_ccg_append_unique_raw_plan() {
+  local rule="$1" tjson="$2" fjson="$3" path key subkeys patharr ids
+  path="$(jq -r '.remedy.path' <<<"$rule")"
+  key="$(jq -r '.remedy.key // empty' <<<"$rule")"
+  subkeys="$(jq -c '.remedy.subkeys // {}' <<<"$rule")"
+  patharr="$(jq -Rc 'split(".")' <<<"${path#.}")"
+  ids="$(jq -c --arg k "$key" '. + {"": $k}' <<<"$subkeys")"
+  jq -cn --argjson t "$tjson" --argjson f "$fjson" \
+    --argjson p "$patharr" --argjson ids "$ids" \
+    "$(_ccg_append_unique_plan_program)" 2>/dev/null
+}
+
+# Validates the remedy's own fields, plans the merge, and reports every
+# refusal. Echoes the plan JSON on success. Used twice: once for a real merge,
+# and once against an empty document `{}` on the create-from-scratch path,
+# where there is no target to plan against but the fragment must still be one
+# a later merge could apply.
+_ccg_append_unique_checked_plan() {
+  local rule="$1" tjson="$2" fjson="$3" dest="$4" src="$5"
+  local path key subkeys plan errors field
 
   path="$(jq -r '.remedy.path' <<<"$rule")"
   key="$(jq -r '.remedy.key // empty' <<<"$rule")"
@@ -296,30 +310,7 @@ _ccg_append_unique() {
     return 1
   fi
 
-  if ! tjson="$(_ccg_doc_json "$target")"; then
-    echo "ccg: append_unique failed: could not parse $dest" >&2
-    return 1
-  fi
-  if ! fjson="$(_ccg_doc_json "$fragment")"; then
-    echo "ccg: append_unique failed: could not parse $src" >&2
-    return 1
-  fi
-  # An empty document reads as JSON null, and `select(fi == 0)` over an empty
-  # file yields nothing at all — which would write an empty $tmp over the
-  # target and call it a merge.
-  if [ -z "$tjson" ] || [ "$tjson" = "null" ]; then
-    echo "ccg: append_unique failed: $dest is empty" >&2
-    return 1
-  fi
-
-  patharr="$(jq -Rc 'split(".")' <<<"${path#.}")"
-  ids="$(jq -c --arg k "$key" '. + {"": $k}' <<<"$subkeys")"
-  # stderr is dropped: a target this engine cannot reduce to one JSON document
-  # — a multi-document YAML file, most obviously — makes jq print its own
-  # "invalid JSON text" before the engine gets to say anything useful.
-  if ! plan="$(jq -cn --argjson t "$tjson" --argjson f "$fjson" \
-    --argjson p "$patharr" --argjson ids "$ids" \
-    "$(_ccg_append_unique_plan_program)" 2>/dev/null)"; then
+  if ! plan="$(_ccg_append_unique_raw_plan "$rule" "$tjson" "$fjson")"; then
     echo "ccg: append_unique failed: could not plan the merge into $dest;" \
       "it may hold more than one document" >&2
     return 1
@@ -342,6 +333,57 @@ _ccg_append_unique() {
       return 1
     fi
   done < <(_ccg_append_unique_fields "$plan")
+
+  printf '%s\n' "$plan"
+}
+
+# The create-from-scratch path copies the fragment verbatim, so nothing plans
+# a merge and nothing looks at the fragment at all. A fresh repository is the
+# COMMONEST target there is, and a fragment the engine could not merge later
+# produced `created .pre-commit-config.yaml` on the first ccg-apply and a
+# refusal on the second. Planning against an empty document answers the same
+# question before the copy, so run one and run two agree.
+_ccg_append_unique_check_fresh() {
+  local rule="$1" fragment="$2" dest="$3" src="$4" fjson
+  if ! fjson="$(_ccg_doc_json "$fragment")"; then
+    echo "ccg: append_unique failed: could not parse $src" >&2
+    return 1
+  fi
+  _ccg_append_unique_checked_plan "$rule" '{}' "$fjson" "$dest" "$src" >/dev/null
+}
+
+# Plans and performs one append_unique, writing the merged document to $tmp.
+# Returns 1 with a diagnostic on stderr and nothing written to $tmp's final
+# destination; the caller removes $tmp and leaves the target alone, so every
+# refusal below leaves the repository byte-for-byte as it was.
+#
+# Split out of _ccg_remedy_merge_asset because it has a dozen ways to refuse
+# and each one would otherwise need its own `rm -f "$tmp"`.
+_ccg_append_unique() {
+  local rule="$1" target="$2" fragment="$3" dest="$4" src="$5" tmp="$6"
+  local path tjson fjson plan edits program vjson vplan verrors
+
+  path="$(jq -r '.remedy.path' <<<"$rule")"
+
+  if ! tjson="$(_ccg_doc_json "$target")"; then
+    echo "ccg: append_unique failed: could not parse $dest" >&2
+    return 1
+  fi
+  if ! fjson="$(_ccg_doc_json "$fragment")"; then
+    echo "ccg: append_unique failed: could not parse $src" >&2
+    return 1
+  fi
+  # An empty document reads as JSON null, and `select(fi == 0)` over an empty
+  # file yields nothing at all — which would write an empty $tmp over the
+  # target and call it a merge.
+  if [ -z "$tjson" ] || [ "$tjson" = "null" ]; then
+    echo "ccg: append_unique failed: $dest is empty" >&2
+    return 1
+  fi
+
+  if ! plan="$(_ccg_append_unique_checked_plan "$rule" "$tjson" "$fjson" "$dest" "$src")"; then
+    return 1
+  fi
 
   edits="$(_ccg_append_unique_edits "$plan")"
   # Nothing to do: copy the target across verbatim rather than round-tripping
@@ -385,14 +427,37 @@ _ccg_append_unique() {
   # Re-planning is the check that closes the class rather than the shape: if
   # the merge landed there is by construction nothing left to do, so a
   # non-empty plan means the write did not take, whatever the reason.
-  if ! vjson="$(_ccg_doc_json "$tmp" "$dest" 2>/dev/null)" ||
-    ! vplan="$(jq -cn --argjson t "$vjson" --argjson f "$fjson" \
-      --argjson p "$patharr" --argjson ids "$ids" \
-      "$(_ccg_append_unique_plan_program)" 2>/dev/null)" ||
-    [ "$(jq '.ops | length' <<<"$vplan")" != "0" ]; then
+  #
+  # THREE OUTCOMES, THREE DIAGNOSTICS, because they send the operator to
+  # different files. The read failing means the fragment referred to an anchor
+  # that did not come across with the node that used it — the fragment's
+  # fault. A non-empty `errors` means the write landed but the result could
+  # not be merged into again, so the SECOND ccg-apply would refuse: that is a
+  # green-then-red rule, and the second plan has already computed the exact
+  # reason, so it is reported rather than discarded. A non-empty `ops` means
+  # the write silently did nothing, which is the alias-in-the-target case.
+  if ! vjson="$(_ccg_doc_json "$tmp" "$dest" 2>/dev/null)"; then
+    echo "ccg: append_unique into $dest: the merged document could not be read" \
+      "back. $src uses an anchor defined outside the part of it that was" \
+      "merged, so the copy refers to an anchor that is not there. Fix $src." >&2
+    return 1
+  fi
+  if ! vplan="$(_ccg_append_unique_raw_plan "$rule" "$vjson" "$fjson")"; then
+    echo "ccg: append_unique into $dest: the merged document could not be" \
+      "re-planned, so the merge cannot be confirmed" >&2
+    return 1
+  fi
+  verrors="$(jq -r '.errors[]' <<<"$vplan")"
+  if [ -n "$verrors" ]; then
+    printf 'ccg: append_unique into %s: the merge landed but could not be repeated, so it is refused: %s\n' \
+      "$dest" "$verrors" >&2
+    return 1
+  fi
+  if [ "$(jq '.ops | length' <<<"$vplan")" != "0" ]; then
     echo "ccg: append_unique into $dest: the merge did not take. The engine" \
       "wrote the file and the fragment is still not in it — an alias or a" \
-      "merge key at $path is the usual cause. Resolve it by hand and re-run." >&2
+      "merge key at $path in $dest is the usual cause. Resolve it by hand" \
+      "and re-run." >&2
     return 1
   fi
 }
@@ -428,6 +493,14 @@ _ccg_remedy_merge_asset() {
     return 0
   fi
   if [ ! -f "$target" ]; then
+    # The fragment still has to be one a LATER merge could apply, and nothing
+    # on this path would otherwise look at it. A fresh repository is the
+    # commonest target of all, so a fragment the engine cannot merge produced
+    # `created ...` here and a refusal on the next ccg-apply.
+    if [ "$strategy" = "append_unique" ] &&
+      ! _ccg_append_unique_check_fresh "$rule" "$assets/$src" "$dest" "$src"; then
+      return 1
+    fi
     if ! mkdir -p "$(dirname "$target")"; then
       echo "ccg: failed to create directory for $dest" >&2
       return 1

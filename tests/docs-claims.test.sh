@@ -1534,6 +1534,19 @@ schema_merge() {
   )
 }
 
+# sm_err <repo dir> <rule> — the same remedy again, with only its stderr
+# captured. Every refusal claim below measures the diagnostic and not just the
+# exit status: the verify-the-write step fails a merge for its own reasons, so
+# an exit-status-only assertion stays green through the deletion of the guard
+# it names.
+sm_err() {
+  (
+    # shellcheck source=bin/lib/remedies.sh
+    source "$SCRIPT_DIR/../bin/lib/remedies.sh"
+    { apply_remedy "$2" "$1" "$WORK/schema-frags" 0 >/dev/null; } 2>&1 || true
+  )
+}
+
 schema_rule() { # <src> <dest> [extra json fields]
   printf '{"id":"t","remedy":{"type":"merge_asset","src":"%s","dest":"%s","strategy":"append_unique","path":".repos"%s}}' \
     "$1" "$2" "${3:+,$3}"
@@ -1781,9 +1794,126 @@ cp "$sm_introduced/.pre-commit-config.yaml" "$sm_introduced/orig"
 introduced_rc=0
 schema_merge "$sm_introduced" \
   "$(schema_rule core/hooks.yaml .pre-commit-config.yaml '"key":"repo"')" || introduced_rc=$?
+# ...and the same on a target that does not exist yet, which is the commonest
+# one there is. The create path copies the fragment verbatim, so nothing
+# planned a merge and nothing looked at the fragment at all: `created ...` on
+# run one, refused on run two. Both halves are in the one expectation because
+# the sentence is about the requirement, not about which path reaches it.
+sm_fresh="$WORK/schema-fresh"
+mkdir -p "$sm_fresh"
+fresh_rc=0
+schema_merge "$sm_fresh" \
+  "$(schema_rule core/hooks.yaml .pre-commit-config.yaml '"key":"repo"')" || fresh_rc=$?
+# The existing-target half carries its diagnostic, because the verify-the-
+# write step refuses this shape too, one run later and from the other side of
+# a write: without the classification the claim stays green with the
+# pre-write check deleted. The fresh half needs no classification — deleting
+# its check creates the file, which the expectation already reads.
+introduced_err="$(sm_err "$sm_introduced" \
+  "$(schema_rule core/hooks.yaml .pre-commit-config.yaml '"key":"repo"')")"
 claim baseline/SCHEMA.md '**The requirement covers arrays the fragment introduces, not only arrays both' \
-  "1 same" \
-  "$introduced_rc $(cmp -s "$sm_introduced/orig" "$sm_introduced/.pre-commit-config.yaml" && echo same || echo differs)"
+  "1 same pre-write 1 absent" \
+  "$introduced_rc $(cmp -s "$sm_introduced/orig" "$sm_introduced/.pre-commit-config.yaml" && echo same || echo differs) $(case "$introduced_err" in *"could not be repeated"*) echo after-the-write ;; *"it needs an identity field"*) echo pre-write ;; *) echo "$introduced_err" ;; esac) $fresh_rc $([ -e "$sm_fresh/.pre-commit-config.yaml" ] && echo created || echo absent)"
+
+# The create path's own sentence, measured in BOTH directions: a fragment the
+# engine could not merge is refused before the copy, and the shipped bash
+# fragment — read out of the manifest, against the real assets/ — still
+# creates a fresh config. Without the second half the claim is satisfied by a
+# guard that refuses everything.
+sm_freshok="$WORK/schema-freshok"
+mkdir -p "$sm_freshok"
+freshok_rule="$(id=bash.precommit-hook yq -o=json -I=0 \
+  '.rules[] | select(.id == strenv(id))' "$BASELINE/stacks/bash.yaml" | jq -c '{id, remedy}')"
+freshok_rc=0
+(
+  # shellcheck source=bin/lib/remedies.sh
+  source "$SCRIPT_DIR/../bin/lib/remedies.sh"
+  apply_remedy "$freshok_rule" "$sm_freshok" "$ASSETS" 0 >/dev/null 2>&1
+) || freshok_rc=$?
+claim baseline/SCHEMA.md '**The create-from-scratch path is planned too.**' \
+  "1 absent 0 created" \
+  "$fresh_rc $([ -e "$sm_fresh/.pre-commit-config.yaml" ] && echo created || echo absent) $freshok_rc $([ -e "$sm_freshok/.pre-commit-config.yaml" ] && echo created || echo absent)"
+
+# The second plan's ERRORS, not only its ops. Two shapes reach it, and both
+# were green on run one and red on run two before it was read: a nested
+# element with no value at its declared subkey, and two sharing one. The
+# diagnostic is measured because "the merge did not take" and "could not be
+# repeated" are different findings pointing at different files.
+cat >"$schema_frags/noid.yaml" <<'YAML'
+repos:
+  - repo: local
+    hooks:
+      - id: lint-bash
+      - name: no-id-here
+YAML
+cat >"$schema_frags/dupid.yaml" <<'YAML'
+repos:
+  - repo: local
+    hooks:
+      - id: lint-bash
+        stages: [pre-commit]
+      - id: lint-bash
+        stages: [pre-push]
+YAML
+sm_unrepeatable() { # <fragment basename>
+  local d="$WORK/schema-unrep-$1" rc=0 err
+  mkdir -p "$d"
+  printf 'repos:\n  - repo: local\n' >"$d/.pre-commit-config.yaml"
+  cp "$d/.pre-commit-config.yaml" "$d/orig"
+  schema_merge "$d" "$(schema_rule "core/$1" .pre-commit-config.yaml "$KEYED_HOOKS")" || rc=$?
+  err="$(sm_err "$d" "$(schema_rule "core/$1" .pre-commit-config.yaml "$KEYED_HOOKS")")"
+  printf '%s %s %s' "$rc" \
+    "$(cmp -s "$d/orig" "$d/.pre-commit-config.yaml" && echo same || echo differs)" \
+    "$(case "$err" in *"could not be repeated"*) echo unrepeatable ;; *) echo "$err" ;; esac)"
+}
+claim baseline/SCHEMA.md 'landed but **could not be repeated is refused** rather than reported as a' \
+  "1 same unrepeatable 1 same unrepeatable" \
+  "$(sm_unrepeatable noid.yaml) $(sm_unrepeatable dupid.yaml)"
+
+# A fragment-internal alias whose anchor sits on an element that is not
+# appended. The merged document then refers to an anchor nothing defines, and
+# the diagnostic must name the FRAGMENT — the alias-in-the-target message
+# would send the operator to the wrong file entirely.
+cat >"$schema_frags/dangling.yaml" <<'YAML'
+repos:
+  - repo: existing
+    hooks: &shared
+      - id: shared-hook
+  - repo: local
+    hooks: *shared
+YAML
+sm_dangling="$WORK/schema-dangling"
+mkdir -p "$sm_dangling"
+printf 'repos:\n  - repo: existing\n    hooks:\n      - id: shared-hook\n' \
+  >"$sm_dangling/.pre-commit-config.yaml"
+cp "$sm_dangling/.pre-commit-config.yaml" "$sm_dangling/orig"
+dangling_rule="$(schema_rule core/dangling.yaml .pre-commit-config.yaml "$KEYED_HOOKS")"
+dangling_rc=0
+schema_merge "$sm_dangling" "$dangling_rule" || dangling_rc=$?
+dangling_err="$(sm_err "$sm_dangling" "$dangling_rule")"
+claim baseline/SCHEMA.md 'A merged document that **cannot be read back** blames the' \
+  "1 same names-the-fragment" \
+  "$dangling_rc $(cmp -s "$sm_dangling/orig" "$sm_dangling/.pre-commit-config.yaml" && echo same || echo differs) $(case "$dangling_err" in *"Fix core/dangling.yaml"*) echo names-the-fragment ;; *) echo "$dangling_err" ;; esac)"
+
+# The parked limit, measured rather than asserted, because a documented limit
+# nothing measures is a documented guess. Two 23-digit integers agreeing to
+# sixteen significant digits: the merge reports SUCCESS and the fragment's
+# value is not there.
+cat >"$schema_frags/bigint.yaml" <<'YAML'
+repos:
+  - repo: example
+    rev: 12345678901234567890123
+YAML
+sm_bigint="$WORK/schema-bigint"
+mkdir -p "$sm_bigint"
+printf 'repos:\n  - repo: example\n    rev: 12345678901234567890999\n' \
+  >"$sm_bigint/.pre-commit-config.yaml"
+bigint_rc=0
+schema_merge "$sm_bigint" \
+  "$(schema_rule core/bigint.yaml .pre-commit-config.yaml '"key":"repo"')" || bigint_rc=$?
+claim baseline/SCHEMA.md 'Measured with a 23-digit `rev:`.' \
+  "0 12345678901234567890999" \
+  "$bigint_rc $(yq -r '.repos[0].rev' "$sm_bigint/.pre-commit-config.yaml")"
 
 # A fragment that gives two of its own elements the same identity value.
 cat >"$schema_frags/dup.yaml" <<'YAML'
@@ -1866,11 +1996,6 @@ schema_merge "$sm_notarray_frag" \
 # own: an object where an array belongs makes the plan program itself error
 # out, so the remedy fails whether or not this branch exists. Only the
 # message says which document is wrong, and which one it is.
-sm_err() { # <repo dir> <rule>
-  # shellcheck source=bin/lib/remedies.sh
-  source "$SCRIPT_DIR/../bin/lib/remedies.sh"
-  { apply_remedy "$2" "$1" "$WORK/schema-frags" 0 >/dev/null; } 2>&1 || true
-}
 nat_err="$(sm_err "$sm_notarray_target" "$sm_yaml_rule")"
 naf_err="$(sm_err "$sm_notarray_frag" \
   "$(schema_rule core/notarray.yaml .pre-commit-config.yaml "$KEYED_HOOKS")")"
@@ -2026,7 +2151,7 @@ assert_eq "every guardable document has at least one registered claim" "" \
 # edit with a number attached, which a reviewer sees. Bump it when you add a
 # claim; if you are bumping it downward, say in the commit message why the
 # claim stopped being measurable.
-readonly REGISTERED_CLAIMS=105
+readonly REGISTERED_CLAIMS=109
 assert_eq "this file registers $REGISTERED_CLAIMS documented claims (bump this when you add one)" \
   "$REGISTERED_CLAIMS" "$(grep -cE "$CLAIM_RE" "$SELF")"
 

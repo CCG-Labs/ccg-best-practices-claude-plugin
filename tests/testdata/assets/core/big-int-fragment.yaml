@@ -1,0 +1,6 @@
+# An integer above 2^53. yq -o=json renders it as a JSON number, so it
+# compares equal to any other integer that agrees with it to sixteen
+# significant digits.
+repos:
+  - repo: example
+    rev: 12345678901234567890123

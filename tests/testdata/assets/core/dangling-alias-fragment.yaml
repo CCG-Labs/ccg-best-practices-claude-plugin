@@ -1,0 +1,8 @@
+# The anchor is on the element that is NOT appended, and the alias is on the
+# one that is. The merged document then refers to an anchor nothing defines.
+repos:
+  - repo: existing
+    hooks: &shared
+      - id: shared-hook
+  - repo: local
+    hooks: *shared

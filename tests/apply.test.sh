@@ -546,6 +546,22 @@ assert_contains "...and says the merge did not take rather than blaming the pars
 # that array against anything; the whole thing is copied across by a set op.
 # An author who only ever tested against a bare target shipped a rule that
 # failed on every repository the remedy had already run on.
+#
+# The DIAGNOSTIC is part of both expectations, and it is what makes them
+# discriminate. The verify-the-write step refuses these too, one run later
+# and from the other side of a write — so an exit-status-only assertion stays
+# green with the pre-write check deleted, which is precisely the trap this
+# task has now fallen into three times. `pre-write` means the engine knew
+# before it touched anything.
+refused_before_the_write() { # <repo dir>
+  local err
+  err="$({ apply_remedy "$nosub_rule" "$1" "$ASSETS" 0 >/dev/null; } 2>&1 || true)"
+  case "$err" in
+    *"could not be repeated"*) echo after-the-write ;;
+    *"it needs an identity field"*) echo pre-write ;;
+    *) printf '%s' "$err" ;;
+  esac
+}
 mkdir -p "$WORK/newarray"
 printf 'repos:\n  - repo: local\n' >"$WORK/newarray/.pre-commit-config.yaml"
 cp "$WORK/newarray/.pre-commit-config.yaml" "$WORK/newarray/orig"
@@ -553,6 +569,8 @@ assert_exit_code "an array of mappings the fragment introduces is refused on the
   apply_remedy "$nosub_rule" "$WORK/newarray" "$ASSETS" 0
 assert_exit_code "...and leaves the target byte-for-byte unchanged" 0 \
   cmp "$WORK/newarray/orig" "$WORK/newarray/.pre-commit-config.yaml"
+assert_eq "...having decided that before writing anything at all" "pre-write" \
+  "$(refused_before_the_write "$WORK/newarray")"
 
 # ...and the same for an element appended wholesale into an array the target
 # does have, which is the other op that copies fragment structure across
@@ -564,6 +582,8 @@ assert_exit_code "an appended element's own array of mappings is refused too" 1 
   apply_remedy "$nosub_rule" "$WORK/newelem" "$ASSETS" 0
 assert_exit_code "...and leaves that target byte-for-byte unchanged" 0 \
   cmp "$WORK/newelem/orig" "$WORK/newelem/.pre-commit-config.yaml"
+assert_eq "...also before writing anything" "pre-write" \
+  "$(refused_before_the_write "$WORK/newelem")"
 
 # Two field names a line-oriented whitelist could not see. Neither could
 # smuggle anything past the engine — every line still had to match — but
@@ -601,6 +621,75 @@ assert_exit_code "...and leaves the target byte-for-byte unchanged" 0 \
 extrakeys_err="$(apply_remedy "$extrakeys_rule" "$WORK/extrakeys" "$ASSETS" 0 2>&1 >/dev/null || true)"
 assert_contains "...and names the keys it would have dropped" "$extrakeys_err" ".ci"
 assert_contains "...both of them" "$extrakeys_err" ".default_language_version"
+
+# THE VERIFY STEP'S SECOND PLAN CARRIES ERRORS, NOT JUST OPS, and reading
+# only the ops threw away the answer to two more green-on-run-1/red-on-run-2
+# shapes. Both are nested arrays the target has no counterpart for, so
+# check_sub's identity check passes them (the identity IS declared) and
+# nothing walks their contents until the second merge does.
+#
+# Each is measured for the exit status, the target being untouched, AND the
+# diagnostic — because "the merge did not take" and "could not be repeated"
+# are different findings and the operator has to be able to tell them apart.
+unrepeatable() { # <fragment src> <name>
+  local dir="$WORK/unrep-$2"
+  mkdir -p "$dir"
+  printf 'repos:\n  - repo: local\n' >"$dir/.pre-commit-config.yaml"
+  cp "$dir/.pre-commit-config.yaml" "$dir/orig"
+  local rule="{\"id\":\"t\",\"remedy\":{\"type\":\"merge_asset\",\"src\":\"$1\",
+    \"dest\":\".pre-commit-config.yaml\",\"strategy\":\"append_unique\",
+    \"path\":\".repos\",\"key\":\"repo\",\"subkeys\":{\"hooks\":\"id\"}}}"
+  local rc=0
+  apply_remedy "$rule" "$dir" "$ASSETS" 0 >/dev/null 2>&1 || rc=$?
+  local err
+  err="$({ apply_remedy "$rule" "$dir" "$ASSETS" 0 >/dev/null; } 2>&1 || true)"
+  printf '%s %s %s' "$rc" \
+    "$(cmp -s "$dir/orig" "$dir/.pre-commit-config.yaml" && echo same || echo differs)" \
+    "$(case "$err" in *"could not be repeated"*) echo unrepeatable ;; *) echo "$err" ;; esac)"
+}
+assert_eq "a nested element with no value at its subkey is refused on the FIRST run" \
+  "1 same unrepeatable" "$(unrepeatable core/unrepeatable-noid-fragment.yaml noid)"
+assert_eq "two nested elements sharing one subkey value are too" \
+  "1 same unrepeatable" "$(unrepeatable core/unrepeatable-dupid-fragment.yaml dupid)"
+
+# THE CREATE-FROM-SCRATCH PATH. It copies the fragment verbatim, so nothing
+# planned a merge and nothing looked at the fragment — `created ...` on run 1,
+# refused on run 2, on the commonest target there is.
+mkdir -p "$WORK/fresh"
+assert_exit_code "a fragment the engine could not merge is refused on a fresh target" 1 \
+  apply_remedy "$nosub_rule" "$WORK/fresh" "$ASSETS" 0
+assert_exit_code "...and no file is created" 1 test -e "$WORK/fresh/.pre-commit-config.yaml"
+fresh_err="$({ apply_remedy "$nosub_rule" "$WORK/fresh" "$ASSETS" 0 >/dev/null; } 2>&1 || true)"
+assert_contains "...and the diagnostic is the planner's, not a copy failure" \
+  "$fresh_err" "it needs an identity field"
+
+# ...and the shipped bash fragment still creates cleanly on a fresh target,
+# so the guard above is not simply refusing everything.
+mkdir -p "$WORK/freshok"
+freshok_rule="$(jq -c '{id, remedy}' <<<"$(yq -o=json -I=0 \
+  '.rules[] | select(.id == "bash.precommit-hook")' "$BASELINE/stacks/bash.yaml")")"
+assert_exit_code "the shipped bash fragment still creates a fresh config" 0 \
+  apply_remedy "$freshok_rule" "$WORK/freshok" "$SCRIPT_DIR/../assets" 0
+assert_exit_code "...and the file is there" 0 test -f "$WORK/freshok/.pre-commit-config.yaml"
+
+# A FRAGMENT-INTERNAL ALIAS whose anchor sits on an element that is not
+# appended. The merged document then refers to an anchor nothing defines, and
+# the diagnostic has to name the FRAGMENT: the target is blameless, and the
+# alias-in-the-target message would send the operator to the wrong file.
+mkdir -p "$WORK/dangling"
+printf 'repos:\n  - repo: existing\n    hooks:\n      - id: shared-hook\n' \
+  >"$WORK/dangling/.pre-commit-config.yaml"
+cp "$WORK/dangling/.pre-commit-config.yaml" "$WORK/dangling/orig"
+dangling_rule='{"id":"t","remedy":{"type":"merge_asset",
+  "src":"core/dangling-alias-fragment.yaml","dest":".pre-commit-config.yaml",
+  "strategy":"append_unique","path":".repos","key":"repo","subkeys":{"hooks":"id"}}}'
+assert_exit_code "a fragment-internal alias with no anchor to follow returns non-zero" 1 \
+  apply_remedy "$dangling_rule" "$WORK/dangling" "$ASSETS" 0
+assert_exit_code "...and leaves the target byte-for-byte unchanged" 0 \
+  cmp "$WORK/dangling/orig" "$WORK/dangling/.pre-commit-config.yaml"
+dangling_err="$({ apply_remedy "$dangling_rule" "$WORK/dangling" "$ASSETS" 0 >/dev/null; } 2>&1 || true)"
+assert_contains "...and blames the fragment rather than the target" \
+  "$dangling_err" "Fix core/dangling-alias-fragment.yaml"
 
 # A malformed YAML target must fail the same way a malformed JSON one does.
 # The deep_merge case has been pinned since plan 1; append_unique now reads

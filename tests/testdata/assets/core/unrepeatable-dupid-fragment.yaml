@@ -1,0 +1,10 @@
+# Two nested elements sharing one identity value. Same shape as above: the
+# first merge copies the array, the second cannot decide which of the two to
+# merge into.
+repos:
+  - repo: local
+    hooks:
+      - id: lint-bash
+        stages: [pre-commit]
+      - id: lint-bash
+        stages: [pre-push]
