@@ -314,26 +314,60 @@ rules:
   # `if: false` job straight back through — measured, and the same trap
   # SCHEMA.md records for an unquoted `expect: false`.
   #
-  # WHAT REMAINS UNDECIDED, and is a documented gap rather than coverage.
-  # None of it is statically decidable, and all of it is recorded in
-  # references/quality.md with a fixture:
+  # THE INVOCATIONS THIS ACCEPTS, and the reason the list is explicit. The
+  # console script `pre-commit run`; the module form
+  # `python -m pre_commit run` (`python3`/`py` too), because a pip install
+  # does not always put the script on PATH and the module is spelt with an
+  # UNDERSCORE while the command has a HYPHEN, so one pattern does not cover
+  # both by accident; and one leading runner out of an explicit list —
+  # uv/uvx, poetry, pipenv, pipx, pdm, hatch, rye. The criterion for that
+  # list is that the wrapper's next argument IS the command, so the workflow
+  # text still names pre-commit. make, npm run, tox -e, nox -s and just name
+  # a TARGET instead, and a target's name says nothing about what it runs —
+  # accepting them would be the `name: pre-commit run` false green again.
+  # tests/baseline-core.test.sh runs this rule's own cmd over every accepted
+  # and every rejected spelling.
   #
-  #   paths:/branches: filters   A workflow whose every trigger is filtered to
-  #     `paths: ["docs/**"]` runs pre-commit on almost nothing and passes.
-  #     tests/testdata/baseline/ci-precommit-paths-filtered pins that it does.
-  #   arbitrary `if:` expressions  Only the literal `false` is recognised.
-  #     `if: ${{ github.event_name == 'schedule' }}` is not evaluated.
-  #   reusable workflows          A job whose work is a `uses:` call to
-  #     another workflow file is not followed; that file is scanned on its own
-  #     if it lives under .github/workflows/.
-  #   the command itself          `pre-commit run` is matched textually, so
-  #     `python -m pre_commit run` is not recognised.
+  # WHAT REMAINS UNDECIDED. Split by DIRECTION, because that is what matters
+  # to whoever reads the finding, and each has a fixture:
+  #
+  #   PASSES ANYWAY (green, but the hooks may not run on a given change)
+  #     paths:/branches: filters   Every trigger filtered to `paths:
+  #       ["docs/**"]` still passes. ci-precommit-paths-filtered.
+  #     arbitrary `if:` expressions  Only the literal `false` is recognised;
+  #       `if: ${{ ... }}` is not evaluated. ci-precommit-if-expression.
+  #     invocation is not gating   `pre-commit run || true`,
+  #       `echo $(pre-commit run)` and a step marked
+  #       `continue-on-error: true` all invoke the hooks and none of them can
+  #       fail the job. Pinned in the spelling matrix.
+  #
+  #   FAILS ANYWAY (red on a repository that really does run the hooks —
+  #   the more expensive direction, since this rule is `required`)
+  #     reusable workflows        A job whose work is `uses:` another
+  #       workflow is not followed, and the callee may live in a different
+  #       repository, so no static scan can. ci-precommit-reusable-caller.
+  #       The operator's fix is to add a direct pre-commit step, or to give
+  #       the callee its own push/pull_request triggers.
+  #     an unlisted runner        A wrapper outside the list above.
   - id: quality.ci-workflow
     category: quality
     severity: required
     check:
       type: command
       cmd: |
+        # The invocation, in command position. `anchor` is what keeps
+        # `echo "... add pre-commit run someday"` out: the words must start a
+        # command, not sit inside an argument. `runner` is an explicit list of
+        # wrappers whose next argument IS the command, so the workflow text
+        # still names pre-commit itself — make/npm/tox/nox name a target
+        # instead, and a target's name says nothing about what it runs.
+        # `invoke` covers both spellings: the console script `pre-commit`
+        # (hyphen) and the module `pre_commit` (underscore), which is not the
+        # same string and does not come along for free.
+        anchor='(^|[;&|(])[[:space:]]*'
+        runner='((uv|poetry|pipenv|pipx|pdm|hatch|rye)[[:space:]]+run|uvx)[[:space:]]+'
+        invoke='(pre-commit|(python3?|py)[[:space:]]+-m[[:space:]]+pre_commit)[[:space:]]+run([^A-Za-z0-9_-]|$)'
+        action="^[[:space:]]*[\"']?pre-commit/action@"
         scanned=""
         while IFS= read -r -d '' f; do
           scanned="$scanned $f"
@@ -354,7 +388,7 @@ rules:
               | select((.if | literal_false) | not)
               | ((.run? // ""), (.uses? // ""))
             ] | .[]' <<<"$json" 2>/dev/null |
-            grep -qE "(^|[;&|(])[[:space:]]*pre-commit run|^[[:space:]]*[\"']?pre-commit/action@"; then
+            grep -qE "$anchor($runner)?$invoke|$action"; then
             exit 0
           fi
         done < <(find .github/workflows -maxdepth 1 -type f \

@@ -1,0 +1,19 @@
+# A job gated on an expression rather than the literal `false`. Whether it
+# can ever be true is not statically decidable, so this passes — a documented
+# residual, and the opposite direction from ci-precommit-if-false.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  hooks:
+    if: ${{ github.event_name == 'schedule' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: pre-commit run --all-files

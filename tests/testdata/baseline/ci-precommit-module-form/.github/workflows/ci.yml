@@ -1,0 +1,19 @@
+# The module form. `pip install pre-commit` does not always put the console
+# script on PATH (a --user install, some CI images), so this is a legitimate
+# and common way to run the same hooks. Note the module is pre_commit with an
+# underscore while the command is pre-commit with a hyphen.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  hooks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: python3 -m pre_commit run --all-files

@@ -182,11 +182,46 @@ claim references/quality.md '#### Mentioning pre-commit is not running it' \
   "$(mention_statuses ci-precommit-in-name ci-precommit-in-env ci-precommit-in-echo \
     ci-precommit-if-false)"
 
-# ...and the residual, which is documented precisely because it does NOT
-# fail. A gap that is written down and measured cannot close by accident or
-# widen unnoticed.
-claim references/quality.md '  `tests/testdata/baseline/ci-precommit-paths-filtered` measures that it' \
-  "pass" "$(status_of "$DATA/ci-precommit-paths-filtered" quality.ci-workflow)"
+# The accepted spellings. The module form is the one that mattered: it is a
+# real invocation of the same hooks and it used to FAIL this required rule,
+# which is a CI-blocking red on a repository doing the right thing.
+claim references/quality.md '| `python -m pre_commit run …` (`python3`, `py`) |' \
+  "pass" "$(status_of "$DATA/ci-precommit-module-form" quality.ci-workflow)"
+
+# The residuals, split by DIRECTION, because a documented gap that passes and
+# a documented gap that fails are different problems for whoever reads the
+# report. Both halves measured; the header of each half is the registered
+# sentence, so re-labelling one without re-measuring goes red.
+claim references/quality.md '#### What it cannot decide, and passes anyway' \
+  "pass pass" \
+  "$(status_of "$DATA/ci-precommit-paths-filtered" quality.ci-workflow) $(status_of "$DATA/ci-precommit-if-expression" quality.ci-workflow)"
+
+claim references/quality.md '#### What it does not recognise, and fails anyway' \
+  "fail" "$(status_of "$DATA/ci-precommit-reusable-caller" quality.ci-workflow)"
+
+# Invocation is not gating. All three of these run the hooks and none can
+# fail the job, so a green does not mean a hook failure blocks the PR.
+# Written out here rather than reusing a fixture: the point is the step's
+# shape, and three scratch workflows are cheaper to read than three fixtures.
+ci_step_repo() {
+  local dir="$WORK/ci-step-$1"
+  mkdir -p "$dir/.github/workflows"
+  {
+    printf 'name: CI\non:\n  push:\n  pull_request:\n'
+    printf 'permissions:\n  contents: read\njobs:\n  hooks:\n'
+    printf '    runs-on: ubuntu-latest\n    steps:\n'
+    shift
+    printf '      %s\n' "$@"
+  } >"$dir/.github/workflows/ci.yml"
+  printf '%s' "$dir"
+}
+ungated_or_true="$(ci_step_repo or-true '- run: pre-commit run --all-files || true')"
+ungated_subshell="$(ci_step_repo subshell '- run: echo $(pre-commit run)')"
+ungated_continue="$(ci_step_repo continue-on-error \
+  '- continue-on-error: true' '  run: pre-commit run --all-files')"
+claim references/quality.md '- **Invocation is not gating.** The rule asserts that a live step *invokes*' \
+  "pass pass pass" \
+  "$(status_of "$ungated_or_true" quality.ci-workflow) $(status_of "$ungated_subshell" quality.ci-workflow) $(status_of "$ungated_continue" quality.ci-workflow)"
 
 # ...and that this repository complies with its own newly-required rule by
 # applying the remedy, not by exempting itself.
@@ -1015,7 +1050,7 @@ assert_eq "every guardable document has at least one registered claim" "" \
 # edit with a number attached, which a reviewer sees. Bump it when you add a
 # claim; if you are bumping it downward, say in the commit message why the
 # claim stopped being measurable.
-readonly REGISTERED_CLAIMS=52
+readonly REGISTERED_CLAIMS=55
 assert_eq "this file registers $REGISTERED_CLAIMS documented claims (bump this when you add one)" \
   "$REGISTERED_CLAIMS" "$(grep -cE '^claim +[A-Za-z0-9_./-]+' "$SELF")"
 

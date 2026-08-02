@@ -1,0 +1,16 @@
+# The caller. Both triggers, but its only job delegates to a reusable
+# workflow rather than running any step of its own. A KNOWN FALSE NEGATIVE:
+# the callee may live in another repository entirely, so no static scan can
+# follow it, and this repo is reported as having no pre-commit gate.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  hooks:
+    uses: ./.github/workflows/hooks.yml

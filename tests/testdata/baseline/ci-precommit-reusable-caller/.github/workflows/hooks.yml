@@ -1,0 +1,17 @@
+# The callee. It really does run the hooks, but on workflow_call — it has
+# neither a push nor a pull_request trigger of its own, so it cannot satisfy
+# the rule either.
+name: Hooks
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  hooks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: pre-commit run --all-files

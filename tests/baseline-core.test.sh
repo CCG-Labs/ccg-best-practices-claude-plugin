@@ -177,14 +177,133 @@ for id_dir in ci-precommit-in-name ci-precommit-in-echo ci-precommit-in-env \
     "$(cached_status "$DATA/$id_dir" quality.ci-workflow)"
 done
 
-# The residual, asserted rather than left to be discovered. Whether a
-# `paths:`/`branches:` filter or an arbitrary `if:` expression can ever match
-# is not statically decidable, so a genuinely-runs-pre-commit workflow that
-# is filtered down to almost nothing passes. Documented in
-# references/quality.md beside the tests-vs-hooks limit; this is the fixture
-# that keeps the documentation honest.
+# The residuals, asserted rather than left to be discovered, and split by
+# DIRECTION because that is what matters to whoever reads the finding.
+#
+# These two pass while the hooks may not run — a green that is weaker than it
+# looks. Neither is statically decidable: whether a `paths:` filter can ever
+# match, or whether an `if:` expression can ever be true, is not knowable from
+# the file.
 assert_eq "quality.ci-workflow passes a path-filtered pre-commit workflow (known gap)" "pass" \
   "$(cached_status "$DATA/ci-precommit-paths-filtered" quality.ci-workflow)"
+assert_eq "quality.ci-workflow passes a job gated on an if: expression (known gap)" "pass" \
+  "$(cached_status "$DATA/ci-precommit-if-expression" quality.ci-workflow)"
+
+# This one FAILS on a repository that really does run the hooks — a known
+# false negative on a `required` rule, which is the more expensive direction.
+# The callee of a reusable workflow may live in another repository entirely,
+# so no static scan can follow it. Pinned rather than merely documented, so
+# the day someone makes it work the documentation goes red with it.
+assert_eq "quality.ci-workflow fails a caller that delegates to a reusable workflow (known false negative)" "fail" \
+  "$(cached_status "$DATA/ci-precommit-reusable-caller" quality.ci-workflow)"
+
+# The module spelling. `pip install pre-commit` does not always put the
+# console script on PATH, so `python -m pre_commit run` is a real invocation
+# of the same hooks — and it used to fail this required rule. Note the module
+# is pre_commit with an underscore and the command is pre-commit with a
+# hyphen, so one regex does not cover both by accident.
+assert_eq "quality.ci-workflow passes the python -m pre_commit spelling" "pass" \
+  "$(cached_status "$DATA/ci-precommit-module-form" quality.ci-workflow)"
+
+# ...and that each of those two fixtures still contains the shape it is named
+# for, the same guard the ./local and docker:// fixture carries. Without it,
+# editing the module-form fixture to use the console script leaves its
+# assertion green while proving nothing, and the same is true of replacing
+# the reusable caller's delegation with a real step.
+assert_contains "the module-form fixture still carries the underscore spelling" \
+  "$(<"$DATA/ci-precommit-module-form/.github/workflows/ci.yml")" \
+  "python3 -m pre_commit run"
+assert_contains "the reusable-caller fixture still delegates instead of running a step" \
+  "$(<"$DATA/ci-precommit-reusable-caller/.github/workflows/ci.yml")" \
+  "uses: ./.github/workflows/hooks.yml"
+
+# The full spelling matrix, run against the rule's OWN cmd out of the
+# manifest rather than through a full audit: one audit per spelling would add
+# a second and a half each to the suite's long pole, and there is no
+# applies_when or placeholder on this rule for the audit to contribute. Same
+# technique tests/docs-claims.test.sh uses to exercise the branch rules.
+#
+# Every accepted spelling gets its own case, deliberately NOT folded into one
+# fixture the way the sha-edge-cases good refs are: this rule passes when ANY
+# step matches, so a single workflow holding all of them would stay green
+# with only one still recognised.
+CI_WORKFLOW_CMD="$(yq -r '.rules[] | select(.id == "quality.ci-workflow") | .check.cmd' \
+  "$BASELINE/core.yaml")"
+readonly CI_WORKFLOW_CMD
+
+# ci_workflow_on_step <shell command>: the rule's verdict on a minimal
+# workflow, both triggers present, whose single step runs that command.
+ci_workflow_on_step() {
+  local dir
+  dir="$(mktemp -d "$WORK/spelling.XXXXXX")"
+  mkdir -p "$dir/.github/workflows"
+  {
+    printf 'name: CI\non:\n  push:\n  pull_request:\n'
+    printf 'permissions:\n  contents: read\njobs:\n  hooks:\n'
+    printf '    runs-on: ubuntu-latest\n    steps:\n      - run: %s\n' "$1"
+  } >"$dir/.github/workflows/ci.yml"
+  if (cd "$dir" && bash -c "$CI_WORKFLOW_CMD" >/dev/null 2>&1); then
+    echo pass
+  else
+    echo fail
+  fi
+}
+
+# Accepted: the console script, the module form, and the runner wrappers that
+# take the command VERBATIM as their next argument, so the workflow text
+# names pre-commit itself.
+while IFS= read -r spelling; do
+  [ -n "$spelling" ] || continue
+  assert_eq "quality.ci-workflow accepts: $spelling" "pass" \
+    "$(ci_workflow_on_step "$spelling")"
+done <<'SPELLINGS'
+pre-commit run --all-files
+pre-commit run
+set -e && pre-commit run --all-files
+python -m pre_commit run --all-files
+python3 -m pre_commit run --all-files
+uv run pre-commit run --all-files
+uvx pre-commit run --all-files
+poetry run pre-commit run --all-files
+pipenv run pre-commit run --all-files
+pipx run pre-commit run --all-files
+pdm run pre-commit run --all-files
+hatch run pre-commit run --all-files
+rye run pre-commit run --all-files
+SPELLINGS
+
+# Rejected, each for a stated reason. The target runners (make, npm, tox,
+# nox, just) are the important group: they name a TARGET, and a target's name
+# says nothing about what it runs, so accepting them would be the
+# `name: pre-commit run` false green all over again.
+while IFS= read -r spelling; do
+  [ -n "$spelling" ] || continue
+  assert_eq "quality.ci-workflow rejects: $spelling" "fail" \
+    "$(ci_workflow_on_step "$spelling")"
+done <<'SPELLINGS'
+echo "we should add pre-commit run someday"
+make lint
+npm run pre-commit
+tox -e lint
+nox -s pre-commit
+just pre-commit run
+pre-commit install
+python -m pre-commit run
+pre-commit runner --all-files
+SPELLINGS
+
+# Accepted, and the reason the documentation has to say so: this rule asserts
+# INVOCATION, not GATING. All three of these run the hooks and none of them
+# can fail the job, so a green here does not mean a hook failure blocks the
+# pull request.
+while IFS= read -r spelling; do
+  [ -n "$spelling" ] || continue
+  assert_eq "quality.ci-workflow passes ungated invocation: $spelling" "pass" \
+    "$(ci_workflow_on_step "$spelling")"
+done <<'SPELLINGS'
+pre-commit run --all-files || true
+echo $(pre-commit run)
+SPELLINGS
 
 # The deliberate risk in restoring `required`: the remedy scaffolds a
 # workflow, and that immediately activates three other `required` rules

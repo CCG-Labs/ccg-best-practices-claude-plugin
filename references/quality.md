@@ -155,29 +155,73 @@ being looked for into "no `if:` at all" and let the disabled job straight
 back through. Same trap `baseline/SCHEMA.md` records for an unquoted
 `expect: false`.
 
-#### What it still cannot decide, and passes anyway
+#### Which invocations count
 
-Named as a gap rather than left to be discovered, in the same spirit as
-`quality.actions-sha-pinned`'s `docker://` blind spot. None of the following
-is statically decidable, so each one **passes**:
+The list is explicit, and each entry is a decision rather than whatever a
+regex happened to admit:
+
+| Accepted | Why |
+|---|---|
+| `pre-commit run …` | the console script |
+| `python -m pre_commit run …` (`python3`, `py`) | a `pip install` does not always put the console script on PATH — a `--user` install, some CI images. Note the module is `pre_commit` with an **underscore** while the command is `pre-commit` with a **hyphen**: one pattern does not cover both by accident, and the module form used to fail this `required` rule on repositories that genuinely ran the hooks |
+| one leading runner out of `uv run`, `uvx`, `poetry run`, `pipenv run`, `pipx run`, `pdm run`, `hatch run`, `rye run` | the wrapper's next argument **is** the command, so the workflow text still names `pre-commit` |
+
+The criterion in that last row is the whole rule for extending the list, and
+it is what excludes `make lint`, `npm run pre-commit`, `tox -e lint`,
+`nox -s pre-commit` and `just pre-commit`: those name a **target**, and a
+target's name says nothing about what it runs. Accepting them would be the
+`name: pre-commit run` false green all over again. Adding a genuine runner is
+a one-token edit to an explicit list plus a line in the spelling matrix.
+
+`tests/baseline-core.test.sh` runs this rule's own `cmd`, straight out of the
+manifest, over every accepted and every rejected spelling above — one case
+per spelling, deliberately not folded into a single fixture, because the rule
+passes when **any** step matches and a combined fixture would stay green with
+only one spelling still recognised.
+
+#### What it cannot decide, and passes anyway
+
+Green, but the hooks may not run on a given change. None of it is statically
+decidable; each has a fixture so the gap cannot widen or close unnoticed.
 
 - **`paths:` / `branches:` filters.** A workflow with both triggers that
   genuinely runs pre-commit, but filters every trigger to
   `paths: ["docs/**"]`, runs the hooks on almost nothing and still passes.
-  `tests/testdata/baseline/ci-precommit-paths-filtered` measures that it
-  does, so the gap cannot close silently.
-- **Arbitrary `if:` expressions.** Only the literal `false` is recognised.
-  `if: ${{ github.event_name == 'schedule' }}` is not evaluated.
-- **Reusable workflows.** A job whose work is a `uses:` call to another
-  workflow file is not followed. That file is scanned on its own if it lives
-  directly under `.github/workflows/`.
-- **The command spelling.** `pre-commit run` is matched textually, so
-  `python -m pre_commit run` is not recognised.
+  Fixture: `ci-precommit-paths-filtered`.
+- **Arbitrary `if:` expressions.** Only the literal `false` is recognised;
+  `if: ${{ github.event_name == 'schedule' }}` is not evaluated. Fixture:
+  `ci-precommit-if-expression`.
+- **Invocation is not gating.** The rule asserts that a live step *invokes*
+  the hooks, not that a hook failure can fail the job.
+  `pre-commit run --all-files || true`, `echo $(pre-commit run)` and a step
+  carrying `continue-on-error: true` all pass, and none of them will ever
+  block a pull request. Pinned in the spelling matrix.
 
-Contrast this list with what the rule does catch, and read a green
-accordingly: it means a live step in a workflow with both triggers invokes
-`pre-commit run`, not that the hooks demonstrably execute on the change in
-front of you.
+#### What it does not recognise, and fails anyway
+
+The more expensive direction, because this rule is `required`: a repository
+that really does run the hooks gets a CI-blocking red.
+
+- **Reusable workflows.** A job whose entire work is `uses:` another
+  workflow — `jobs.hooks.uses: ./.github/workflows/hooks.yml` — is not
+  followed, and the callee may live in a **different repository**, so no
+  static scan can follow it. The callee also cannot satisfy the rule on its
+  own, because a reusable workflow is triggered by `workflow_call` and has no
+  `push` or `pull_request` trigger. Fixture:
+  `ci-precommit-reusable-caller`, which asserts the **fail** so the false
+  negative is pinned rather than merely described.
+
+  **What to do about it.** Either add a direct `run: pre-commit run
+  --all-files` step to the calling workflow, or give the callee its own
+  `push:` and `pull_request:` triggers alongside `workflow_call:` so it
+  satisfies the rule in its own right. Both are one-line changes, and both
+  leave the workflow doing what it already did.
+- **An unlisted runner.** A wrapper outside the accepted list above. The fix
+  is to add it to the list, with a case in the spelling matrix.
+
+So read a green as: a live step in a workflow with both triggers invokes
+`pre-commit run`. Not that the hooks execute on the change in front of you,
+and not that their exit status can fail the job.
 
 ### `quality.actions-sha-pinned` — the tj-actions incident
 
