@@ -170,6 +170,24 @@ claim references/quality.md 'whose test suite no workflow ever executes passes t
 claim references/quality.md 'Both triggers are required, not either one.' \
   "fail" "$(status_of "$DATA/ci-precommit-push-only" quality.ci-workflow)"
 
+# Mentioning is not running. Every one of these four scored a green on this
+# `required` rule under the first version of the check, which greped the file.
+mention_statuses() {
+  local d out=""
+  for d in "$@"; do out="$out$(status_of "$DATA/$d" quality.ci-workflow) "; done
+  printf '%s' "${out% }"
+}
+claim references/quality.md '#### Mentioning pre-commit is not running it' \
+  "fail fail fail fail" \
+  "$(mention_statuses ci-precommit-in-name ci-precommit-in-env ci-precommit-in-echo \
+    ci-precommit-if-false)"
+
+# ...and the residual, which is documented precisely because it does NOT
+# fail. A gap that is written down and measured cannot close by accident or
+# widen unnoticed.
+claim references/quality.md '  `tests/testdata/baseline/ci-precommit-paths-filtered` measures that it' \
+  "pass" "$(status_of "$DATA/ci-precommit-paths-filtered" quality.ci-workflow)"
+
 # ...and that this repository complies with its own newly-required rule by
 # applying the remedy, not by exempting itself.
 claim references/quality.md 'byte-identical to the asset' \
@@ -201,6 +219,31 @@ claim references/quality.md '**Every `rev:` in `assets/core/pre-commit-config.ya
   "" "$(tagged_revs)"
 assert_eq "[references/quality.md] ...and there are still five hook repositories to pin" \
   "5" "$(hook_repo_count)"
+
+# The other half of the pinning argument: something has to bump the pin. The
+# sentence used to say "that is Dependabot's job either way" while the shipped
+# asset declared github-actions and nothing else, which does not look at
+# .pre-commit-config.yaml at all — an unregistered claim the assets
+# contradicted. Both ecosystems are measured, in the asset and in this repo's
+# own config, because the argument is worth exactly what the config makes true.
+ecosystems_of() {
+  # .["package-ecosystem"], not .package-ecosystem: jq reads the bare form as
+  # the subtraction `.package - ecosystem` and yields nothing at all.
+  yq -o=json '.' "$ROOT/$1" | jq -r '[.updates[]["package-ecosystem"]] | sort | join(" ")'
+}
+claim references/quality.md 'so **`assets/core/dependabot.yml` declares the `pre-commit` ecosystem' \
+  "github-actions pre-commit" "$(ecosystems_of assets/core/dependabot.yml)"
+assert_eq "[references/quality.md] ...and this repo's own dependabot.yml declares both too" \
+  "github-actions pre-commit" "$(ecosystems_of .github/dependabot.yml)"
+
+# The restated demotion argument. The old one claimed a promoted
+# quality.dependabot would block CI on a repo with no workflows for a watcher
+# with nothing in scope; that repo already fails `required`
+# quality.ci-workflow, so there is no such state. Measured rather than
+# reasoned, because it was reasoned last time and it was wrong.
+claim references/quality.md '- an audited repo with **no** workflows already fails `quality.ci-workflow`,' \
+  "fail required" \
+  "$(status_of "$DATA/bare" quality.ci-workflow) $(severity_of quality.ci-workflow)"
 
 echo "Testing documented claims — agent.settings-local-ignored"
 
@@ -972,7 +1015,7 @@ assert_eq "every guardable document has at least one registered claim" "" \
 # edit with a number attached, which a reviewer sees. Bump it when you add a
 # claim; if you are bumping it downward, say in the commit message why the
 # claim stopped being measurable.
-readonly REGISTERED_CLAIMS=48
+readonly REGISTERED_CLAIMS=52
 assert_eq "this file registers $REGISTERED_CLAIMS documented claims (bump this when you add one)" \
   "$REGISTERED_CLAIMS" "$(grep -cE '^claim +[A-Za-z0-9_./-]+' "$SELF")"
 

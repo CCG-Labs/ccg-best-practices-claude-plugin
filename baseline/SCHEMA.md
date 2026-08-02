@@ -294,10 +294,16 @@ file mode is preserved and the write is atomic.
 **`deep_merge`** recursively overlays the fragment onto the target. Fragment
 values win on conflict; unrelated keys are untouched.
 
+> Every `src:` in the three `merge_asset` examples in this section is
+> **hypothetical** — none of these assets exists, and none is a file any task
+> is expected to create. They illustrate the shape of a fragment path, not
+> the contents of `assets/`. The real `.claude/settings.json` remedy is a
+> `copy_asset` of `core/settings.json`.
+
 ```yaml
 remedy:
   type: merge_asset
-  src: typescript/settings-fragment.json
+  src: typescript/settings-fragment.json   # hypothetical
   dest: .claude/settings.json
   strategy: deep_merge
 ```
@@ -313,7 +319,7 @@ did not perform.
 ```yaml
 remedy:
   type: merge_asset
-  src: core/precommit-fragment.yaml
+  src: core/precommit-fragment.yaml   # hypothetical
   dest: .pre-commit-config.yaml
   strategy: append_unique
   path: .repos
@@ -326,7 +332,7 @@ of scalars.
 ```yaml
 remedy:
   type: merge_asset
-  src: core/topics-fragment.yaml
+  src: core/topics-fragment.yaml       # hypothetical
   dest: .github/settings.yml
   strategy: append_unique
   path: .topics

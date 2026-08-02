@@ -1,0 +1,20 @@
+# Both triggers present and pre-commit genuinely runs, but every trigger is
+# filtered to a path this workflow will rarely see. A KNOWN, DOCUMENTED gap:
+# whether a filter can ever match is not statically decidable, so this passes.
+name: CI
+
+on:
+  push:
+    paths: ["docs/**"]
+  pull_request:
+    paths: ["docs/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  hooks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: pre-commit run --all-files

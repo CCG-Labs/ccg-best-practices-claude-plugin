@@ -124,10 +124,60 @@ string `"on"` rather than being coerced to a YAML 1.1 boolean; the check
 falls back to `.["true"]` anyway, so a future parser change cannot turn it
 into a silent "no triggers".
 
-The pre-commit step itself is matched textually — `pre-commit run` or
-`pre-commit/action@` — after comment lines are stripped, for the same reason
-`quality.actions-sha-pinned` strips them: a commented-out step is not
-something GitHub will ever run, so it must not satisfy a `required` rule.
+#### Mentioning pre-commit is not running it
+
+The first version of this check greped the whole workflow file for
+`pre-commit run`, and **that was a false green on a `required` rule**. All of
+these passed while running no hook at all: a workflow or job or step called
+`name: pre-commit run`; an `env:` value holding
+`pre-commit run --all-files`; `run: echo "we should add pre-commit run
+someday"`; and a job gated `if: false` whose step really did run the hooks.
+
+The check now extracts step `run:` and `uses:` values with `jq` from the
+parsed workflow — a `name:`, an `env:` value and a job key are not commands
+and are never looked at — and requires the words in **command position**: at
+the start of a line or immediately after a shell operator, which is what
+separates a real invocation from the `echo` above. Comment lines never reach
+it, because the parse discards them.
+
+A job or step disabled with `if: false` (the boolean, or the string) is
+dropped before extraction. That is the same principle
+`quality.actions-sha-pinned` applies to a commented-out `uses:`: GitHub never
+runs it, so it is not a dependency and it is not a hook run. A
+commented-out step and an `if: false` step are the same object in different
+syntax, and a `required` rule must not be satisfied by either. There is one
+fixture per case under `tests/testdata/baseline/ci-precommit-*`.
+
+One implementation note worth keeping, because it cost a red test: the `if:`
+values are read as `.value.if`, **not** `(.value.if? // null)`. jq's `//`
+discards `false` as well as `null`, so the guarded form turned the one value
+being looked for into "no `if:` at all" and let the disabled job straight
+back through. Same trap `baseline/SCHEMA.md` records for an unquoted
+`expect: false`.
+
+#### What it still cannot decide, and passes anyway
+
+Named as a gap rather than left to be discovered, in the same spirit as
+`quality.actions-sha-pinned`'s `docker://` blind spot. None of the following
+is statically decidable, so each one **passes**:
+
+- **`paths:` / `branches:` filters.** A workflow with both triggers that
+  genuinely runs pre-commit, but filters every trigger to
+  `paths: ["docs/**"]`, runs the hooks on almost nothing and still passes.
+  `tests/testdata/baseline/ci-precommit-paths-filtered` measures that it
+  does, so the gap cannot close silently.
+- **Arbitrary `if:` expressions.** Only the literal `false` is recognised.
+  `if: ${{ github.event_name == 'schedule' }}` is not evaluated.
+- **Reusable workflows.** A job whose work is a `uses:` call to another
+  workflow file is not followed. That file is scanned on its own if it lives
+  directly under `.github/workflows/`.
+- **The command spelling.** `pre-commit run` is matched textually, so
+  `python -m pre_commit run` is not recognised.
+
+Contrast this list with what the rule does catch, and read a green
+accordingly: it means a live step in a workflow with both triggers invokes
+`pre-commit run`, not that the hooks demonstrably execute on the change in
+front of you.
 
 ### `quality.actions-sha-pinned` — the tj-actions incident
 
@@ -326,10 +376,23 @@ The two objections to SHA pinning are both answerable. It is unreadable —
 hence the `# frozen: v5.0.0` comment, which is exactly what
 `pre-commit autoupdate --freeze` writes and maintains, so the tag is still
 there for anyone reading or bumping it by hand. And it drifts out of date —
-which is true of a pinned tag too, and is Dependabot's job either way.
+so **`assets/core/dependabot.yml` declares the `pre-commit` ecosystem
+alongside `github-actions`**, and something bumps it.
 
-`tests/docs-claims.test.sh` measures this: every `rev:` in both files, read
-out of the YAML rather than grepped, must be forty lowercase hex characters.
+That second half was not true when the pinning first shipped: the asset
+declared `github-actions` and nothing else, which does not look at
+`.pre-commit-config.yaml` at all, so the argument leant on a watcher that was
+not there. Both ecosystems are now declared, in the asset and in this
+repository's own `.github/dependabot.yml`, and the claim is registered.
+Note the asymmetry while relying on it: Dependabot's `pre-commit` support is
+**version updates only** — GitHub issues no security advisories for it — so
+the monthly schedule is the whole mechanism rather than a backstop behind
+one.
+
+`tests/docs-claims.test.sh` measures both halves: every `rev:` in both
+config files, read out of the YAML rather than grepped, must be forty
+lowercase hex characters, and the shipped Dependabot asset must declare both
+ecosystems.
 
 `quality.dependabot` is `recommended` too, and that is a demotion. The
 argument for it is real — nothing else in this baseline re-checks a SHA once
@@ -338,13 +401,27 @@ action with a disclosed CVE stays pinned to the vulnerable SHA indefinitely.
 But the argument is entirely about watching `.github/workflows/`, and
 `assets/core/dependabot.yml` declares `github-actions` as its only ecosystem.
 
-Half of the original demotion argument has since been closed and half has
-not, so it is worth saying which is which. **Closed:** "a repo scaffolded by
+**The original demotion argument no longer holds, and the rule stays
+`recommended` for a different and smaller reason.** The argument was that a
+`required` rule here would mean "a repo with no Actions takes a CI-blocking
+failure for a watcher that would watch nothing, and a repo scaffolded by
 `ccg-apply` gets a Dependabot config pointed at a directory that does not
-exist." It no longer does — `quality.ci-workflow` scaffolds
-`.github/workflows/baseline.yml`, so the github-actions ecosystem has
-something to watch from the moment the repo is created. **Still open:** an
-*audited* repository that has no workflows and has not been applied to would
-take a CI-blocking failure for a watcher with nothing in scope. Per-stack
-manifests add the ecosystems — npm, pip — that give this rule something to
-bite on whether or not the repo uses Actions, and it can be `required` there.
+exist." Neither survives `quality.ci-workflow` becoming `required` with a
+`copy_asset` remedy:
+
+- a scaffolded repo now has `.github/workflows/baseline.yml`, so the
+  `github-actions` ecosystem has something to watch from the moment the repo
+  is created — and the `pre-commit` ecosystem watches
+  `.pre-commit-config.yaml`, which this baseline also scaffolds;
+- an audited repo with **no** workflows already fails `quality.ci-workflow`,
+  which is `required`. So does one whose workflows do not run pre-commit —
+  and that repo has Actions, so the watcher would have real scope. There is
+  no repository state in which promoting `quality.dependabot` newly blocks a
+  CI gate that was otherwise green over an empty watcher.
+
+What is left is ecosystem coverage, and it is the reason that was always
+doing the real work: `assets/core/dependabot.yml` watches `github-actions`
+and `pre-commit`, both of which are about this baseline's own machinery
+rather than about the project's dependencies. A `required` rule should bite
+on the npm and pip manifests where a disclosed CVE actually lands, and only a
+per-stack manifest knows which of those exist. Promote it there.

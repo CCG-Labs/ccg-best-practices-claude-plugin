@@ -1,0 +1,18 @@
+# The words appear only in a `name:`. Nothing here runs a hook.
+name: pre-commit run
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  pre-commit run:
+    name: pre-commit run --all-files
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: pre-commit run
+        run: make build

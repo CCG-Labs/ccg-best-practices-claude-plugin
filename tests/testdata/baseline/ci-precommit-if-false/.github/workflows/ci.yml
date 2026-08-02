@@ -1,0 +1,27 @@
+# A job and a step disabled with `if: false`. GitHub never runs either, so
+# neither is a hook run — the same object as a commented-out step, in
+# different syntax.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  hooks:
+    if: false
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - run: pre-commit run --all-files
+
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - if: "false"
+        run: pre-commit run --all-files
+      - run: make build

@@ -1,6 +1,20 @@
+# Two ecosystems, because this baseline pins two things to immutable refs and
+# a pin nobody bumps is a pin to a known-vulnerable version. `github-actions`
+# watches the SHA-pinned `uses:` in .github/workflows/; `pre-commit` watches
+# the SHA-pinned `rev:` in .pre-commit-config.yaml. See references/quality.md.
+#
+# The pre-commit ecosystem is version updates only — GitHub does not issue
+# security updates for it — which is why the schedule matters rather than
+# being decoration.
 version: 2
 updates:
   - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: pre-commit
     directory: "/"
     schedule:
       interval: monthly

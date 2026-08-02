@@ -1,0 +1,21 @@
+# The words appear only in an `env:` value, which is data handed to a command
+# that ignores it, not a command.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      HINT: "pre-commit run --all-files"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - env:
+          ALSO_HINT: "pre-commit run --all-files"
+        run: make build

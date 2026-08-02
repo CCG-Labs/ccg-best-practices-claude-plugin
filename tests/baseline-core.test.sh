@@ -114,6 +114,26 @@ assert_eq "a real SECURITY.md is not flagged" "pass" \
 assert_eq "a real CLAUDE.md is not flagged" "pass" \
   "$(cached_status "$DATA/compliant" agent.claude-md-not-placeholder)"
 
+# A CLAUDE.md that cannot be read must fail loudly rather than pass through a
+# shell type error. `grep -cF` on a mode-000 file exits 2 and prints nothing,
+# which leaves the count empty; `[ "" -gt 0 ]` is a bash type error, and its
+# non-zero status was then consumed as the `if` condition — so the rule
+# reported `pass` on a file it had not read. The mode is left at 000: the
+# fixture is never read again, and the EXIT trap's `rm -rf` depends on the
+# directory's mode, not the file's.
+if [ "$(id -u)" -ne 0 ]; then
+  unreadable="$WORK/unreadable-claude-md"
+  mkdir -p "$unreadable"
+  printf '# CLAUDE.md\n' >"$unreadable/CLAUDE.md"
+  chmod 000 "$unreadable/CLAUDE.md"
+  assert_eq "agent.claude-md-not-placeholder fails on an unreadable CLAUDE.md" "fail" \
+    "$(cached_status "$unreadable" agent.claude-md-not-placeholder)"
+  assert_contains "...and says it could not read the file" \
+    "$(cached_detail "$unreadable" agent.claude-md-not-placeholder)" "could not be read"
+else
+  echo "  SKIP: unreadable CLAUDE.md (running as root, where mode 000 is not enforced)"
+fi
+
 echo "Testing core baseline — quality"
 
 # quality.ci-workflow's assertion is narrow on purpose: some workflow file
@@ -139,6 +159,32 @@ assert_eq "quality.ci-workflow fails a workflow that runs tests but not pre-comm
   "$(cached_status "$DATA/ci-tests-only" quality.ci-workflow)"
 assert_eq "quality.ci-workflow fails a pre-commit workflow that omits pull_request" "fail" \
   "$(cached_status "$DATA/ci-precommit-push-only" quality.ci-workflow)"
+
+# MENTIONING pre-commit is not RUNNING it. The first version of this check
+# greped the whole file, so every fixture below scored a green on a `required`
+# rule while running no hook at all. The check now extracts step `run:` and
+# `uses:` values with jq and requires the words in command position, which is
+# what separates the four cases below from a real invocation.
+#
+# ci-precommit-if-false is the sharp one: baseline/core.yaml already states,
+# twenty lines above this rule, that a commented-out step must not satisfy a
+# required rule because GitHub never runs it. `if: false` is that same object
+# in different syntax, and both the job-level and step-level forms are in the
+# fixture.
+for id_dir in ci-precommit-in-name ci-precommit-in-echo ci-precommit-in-env \
+  ci-precommit-if-false; do
+  assert_eq "quality.ci-workflow fails a $id_dir workflow" "fail" \
+    "$(cached_status "$DATA/$id_dir" quality.ci-workflow)"
+done
+
+# The residual, asserted rather than left to be discovered. Whether a
+# `paths:`/`branches:` filter or an arbitrary `if:` expression can ever match
+# is not statically decidable, so a genuinely-runs-pre-commit workflow that
+# is filtered down to almost nothing passes. Documented in
+# references/quality.md beside the tests-vs-hooks limit; this is the fixture
+# that keeps the documentation honest.
+assert_eq "quality.ci-workflow passes a path-filtered pre-commit workflow (known gap)" "pass" \
+  "$(cached_status "$DATA/ci-precommit-paths-filtered" quality.ci-workflow)"
 
 # The deliberate risk in restoring `required`: the remedy scaffolds a
 # workflow, and that immediately activates three other `required` rules
