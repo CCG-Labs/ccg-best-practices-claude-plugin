@@ -89,10 +89,15 @@ _ccg_remedy_copy_asset() {
 # anchor-preserving while still letting one jq program decide the whole merge
 # for both engines. A parse failure is reported by the exit status, which is
 # why the *.json branch is `jq .` and not `cat`.
+#
+# $2 is the name whose suffix picks the reader, defaulting to $1. The two
+# differ only when the file being read is the staged temp file, whose name is
+# a mktemp template and says nothing about its format.
 _ccg_doc_json() {
-  case "$1" in
-    *.json) jq -c '.' "$1" ;;
-    *) yq -o=json -I=0 '.' "$1" ;;
+  local file="$1" like="${2:-$1}"
+  case "$like" in
+    *.json) jq -c '.' "$file" ;;
+    *) yq -o=json -I=0 '.' "$file" ;;
   esac
 }
 
@@ -133,6 +138,35 @@ _ccg_append_unique_plan_program() {
     def none: {ops: [], errors: []};
     def plus($a; $b): {ops: ($a.ops + $b.ops), errors: ($a.errors + $b.errors)};
 
+    # An op that copies a whole fragment subtree across — an appended element,
+    # or a field the target's element does not have — introduces every array
+    # inside it. Those arrays are not walked by mergearr on THIS run, because
+    # there is nothing in the target to walk them against, so without this the
+    # first apply succeeds and the second refuses: an author who only ever
+    # tests against a bare target ships a rule that fails on every repository
+    # the remedy has already run on.
+    def check_sub($v; $rel):
+      if ($v | type) == "array" then
+        ( if (([$v[] | select(type == "object")] | length) > 0)
+             and (($ids[$rel] // "") == "") then
+            ["\(relstr($rel)) is an array of mappings, so it needs an identity field: \(declare($rel))"]
+          else [] end )
+        + ([$v[] | select(type == "object") | check_sub(.; $rel)] | add // [])
+      elif ($v | type) == "object" then
+        ([$v | keys_unsorted[] as $k | check_sub($v[$k]; dotted($rel; $k))] | add // [])
+      else [] end;
+
+    # Every mapping key of the fragment that is not on the way to `path`.
+    # append_unique reads one array and nothing else, so a fragment carrying
+    # a sibling key is a fragment whose author expected more of the merge than
+    # it does.
+    def outside_keys:
+      [ range(0; ($p | length)) as $i
+        | ($p[0:$i]) as $pre
+        | ($f | getpath($pre)) as $node
+        | select(($node | type) == "object")
+        | $node | keys_unsorted[] | select(. != $p[$i]) | pathstr($pre + [.]) ];
+
     def mergearr($ta; $fa; $tp; $fp; $rel):
       def mergeobj($tv; $fv; $tp2; $fp2; $rel2):
         reduce ($fv | keys_unsorted[]) as $k (none;
@@ -145,7 +179,8 @@ _ccg_append_unique_plan_program() {
               plus($acc; mergeobj($a; $b; ($tp2 + [$k]); ($fp2 + [$k]); dotted($rel2; $k)))
             elif $a == $b then $acc
             else
-              plus($acc; {ops: [{kind: "set", tpath: ($tp2 + [$k]), fpath: ($fp2 + [$k])}], errors: []})
+              plus($acc; {ops: [{kind: "set", tpath: ($tp2 + [$k]), fpath: ($fp2 + [$k])}],
+                          errors: check_sub($b; dotted($rel2; $k))})
             end);
       ($ids[$rel] // "") as $k
       | if $k == "" and ([($ta + $fa)[] | select(type == "object")] | length) > 0 then
@@ -162,19 +197,23 @@ _ccg_append_unique_plan_program() {
                 else [range(0; ($ta | length)) | select($ta[.][$k] == $item[$k])] | first
                 end ) as $m
             | if $m == null then
-                plus($acc; {ops: [{kind: "append", tpath: $tp, fpath: ($fp + [$i])}], errors: []})
+                plus($acc; {ops: [{kind: "append", tpath: $tp, fpath: ($fp + [$i])}],
+                            errors: check_sub($item; $rel)})
               elif (($ta[$m] | type) == "object" and ($item | type) == "object") then
                 plus($acc; mergeobj($ta[$m]; $item; ($tp + [$m]); ($fp + [$i]); $rel))
               else $acc
               end)
         end;
 
-    ($t | getpath($p)) as $ta
+    outside_keys as $extra
+    | ($t | getpath($p)) as $ta
     | ($f | getpath($p)) as $fa
-    | if ($fa | type) != "array" then
+    | if ($extra | length) > 0 then
+        {ops: [], errors: ["the fragment has content outside \(pathstr($p)), which append_unique would drop: \($extra | join(", "))"]}
+      elif ($fa | type) != "array" then
         {ops: [], errors: ["the fragment has no array at \(pathstr($p))"]}
       elif ($ta != null and ($ta | type) != "array") then
-        {ops: [], errors: ["the target's \(pathstr($p)) is a \($ta | type), not an array"]}
+        {ops: [], errors: ["the target's \(pathstr($p)) is not an array"]}
       else
         mergearr(($ta // []); $fa; $p; $p; "")
       end
@@ -193,11 +232,19 @@ _ccg_append_unique_edits() {
       else "| .\(.tpath | pe) = $f\(.fpath | pe)" end' <<<"$1"
 }
 
-# Every mapping-key that will be spliced into that expression, one per line.
+# Every mapping key that will be spliced into that expression, NUL-terminated.
 # They come out of the fragment, so they are checked against a whitelist
 # before any of them reaches a jq or yq program text.
+#
+# NUL rather than newline, and that is not tidiness: a key spelled "a\nb"
+# reached a line-oriented reader as two names that both matched the
+# whitelist, and a key spelled "" was skipped by the `[ -n "$field" ]` guard
+# that a line reader needs. Neither could smuggle anything past the engine —
+# every line still had to match — but SCHEMA.md says a key that does not
+# match is refused, and for those two it was not.
 _ccg_append_unique_fields() {
-  jq -r '[.ops[] | (.tpath + .fpath)[] | select(type == "string")] | unique | .[]' <<<"$1"
+  jq -j '[.ops[] | (.tpath + .fpath)[] | select(type == "string")]
+         | unique | .[] | . + "\u0000"' <<<"$1"
 }
 
 # Reads a target's mode, dereferencing any symlink, so a merge into a
@@ -222,7 +269,8 @@ _ccg_target_mode() {
 # each one of them would otherwise need its own `rm -f "$tmp"`.
 _ccg_append_unique() {
   local rule="$1" target="$2" fragment="$3" dest="$4" src="$5" tmp="$6"
-  local path key subkeys patharr tjson fjson plan errors edits field program
+  local path key subkeys patharr ids tjson fjson plan errors edits field program
+  local vjson vplan
 
   path="$(jq -r '.remedy.path' <<<"$rule")"
   key="$(jq -r '.remedy.key // empty' <<<"$rule")"
@@ -265,11 +313,15 @@ _ccg_append_unique() {
   fi
 
   patharr="$(jq -Rc 'split(".")' <<<"${path#.}")"
+  ids="$(jq -c --arg k "$key" '. + {"": $k}' <<<"$subkeys")"
+  # stderr is dropped: a target this engine cannot reduce to one JSON document
+  # — a multi-document YAML file, most obviously — makes jq print its own
+  # "invalid JSON text" before the engine gets to say anything useful.
   if ! plan="$(jq -cn --argjson t "$tjson" --argjson f "$fjson" \
-    --argjson p "$patharr" \
-    --argjson ids "$(jq -c --arg k "$key" '. + {"": $k}' <<<"$subkeys")" \
-    "$(_ccg_append_unique_plan_program)")"; then
-    echo "ccg: append_unique failed: could not plan the merge into $dest" >&2
+    --argjson p "$patharr" --argjson ids "$ids" \
+    "$(_ccg_append_unique_plan_program)" 2>/dev/null)"; then
+    echo "ccg: append_unique failed: could not plan the merge into $dest;" \
+      "it may hold more than one document" >&2
     return 1
   fi
 
@@ -283,8 +335,7 @@ _ccg_append_unique() {
   # checked against a whitelist first rather than escaped. A fragment is an
   # asset this plugin ships, but the check costs one loop and the failure it
   # prevents is arbitrary expression injection into the engine.
-  while IFS= read -r field; do
-    [ -n "$field" ] || continue
+  while IFS= read -r -d '' field; do
     if ! [[ "$field" =~ ^[A-Za-z0-9_.-]+$ ]]; then
       echo "ccg: append_unique into $dest: $src has a field name this engine" \
         "cannot address: $field" >&2
@@ -321,6 +372,29 @@ _ccg_append_unique() {
       fi
       ;;
   esac
+
+  # VERIFY THE WRITE, by re-planning against what was actually written. The
+  # plan is computed over a JSON view, and `yq -o=json` RESOLVES aliases — so
+  # a target whose `repos:` is `*shared`, or whose element's `hooks:` is `*h`,
+  # showed the planner ordinary content and got a perfectly valid op, which yq
+  # then applied through the alias node and silently discarded. Exit 0, file
+  # unchanged, rule still red. Every plausible shape of that (`repos: *lst`,
+  # `repos: [*blk]`, `hooks: *h`) comes from the user's target rather than
+  # from any fragment, so no amount of care in assets/ prevents it.
+  #
+  # Re-planning is the check that closes the class rather than the shape: if
+  # the merge landed there is by construction nothing left to do, so a
+  # non-empty plan means the write did not take, whatever the reason.
+  if ! vjson="$(_ccg_doc_json "$tmp" "$dest" 2>/dev/null)" ||
+    ! vplan="$(jq -cn --argjson t "$vjson" --argjson f "$fjson" \
+      --argjson p "$patharr" --argjson ids "$ids" \
+      "$(_ccg_append_unique_plan_program)" 2>/dev/null)" ||
+    [ "$(jq '.ops | length' <<<"$vplan")" != "0" ]; then
+    echo "ccg: append_unique into $dest: the merge did not take. The engine" \
+      "wrote the file and the fragment is still not in it — an alias or a" \
+      "merge key at $path is the usual cause. Resolve it by hand and re-run." >&2
+    return 1
+  fi
 }
 
 _ccg_remedy_merge_asset() {

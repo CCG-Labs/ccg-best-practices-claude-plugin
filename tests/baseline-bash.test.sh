@@ -513,10 +513,13 @@ assert_eq "bash.precommit-hook's own query is satisfied by the merged config" "t
 # or a membership test: a count of 2 is satisfied by two copies of either
 # side, "lint-bash is present" is satisfied by a merge that threw the repo's
 # own hook away, and "something-else is present" is satisfied by the old
-# behaviour of doing nothing at all.
+# behaviour of doing nothing at all. The fixture's `entry: true` is a YAML
+# boolean on purpose: the rule's own query is read back below, and yq's
+# test() errors on a non-string, which made a `required` rule report neither
+# pass nor fail — so the fixture pins the `tostring` the manifest now carries.
 collide="$WORK/collide"
 mkdir -p "$collide"
-printf 'repos:\n  - repo: local\n    hooks:\n      - id: something-else\n        name: something else\n        entry: /bin/true\n        language: system\n' \
+printf 'repos:\n  - repo: local\n    hooks:\n      - id: something-else\n        name: something else\n        entry: true\n        language: system\n' \
   >"$collide/.pre-commit-config.yaml"
 apply_remedy "$merge_rule" "$collide" "$ASSETS" 0 >/dev/null
 assert_eq "the merge lands lint-bash beside a local hook the repo already had" \

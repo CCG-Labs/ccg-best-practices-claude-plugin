@@ -1,0 +1,5 @@
+# A mapping key that is the empty string. A line-oriented reader skips it,
+# because an empty line is indistinguishable from no line at all.
+repos:
+  - repo: local
+    "": 1

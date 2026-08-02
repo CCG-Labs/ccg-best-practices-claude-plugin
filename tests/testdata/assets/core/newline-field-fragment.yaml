@@ -1,0 +1,5 @@
+# A mapping key with an embedded newline. Split on newlines it reads as two
+# perfectly ordinary field names, both of which pass a character whitelist.
+repos:
+  - repo: local
+    "a\nb": 1

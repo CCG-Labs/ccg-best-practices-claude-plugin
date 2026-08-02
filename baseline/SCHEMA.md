@@ -353,10 +353,21 @@ exit and the target left byte-for-byte unchanged:
 | array of scalars | refused — `must be an array of mappings that each carry` | deduped by value |
 | array of mappings | merged, element by element | refused — `is an array of mappings, so it needs an identity field` |
 
-Four more shapes are refused the same way — non-zero, nothing written:
+**The requirement covers arrays the fragment introduces, not only arrays both
+documents already have.** An array the target has no counterpart for is
+copied across whole, so nothing walks it on that run — and without this the
+first apply succeeds and the second refuses, which is a rule that passes for
+its author and fails on every repository the remedy has already run on.
+
+Five more shapes are refused the same way — non-zero, nothing written:
 
 - the fragment gives two elements of one array the same identity value, so
   the second merge could not tell which of the two to merge into;
+- **the fragment carries content outside `path`.** `append_unique` reads one
+  array and writes one array; a fragment with a sibling key — pre-commit
+  really does have top-level `ci:` and `default_language_version:` — would
+  have that key silently dropped and be told the merge succeeded. Split it
+  into a second remedy, or use `deep_merge`;
 - `path` names something that is not an array, in either document;
 - the target file exists but is empty, which reads as a document of `null`
   and would otherwise be overwritten wholesale;
@@ -413,7 +424,27 @@ fragment rides across into a YAML target** alongside the target's own; and
 one program decides the whole merge, so the two engines cannot drift apart on
 what `append_unique` means. A mapping key from the fragment is spliced into
 that expression, so it is checked against `[A-Za-z0-9_.-]+` first and the
-merge is refused if it does not match.
+merge is refused if it does not match — including a key with an embedded
+newline and a key that is the empty string, which a line-oriented check
+waves through.
+
+#### The write is verified before it is kept
+
+The JSON view the plan is computed over **resolves YAML aliases**, and the
+engine that applies the plan does not: an edit aimed through an alias node is
+accepted and then does nothing. So after the merged document is staged, the
+plan is **re-computed against what was actually written**, and **a merge that
+did not land is a failure, not a success** — if the fragment is already in
+the file there is by construction nothing left to plan, so a non-empty second
+plan means the write did not take.
+
+That is a verify-the-write step rather than a fix for aliases specifically,
+and it is deliberately the broader one: the three shapes that reach it
+(`repos: *lst`, `repos: [*blk]`, and one element's `hooks: *h`) all come from
+the audited repository's own file rather than from any fragment, so no care
+in `assets/` prevents them, and the next engine quirk of the same kind will
+be caught by the same check. The diagnostic names the alias as the usual
+cause and tells the operator to resolve it by hand.
 
 ### `command`
 

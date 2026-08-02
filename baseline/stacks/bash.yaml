@@ -232,6 +232,12 @@ rules:
   # lint-bash.sh over every changed file, so shfmt is handed a Markdown file
   # and the commit fails for a reason that has nothing to do with shell.
   #
+  # `tostring` on `entry`, and it is not defensiveness: yq's test() errors on
+  # a non-string, the command substitution comes back empty, and the rule
+  # reports NEITHER pass nor fail — a `required` rule that silently abstains.
+  # A config with `entry: true` is invalid pre-commit, but the engine must
+  # answer for it rather than vanish.
+  #
   # `entry` is matched with test() rather than compared for equality, for the
   # same reason: `bash scripts/ci/lint-bash.sh` is a legitimate entry. The
   # match is ANCHORED to the start of the string, the same way bash.ci-job
@@ -248,7 +254,7 @@ rules:
       path: .pre-commit-config.yaml
       query: >-
         [.repos[] | .hooks[]?
-        | select((.entry // "")
+        | select(((.entry // "") | tostring)
           | test("^ *(sudo +)?((ba)?sh +)?(\./)?scripts/ci/lint-bash\.sh( |$)"))
         | select((.files // "") != "")] | length > 0
       expect: "true"

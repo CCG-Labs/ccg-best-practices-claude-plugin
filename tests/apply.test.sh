@@ -205,7 +205,8 @@ printf '# managed by ccg\nrepos:\n  - repo: existing\n    hooks:\n      - id: x\
   >"$WORK/append/.pre-commit-config.yaml"
 chmod 644 "$WORK/append/.pre-commit-config.yaml"
 rule='{"id":"t","remedy":{"type":"merge_asset","src":"core/precommit-fragment-new.yaml",
-  "dest":".pre-commit-config.yaml","strategy":"append_unique","path":".repos","key":"repo"}}'
+  "dest":".pre-commit-config.yaml","strategy":"append_unique","path":".repos","key":"repo",
+  "subkeys":{"hooks":"id"}}}'
 apply_remedy "$rule" "$WORK/append" "$ASSETS" 0 >/dev/null
 assert_eq "append_unique appends a genuinely new entry" "2" \
   "$(yq '.repos | length' "$WORK/append/.pre-commit-config.yaml")"
@@ -468,6 +469,138 @@ assert_exit_code "a fragment with two elements sharing a key returns non-zero" 1
   apply_remedy "$dupkey_rule" "$WORK/dupkey" "$ASSETS" 0
 assert_exit_code "...and leaves the target byte-for-byte unchanged" 0 \
   cmp "$WORK/dupkey/orig" "$WORK/dupkey/.pre-commit-config.yaml"
+# The DIAGNOSTIC, because the exit status alone does not discriminate:
+# deleting this guard entirely still fails the remedy, via the verify-the-
+# write step further down, and reports a merge that did not take. Only the
+# message says the fragment is the thing that is wrong.
+dupkey_err="$(apply_remedy "$dupkey_rule" "$WORK/dupkey" "$ASSETS" 0 2>&1 >/dev/null || true)"
+assert_contains "...and blames the fragment rather than the write" \
+  "$dupkey_err" "the fragment gives two elements"
+
+# AN ALIAS ANYWHERE IN THE MERGE PATH. The plan is computed over a JSON view,
+# and `yq -o=json` RESOLVES aliases, so the planner saw ordinary content and
+# emitted a perfectly valid op — which yq then applied through the alias node
+# and silently discarded. The remedy printed "merged", exited 0, left the file
+# untouched, and the rule stayed red.
+#
+# Three shapes, because they fail at three different points: the whole array
+# is an alias, one element of it is, and one element's nested array is. The
+# last is the plausible one — two `repo:` blocks sharing a hook list. None of
+# them comes from a fragment; they come from the user's target, so no care in
+# assets/ prevents any of them.
+#
+# Each is measured for its exit status AND for the target being untouched: a
+# no-op that reports failure is correct, a no-op that reports success is the
+# bug, and a partial write would be worse than either.
+alias_target() {
+  local dir="$WORK/alias-$1"
+  mkdir -p "$dir"
+  cat >"$dir/.pre-commit-config.yaml"
+  cp "$dir/.pre-commit-config.yaml" "$dir/orig"
+  printf '%s' "$dir"
+}
+alias_whole="$(
+  alias_target whole <<'YAML'
+shared: &shared
+  - repo: local
+    hooks:
+      - id: house-style
+repos: *shared
+YAML
+)"
+alias_element="$(
+  alias_target element <<'YAML'
+blk: &blk
+  repo: local
+  hooks:
+    - id: house-style
+repos:
+  - *blk
+YAML
+)"
+alias_nested="$(
+  alias_target nested <<'YAML'
+h: &h
+  - id: house-style
+repos:
+  - repo: local
+    hooks: *h
+YAML
+)"
+for alias_case in "whole:$alias_whole" "element:$alias_element" "nested:$alias_nested"; do
+  alias_dir="${alias_case#*:}"
+  assert_exit_code "an alias at the merge path (${alias_case%%:*}) returns non-zero" 1 \
+    apply_remedy "$collide_rule" "$alias_dir" "$ASSETS" 0
+  assert_exit_code "...and leaves the ${alias_case%%:*} target byte-for-byte unchanged" 0 \
+    cmp "$alias_dir/orig" "$alias_dir/.pre-commit-config.yaml"
+  assert_eq "...and leaves no stray .ccg-merge temp file behind it" "0" \
+    "$(find "$alias_dir" -maxdepth 1 -name '.ccg-merge.*' | wc -l)"
+done
+alias_err="$(apply_remedy "$collide_rule" "$alias_nested" "$ASSETS" 0 2>&1 >/dev/null || true)"
+assert_contains "...and says the merge did not take rather than blaming the parser" \
+  "$alias_err" "the merge did not take"
+
+# An array of mappings the FRAGMENT introduces needs its identity declared
+# too, and this is the case that used to be green on run one and red on run
+# two. The target's element has no `hooks` at all, so mergearr never walks
+# that array against anything; the whole thing is copied across by a set op.
+# An author who only ever tested against a bare target shipped a rule that
+# failed on every repository the remedy had already run on.
+mkdir -p "$WORK/newarray"
+printf 'repos:\n  - repo: local\n' >"$WORK/newarray/.pre-commit-config.yaml"
+cp "$WORK/newarray/.pre-commit-config.yaml" "$WORK/newarray/orig"
+assert_exit_code "an array of mappings the fragment introduces is refused on the FIRST run" 1 \
+  apply_remedy "$nosub_rule" "$WORK/newarray" "$ASSETS" 0
+assert_exit_code "...and leaves the target byte-for-byte unchanged" 0 \
+  cmp "$WORK/newarray/orig" "$WORK/newarray/.pre-commit-config.yaml"
+
+# ...and the same for an element appended wholesale into an array the target
+# does have, which is the other op that copies fragment structure across
+# without walking it.
+mkdir -p "$WORK/newelem"
+printf 'repos:\n  - repo: someone-else\n' >"$WORK/newelem/.pre-commit-config.yaml"
+cp "$WORK/newelem/.pre-commit-config.yaml" "$WORK/newelem/orig"
+assert_exit_code "an appended element's own array of mappings is refused too" 1 \
+  apply_remedy "$nosub_rule" "$WORK/newelem" "$ASSETS" 0
+assert_exit_code "...and leaves that target byte-for-byte unchanged" 0 \
+  cmp "$WORK/newelem/orig" "$WORK/newelem/.pre-commit-config.yaml"
+
+# Two field names a line-oriented whitelist could not see. Neither could
+# smuggle anything past the engine — every line still had to match — but
+# SCHEMA.md says a key that does not match is refused, and for these two it
+# was not.
+unaddressable() { # <fragment src>
+  local dir="$WORK/field-$2"
+  mkdir -p "$dir"
+  printf 'repos:\n  - repo: local\n' >"$dir/.pre-commit-config.yaml"
+  {
+    apply_remedy "{\"id\":\"t\",\"remedy\":{\"type\":\"merge_asset\",\"src\":\"$1\",
+      \"dest\":\".pre-commit-config.yaml\",\"strategy\":\"append_unique\",
+      \"path\":\".repos\",\"key\":\"repo\"}}" "$dir" "$ASSETS" 0 >/dev/null
+  } 2>&1 || true
+}
+assert_contains "a field name with an embedded newline is refused" \
+  "$(unaddressable core/newline-field-fragment.yaml newline)" "cannot address"
+assert_contains "a field name that is the empty string is refused" \
+  "$(unaddressable core/empty-field-fragment.yaml empty)" "cannot address"
+
+# append_unique reads one array and nothing else, so a fragment carrying a
+# sibling key had that key dropped and the remedy reported success. pre-commit
+# really does have top-level `ci:` and `default_language_version:`, so this is
+# the shape a stack author writes by accident.
+mkdir -p "$WORK/extrakeys"
+printf 'repos:\n  - repo: someone-else\n' >"$WORK/extrakeys/.pre-commit-config.yaml"
+cp "$WORK/extrakeys/.pre-commit-config.yaml" "$WORK/extrakeys/orig"
+extrakeys_rule='{"id":"t","remedy":{"type":"merge_asset",
+  "src":"core/extra-keys-fragment.yaml","dest":".pre-commit-config.yaml",
+  "strategy":"append_unique","path":".repos","key":"repo","subkeys":{"hooks":"id"}}}'
+assert_exit_code "a fragment with content outside path returns non-zero" 1 \
+  apply_remedy "$extrakeys_rule" "$WORK/extrakeys" "$ASSETS" 0
+assert_exit_code "...and leaves the target byte-for-byte unchanged" 0 \
+  cmp "$WORK/extrakeys/orig" "$WORK/extrakeys/.pre-commit-config.yaml"
+extrakeys_err="$(apply_remedy "$extrakeys_rule" "$WORK/extrakeys" "$ASSETS" 0 2>&1 >/dev/null || true)"
+assert_contains "...and names the keys it would have dropped" "$extrakeys_err" ".ci"
+assert_contains "...both of them" "$extrakeys_err" ".default_language_version"
 
 # A malformed YAML target must fail the same way a malformed JSON one does.
 # The deep_merge case has been pinned since plan 1; append_unique now reads

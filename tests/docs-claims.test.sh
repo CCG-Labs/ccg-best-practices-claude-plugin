@@ -1699,6 +1699,223 @@ claim baseline/SCHEMA.md 'checked against `[A-Za-z0-9_.-]+` first and the' \
   "1 same names-the-field" \
   "$hostile_rc $(cmp -s "$sm_hostile/orig" "$sm_hostile/.pre-commit-config.yaml" && echo same || echo differs) $(case "$hostile_err" in *"cannot address"*) echo names-the-field ;; *) echo "$hostile_err" ;; esac)"
 
+# The two keys a line-oriented whitelist could not see. Split on newlines,
+# `a\nb` reads as two ordinary names that both match; `""` is skipped
+# entirely by the emptiness guard a line reader needs. Neither could smuggle
+# anything past the engine, but the sentence above says a key that does not
+# match is refused, and for these two it was not.
+cat >"$schema_frags/nlkey.yaml" <<'YAML'
+repos:
+  - repo: local
+    "a\nb": 1
+YAML
+cat >"$schema_frags/emptykey.yaml" <<'YAML'
+repos:
+  - repo: local
+    "": 1
+YAML
+sm_badkey() { # <fragment basename>
+  local d="$WORK/schema-badkey-$1" rc=0
+  mkdir -p "$d"
+  printf 'repos:\n  - repo: local\n' >"$d/.pre-commit-config.yaml"
+  schema_merge "$d" "$(schema_rule "core/$1" .pre-commit-config.yaml '"key":"repo"')" || rc=$?
+  printf '%s' "$rc"
+}
+claim baseline/SCHEMA.md 'newline and a key that is the empty string, which a line-oriented check' \
+  "1 1" "$(sm_badkey nlkey.yaml) $(sm_badkey emptykey.yaml)"
+
+echo "Testing documented claims — the append_unique shapes that are refused"
+
+# THE ALIAS. `yq -o=json` resolves aliases and the engine that applies the
+# plan does not, so an edit aimed through an alias node was accepted, did
+# nothing, and reported success — exit 0 on a file the fragment never
+# reached. Three shapes, because they fail at three different points; the
+# third is the plausible one, two `repo:` blocks sharing a hook list. All
+# three come from the audited repository's own file, never from a fragment.
+sm_alias() { # <name>; target YAML on stdin
+  local d="$WORK/schema-alias-$1" rc=0
+  mkdir -p "$d"
+  cat >"$d/.pre-commit-config.yaml"
+  cp "$d/.pre-commit-config.yaml" "$d/orig"
+  schema_merge "$d" "$sm_yaml_rule" || rc=$?
+  printf '%s %s' "$rc" "$(cmp -s "$d/orig" "$d/.pre-commit-config.yaml" && echo same || echo differs)"
+}
+alias_whole="$(
+  sm_alias whole <<'YAML'
+shared: &shared
+  - repo: local
+    hooks:
+      - id: house-style
+repos: *shared
+YAML
+)"
+alias_element="$(
+  sm_alias element <<'YAML'
+blk: &blk
+  repo: local
+  hooks:
+    - id: house-style
+repos:
+  - *blk
+YAML
+)"
+alias_nested="$(
+  sm_alias nested <<'YAML'
+h: &h
+  - id: house-style
+repos:
+  - repo: local
+    hooks: *h
+YAML
+)"
+claim baseline/SCHEMA.md 'did not land is a failure, not a success**' \
+  "1 same 1 same 1 same" "$alias_whole $alias_element $alias_nested"
+
+# An array of mappings the FRAGMENT introduces. This is the shape that was
+# green on run one and red on run two: the target's element has no `hooks`,
+# so nothing walks that array against anything and it is copied across whole.
+sm_introduced="$WORK/schema-introduced"
+mkdir -p "$sm_introduced"
+printf 'repos:\n  - repo: local\n' >"$sm_introduced/.pre-commit-config.yaml"
+cp "$sm_introduced/.pre-commit-config.yaml" "$sm_introduced/orig"
+introduced_rc=0
+schema_merge "$sm_introduced" \
+  "$(schema_rule core/hooks.yaml .pre-commit-config.yaml '"key":"repo"')" || introduced_rc=$?
+claim baseline/SCHEMA.md '**The requirement covers arrays the fragment introduces, not only arrays both' \
+  "1 same" \
+  "$introduced_rc $(cmp -s "$sm_introduced/orig" "$sm_introduced/.pre-commit-config.yaml" && echo same || echo differs)"
+
+# A fragment that gives two of its own elements the same identity value.
+cat >"$schema_frags/dup.yaml" <<'YAML'
+repos:
+  - repo: local
+    hooks:
+      - id: one
+  - repo: local
+    hooks:
+      - id: two
+YAML
+sm_dup="$WORK/schema-dup"
+mkdir -p "$sm_dup"
+printf 'repos:\n  - repo: someone-else\n' >"$sm_dup/.pre-commit-config.yaml"
+cp "$sm_dup/.pre-commit-config.yaml" "$sm_dup/orig"
+dup_rc=0
+schema_merge "$sm_dup" "$(schema_rule core/dup.yaml .pre-commit-config.yaml "$KEYED_HOOKS")" ||
+  dup_rc=$?
+# The diagnostic is measured too: deleting this guard still fails the remedy,
+# through the verify-the-write step, so the exit status alone does not tell
+# the two apart.
+dup_err="$(
+  # shellcheck source=bin/lib/remedies.sh
+  source "$SCRIPT_DIR/../bin/lib/remedies.sh"
+  apply_remedy "$(schema_rule core/dup.yaml .pre-commit-config.yaml "$KEYED_HOOKS")" \
+    "$sm_dup" "$WORK/schema-frags" 0 2>&1 >/dev/null || true
+)"
+claim baseline/SCHEMA.md '- the fragment gives two elements of one array the same identity value, so' \
+  "1 same blames-the-fragment" \
+  "$dup_rc $(cmp -s "$sm_dup/orig" "$sm_dup/.pre-commit-config.yaml" && echo same || echo differs) $(case "$dup_err" in *"the fragment gives two elements"*) echo blames-the-fragment ;; *) echo "$dup_err" ;; esac)"
+
+# A fragment carrying content beside the array it is pointed at. Measured for
+# the exit status, the target being untouched, AND the diagnostic naming both
+# dropped keys — without the last, the claim would be satisfied by any
+# refusal at all.
+cat >"$schema_frags/outside.yaml" <<'YAML'
+ci:
+  autofix_prs: false
+default_language_version:
+  python: python3.12
+repos:
+  - repo: local
+    hooks:
+      - id: lint-cfn
+YAML
+sm_outside="$WORK/schema-outside"
+mkdir -p "$sm_outside"
+printf 'repos:\n  - repo: someone-else\n' >"$sm_outside/.pre-commit-config.yaml"
+cp "$sm_outside/.pre-commit-config.yaml" "$sm_outside/orig"
+outside_rc=0
+outside_rule="$(schema_rule core/outside.yaml .pre-commit-config.yaml "$KEYED_HOOKS")"
+schema_merge "$sm_outside" "$outside_rule" || outside_rc=$?
+outside_err="$(
+  # shellcheck source=bin/lib/remedies.sh
+  source "$SCRIPT_DIR/../bin/lib/remedies.sh"
+  apply_remedy "$outside_rule" "$sm_outside" "$WORK/schema-frags" 0 2>&1 >/dev/null || true
+)"
+claim baseline/SCHEMA.md '- **the fragment carries content outside `path`.**' \
+  "1 same .ci .default_language_version" \
+  "$outside_rc $(cmp -s "$sm_outside/orig" "$sm_outside/.pre-commit-config.yaml" && echo same || echo differs) $(case "$outside_err" in *".ci"*) echo .ci ;; *) echo missing ;; esac) $(case "$outside_err" in *".default_language_version"*) echo .default_language_version ;; *) echo missing ;; esac)"
+
+# `path` naming something that is not an array — in either document, which is
+# why both halves are measured.
+cat >"$schema_frags/notarray.yaml" <<'YAML'
+repos:
+  a: 1
+YAML
+sm_notarray_target="$WORK/schema-notarray-target"
+mkdir -p "$sm_notarray_target"
+printf 'repos:\n  a: 1\n' >"$sm_notarray_target/.pre-commit-config.yaml"
+nat_rc=0
+schema_merge "$sm_notarray_target" "$sm_yaml_rule" || nat_rc=$?
+sm_notarray_frag="$WORK/schema-notarray-frag"
+mkdir -p "$sm_notarray_frag"
+printf 'repos:\n  - repo: local\n' >"$sm_notarray_frag/.pre-commit-config.yaml"
+naf_rc=0
+schema_merge "$sm_notarray_frag" \
+  "$(schema_rule core/notarray.yaml .pre-commit-config.yaml "$KEYED_HOOKS")" || naf_rc=$?
+# The DIAGNOSTIC on both halves. Neither exit status discriminates on its
+# own: an object where an array belongs makes the plan program itself error
+# out, so the remedy fails whether or not this branch exists. Only the
+# message says which document is wrong, and which one it is.
+sm_err() { # <repo dir> <rule>
+  # shellcheck source=bin/lib/remedies.sh
+  source "$SCRIPT_DIR/../bin/lib/remedies.sh"
+  { apply_remedy "$2" "$1" "$WORK/schema-frags" 0 >/dev/null; } 2>&1 || true
+}
+nat_err="$(sm_err "$sm_notarray_target" "$sm_yaml_rule")"
+naf_err="$(sm_err "$sm_notarray_frag" \
+  "$(schema_rule core/notarray.yaml .pre-commit-config.yaml "$KEYED_HOOKS")")"
+claim baseline/SCHEMA.md '- `path` names something that is not an array, in either document;' \
+  "1 target-not-an-array 1 fragment-has-no-array" \
+  "$nat_rc $(case "$nat_err" in *"the target's .repos is not an array"*) echo target-not-an-array ;; *) echo "$nat_err" ;; esac) $naf_rc $(case "$naf_err" in *"the fragment has no array at .repos"*) echo fragment-has-no-array ;; *) echo "$naf_err" ;; esac)"
+
+# A target that exists but is empty. It reads as a document of `null`, and
+# `select(fi == 0)` over an empty file yields nothing at all, so the engine
+# would have written an empty file over it and called that a merge.
+sm_empty="$WORK/schema-empty"
+mkdir -p "$sm_empty"
+: >"$sm_empty/.pre-commit-config.yaml"
+empty_rc=0
+schema_merge "$sm_empty" "$sm_yaml_rule" || empty_rc=$?
+# The diagnostic again, and for the same reason: without this guard the
+# verify-the-write step catches the empty write anyway, so the exit status
+# says nothing about whether the engine understood what was wrong.
+empty_err="$(sm_err "$sm_empty" "$sm_yaml_rule")"
+claim baseline/SCHEMA.md '- the target file exists but is empty, which reads as a document of `null`' \
+  "1 0 names-the-empty-target" \
+  "$empty_rc $(wc -c <"$sm_empty/.pre-commit-config.yaml") $(case "$empty_err" in *".pre-commit-config.yaml is empty"*) echo names-the-empty-target ;; *) echo "$empty_err" ;; esac)"
+
+# The two rows of the merge table nothing measured yet: a field the target's
+# element does not have, and a mapping both documents have. The element's key
+# list is read in order, so one expectation pins that `added` arrived, that
+# `nullfield` did NOT, and that neither displaced what was already there.
+cat >"$schema_frags/fields.yaml" <<'YAML'
+repos:
+  - repo: local
+    added: from the fragment
+    nullfield: null
+    meta:
+      b: 2
+YAML
+sm_fields="$WORK/schema-fields"
+mkdir -p "$sm_fields"
+printf 'repos:\n  - repo: local\n    meta:\n      a: 1\n' >"$sm_fields/.pre-commit-config.yaml"
+schema_merge "$sm_fields" "$(schema_rule core/fields.yaml .pre-commit-config.yaml '"key":"repo"')"
+claim baseline/SCHEMA.md '| does not have the field | the fragment'"'"'s value is added, unless it is `null` |' \
+  "repo,meta,added" \
+  "$(yq -r '[.repos[0] | keys[]] | join(",")' "$sm_fields/.pre-commit-config.yaml")"
+claim baseline/SCHEMA.md '| has a mapping, and so does the fragment | recursed into, field by field |' \
+  "a,b" "$(yq -r '[.repos[0].meta | keys[]] | sort | join(",")' "$sm_fields/.pre-commit-config.yaml")"
+
 # No bash rule reaches the network, which is the whole of the "these do not
 # contradict each other" argument about branch protection.
 claim references/bash.md '**These do not contradict each other**' \
@@ -1809,7 +2026,7 @@ assert_eq "every guardable document has at least one registered claim" "" \
 # edit with a number attached, which a reviewer sees. Bump it when you add a
 # claim; if you are bumping it downward, say in the commit message why the
 # claim stopped being measurable.
-readonly REGISTERED_CLAIMS=96
+readonly REGISTERED_CLAIMS=105
 assert_eq "this file registers $REGISTERED_CLAIMS documented claims (bump this when you add one)" \
   "$REGISTERED_CLAIMS" "$(grep -cE "$CLAIM_RE" "$SELF")"
 

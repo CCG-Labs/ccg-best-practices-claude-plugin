@@ -1,0 +1,11 @@
+# Content beside the array append_unique is pointed at. pre-commit really
+# does have top-level `ci:` and `default_language_version:` keys, so this is
+# the shape a stack author writes by accident.
+ci:
+  autofix_prs: false
+default_language_version:
+  python: python3.12
+repos:
+  - repo: local
+    hooks:
+      - id: lint-cfn
