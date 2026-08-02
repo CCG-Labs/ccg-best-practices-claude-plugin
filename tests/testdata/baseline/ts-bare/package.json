@@ -1,0 +1,5 @@
+{
+  "name": "@ccg-labs/ts-bare",
+  "version": "0.0.0",
+  "description": "Triggers typescript detection and satisfies as little as a package.json can. Scoped on purpose, so ts.publish-access has something to fail on."
+}

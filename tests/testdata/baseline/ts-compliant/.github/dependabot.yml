@@ -1,0 +1,22 @@
+# Core's two ecosystems plus the one baseline/stacks/typescript.yaml merges
+# in. Hand-written rather than copied out of the merge, so the merge has
+# something independent to be compared against.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: pre-commit
+    directory: "/"
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: npm
+    directory: "/"
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 5

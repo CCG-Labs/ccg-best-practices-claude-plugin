@@ -565,7 +565,17 @@ claim baseline/SCHEMA.md 'detail: "exit 1, want 0: "' \
 #               that manifest, and the coverage assertion below said so by
 #               name on the commit that added the manifest.
 #
-# Those seven reach every `command` rule that can produce a verdict in an
+#   ts-commands a repo detect_stacks reports as `typescript`, carrying a
+#               tsconfig.json that sets neither option, no lint or format
+#               config, no workflow, and — this is the part no other fixture
+#               in this file has — a GitHub origin whose slug disagrees with
+#               package.json. baseline/stacks/typescript.yaml has six
+#               `command` rules and ts.repository-url is the only rule in any
+#               manifest that needs a remote AND is not gated on
+#               `online: true`, so it reaches a verdict here and nowhere else
+#               offline.
+#
+# Those eight reach every `command` rule that can produce a verdict in an
 # offline suite. The remaining three are the branch rules, gated on
 # `online: true`, and the coverage assertion below derives its expectation
 # from EVERY manifest rather than listing them, so a new `command` rule that
@@ -591,10 +601,18 @@ bare_detail_gitonly="$WORK/bare-detail-gitonly"
 mkdir -p "$bare_detail_gitonly"
 git -C "$bare_detail_gitonly" init -q
 
+bare_detail_ts="$WORK/bare-detail-ts"
+mkdir -p "$bare_detail_ts"
+git -C "$bare_detail_ts" init -q
+git -C "$bare_detail_ts" remote add origin "git@github.com:ccg/bare-detail-ts.git"
+printf '{"name": "x", "repository": {"url": "https://github.com/ccg/some-other-repo"}}\n' \
+  >"$bare_detail_ts/package.json"
+printf '{"compilerOptions": {"target": "es2022"}}\n' >"$bare_detail_ts/tsconfig.json"
+
 bare_detail_reached=""
 for fixture in "$DATA/bad-ci" "$DATA/bare" "$DATA/ci-tests-only" \
   "$bare_detail_scaffolded" "$bare_detail_gitonly" "$bare_detail_bash" \
-  "$DATA/cfn-bare"; do
+  "$DATA/cfn-bare" "$bare_detail_ts"; do
   bare_detail_report="$(cached_audit "$fixture")"
   assert_eq "no shipped rule reports a bare '$BARE_DETAIL' on the $(basename "$fixture") fixture" "" \
     "$(jq -r --arg d "$BARE_DETAIL" \
@@ -614,7 +632,7 @@ yq -r '.rules[] | select(.check.type == "command" and .applies_when.online != tr
   "${MANIFESTS[@]}" | grep -v '^---$' | sort >"$OFFLINE_COMMAND_IDS"
 bare_detail_covered="$(printf '%s' "$bare_detail_reached" | sort -u |
   grep -Fxf "$OFFLINE_COMMAND_IDS" | tr '\n' ' ')" || true
-assert_eq "every command rule that can fail offline is driven to a fail by one of those seven fixtures" \
+assert_eq "every command rule that can fail offline is driven to a fail by one of those eight fixtures" \
   "$(tr '\n' ' ' <"$OFFLINE_COMMAND_IDS")" "$bare_detail_covered"
 
 echo "Testing documented claims — the resting state after one ccg-apply"
@@ -1933,6 +1951,131 @@ claim references/cloudformation.md '`SKIP=lint-bash,lint-cfn pre-commit run --al
 assert_eq "[references/cloudformation.md] ...and the SKIP guard now walks two stack fragments" "2" \
   "$(find "$ASSETS" -maxdepth 2 -name precommit-fragment.yaml | wc -l)"
 
+echo "Testing documented claims — the typescript stack"
+
+# Every sentence below is one references/typescript.md states about behaviour.
+# The stack's own fixture assertions live in tests/baseline-typescript.test.sh;
+# what is registered here is the PROSE.
+readonly TS_MANIFEST="$BASELINE/stacks/typescript.yaml"
+
+# A typescript repo built at run time: one root package.json, no *.sh and no
+# *.py, so no other stack's manifest is loaded and no other stack's rule can
+# be the thing a claim below is measuring.
+ts_claim_repo() { # <name> <package.json body> → dir
+  local dir="$WORK/tsclaim-$1"
+  mkdir -p "$dir"
+  printf '%s\n' "$2" >"$dir/package.json"
+  printf '%s' "$dir"
+}
+ts_rc() { # <cmd...> → its exit status
+  local rc=0
+  "$@" >/dev/null 2>&1 || rc=$?
+  printf '%s' "$rc"
+}
+
+# THE MEASUREMENT THE TWO tsconfig RULES EXIST FOR. A tsc --init tsconfig is
+# JSONC, both engines the file_matches path could use refuse it outright, and
+# the engine turns a failed query into a fail — so a `query` rule would report
+# red on a repository whose file says "strict": true. All four numbers in one
+# expectation: the two refusals are what makes the two passes meaningful.
+ts_jsonc="$(ts_claim_repo jsonc '{"name": "x"}')"
+cat >"$ts_jsonc/tsconfig.json" <<'JSONC'
+{
+  "compilerOptions": {
+    /* Language and Environment */
+    "target": "es2022",   // set the language version
+    "strict": true,
+    "declarationMap": true,
+  }
+}
+JSONC
+claim references/typescript.md '`_ccg_check_file_matches` turns a failed query into the literal detail' \
+  "5 1 pass pass" \
+  "$(ts_rc jq -r '.compilerOptions.strict' "$ts_jsonc/tsconfig.json") $(ts_rc yq -r '.compilerOptions.strict' "$ts_jsonc/tsconfig.json") $(status_of "$ts_jsonc" ts.strict) $(status_of "$ts_jsonc" ts.declaration-map)"
+
+# The duplicated reader. `${cmd%%<marker>*}` yields the WHOLE cmd when the
+# marker is absent, so deleting the marker from one rule makes the two
+# prefixes differ rather than both collapse to nothing.
+ts_reader_of() {
+  local cmd
+  cmd="$(id="$1" yq -r '.rules[] | select(.id == strenv(id)) | .check.cmd' "$TS_MANIFEST")"
+  printf '%s' "${cmd%%# --- end of the shared tsconfig reader*}"
+}
+ts_reader_a="$(ts_reader_of ts.strict)"
+ts_reader_b="$(ts_reader_of ts.declaration-map)"
+claim references/typescript.md '**The two copies are identical, and something enforces that.**' \
+  "identical 2" \
+  "$([ "$ts_reader_a" = "$ts_reader_b" ] && echo identical || echo differs) $(yq -r '[.rules[] | select((.check.cmd // "") | test("end of the shared tsconfig reader"))] | length' "$TS_MANIFEST")"
+# ...and there is a reader there to compare. Two empty strings are identical.
+assert_eq "[references/typescript.md] ...and the shared prefix is a real reader" "yes" \
+  "$([ "${#ts_reader_a}" -gt 400 ] && echo yes || echo no)"
+
+# ONE ccg-apply PASS, unlike the CloudFormation stack, because no asset here
+# is shell — and the one thing the first pass does NOT finish, measured end to
+# end rather than argued.
+ts_scaffold="$(ts_claim_repo scaffold '{"name": "@ccg-labs/scaffold", "version": "0.0.0"}')"
+"$APPLY" --repo "$ts_scaffold" --baseline "$BASELINE" --assets "$ASSETS" \
+  --offline >/dev/null 2>&1 || true
+cache_reset
+ts_after_one="$(cached_audit "$ts_scaffold" |
+  jq -r '"\(.stacks | join(",")) \(.results[] | select(.id == "ts.dependabot") | .status)"')"
+"$APPLY" --repo "$ts_scaffold" --baseline "$BASELINE" --assets "$ASSETS" \
+  --offline >/dev/null 2>&1 || true
+cache_reset
+claim references/typescript.md '**Nothing in `assets/typescript/` is a shell script**' \
+  "0 typescript" \
+  "$(find "$ASSETS/typescript" -name '*.sh' | grep -c . || true) $(cached_audit "$ts_scaffold" | jq -r '.stacks | join(",")')"
+claim references/typescript.md 'the `npm` ecosystem lands on the *second*' \
+  "typescript fail pass" \
+  "$ts_after_one $(status_of "$ts_scaffold" ts.dependabot)"
+
+# The required rule one pass cannot clear, and the honest reason attached to
+# it. Both halves, because "one required failure remains" is only acceptable
+# while it advertises that nothing can apply it unattended.
+claim references/typescript.md 'One pass clears every `required` TypeScript rule except **`ts.test-runner`**,' \
+  "ts.test-runner manual false" \
+  "$(cached_audit "$ts_scaffold" | jq -r '[.results[] | select(.stack == "typescript" and .severity == "required" and .status == "fail") | .id] | join(", ")') $(cached_audit "$ts_scaffold" | jq -r '.results[] | select(.id == "ts.test-runner") | "\(.remedy.type) \(.remedy_available)"')"
+
+ts_no_exports="$(ts_claim_repo noexports '{"name": "x", "main": "./dist/index.js"}')"
+ts_str_exports="$(ts_claim_repo strexports '{"name": "x", "exports": "./dist/index.js"}')"
+claim references/typescript.md 'A package with no `exports` map **passes**' \
+  "pass fail" \
+  "$(status_of "$ts_no_exports" ts.exports-package-json) $(status_of "$ts_str_exports" ts.exports-package-json)"
+claim references/typescript.md 'It **skips** rather than guessing whenever `origin` is not a GitHub remote' \
+  "skip" "$(status_of "$ts_no_exports" ts.repository-url)"
+claim references/typescript.md '| `ts.exports-package-json` | `required` | if `exports` is defined, it lists `./package.json` |' \
+  "required" "$(severity_of ts.exports-package-json)"
+
+# The boundary after `test`, from the other side: `npm t` is two characters
+# away and is not accepted. Both directions in one expectation, or the fail
+# could be coming from the workflow rather than from the matcher.
+ts_ci_repo() { # <name> <run line> → dir
+  local dir
+  dir="$(ts_claim_repo "ci-$1" '{"name": "x"}')"
+  mkdir -p "$dir/.github/workflows"
+  {
+    printf 'name: CI\non:\n  push:\n  pull_request:\n'
+    printf 'permissions:\n  contents: read\njobs:\n  t:\n'
+    printf '    runs-on: ubuntu-latest\n    steps:\n      - run: %s\n' "$2"
+  } >"$dir/.github/workflows/ci.yml"
+  printf '%s' "$dir"
+}
+claim references/typescript.md '`npm t`, the alias, is not accepted.' \
+  "fail pass" \
+  "$(status_of "$(ts_ci_repo alias 'npm t')" ts.ci-runs-tests) $(status_of "$(ts_ci_repo full 'npm test')" ts.ci-runs-tests)"
+
+# The library gate, both halves: four queries that begin with the test, and
+# five rules that are all recommended because of what it cannot decide.
+claim references/typescript.md '**Each of those five rules asks `private: true` first, and each is' \
+  "4 recommended recommended recommended recommended recommended" \
+  "$(yq -r '[.rules[] | select((.check.query // "") | test("^\\(\\.private == true\\) or"))] | length' "$TS_MANIFEST") $(severity_of ts.exports-field) $(severity_of ts.publish-access) $(severity_of ts.publish-provenance) $(severity_of ts.files-allowlist) $(severity_of ts.repository-url)"
+
+# No pre-commit composition point, so core's SKIP list gains nothing and the
+# completeness guard in the bash section still walks the same two fragments.
+claim references/typescript.md 'There is **no `assets/typescript/precommit-fragment.yaml`**' \
+  "no 2" \
+  "$([ -f "$ASSETS/typescript/precommit-fragment.yaml" ] && echo yes || echo no) $(find "$ASSETS" -maxdepth 2 -name precommit-fragment.yaml | wc -l)"
+
 echo "Testing documented claims — append_unique's merge into a matched element"
 
 # Fragments written here rather than under tests/testdata, so each claim's
@@ -2586,7 +2729,7 @@ assert_eq "every guardable document has at least one registered claim" "" \
 # edit with a number attached, which a reviewer sees. Bump it when you add a
 # claim; if you are bumping it downward, say in the commit message why the
 # claim stopped being measurable.
-readonly REGISTERED_CLAIMS=131
+readonly REGISTERED_CLAIMS=142
 assert_eq "this file registers $REGISTERED_CLAIMS documented claims (bump this when you add one)" \
   "$REGISTERED_CLAIMS" "$(grep -cE "$CLAIM_RE" "$SELF")"
 

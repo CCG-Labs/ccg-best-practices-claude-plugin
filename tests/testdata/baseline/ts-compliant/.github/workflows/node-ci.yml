@@ -1,0 +1,75 @@
+# Installs the project's dependencies and runs its test script on every push
+# and every pull request. Scaffolded by ts.ci-runs-tests.
+#
+# NOT named ci.yml, and the reason is copy_asset's contract rather than taste:
+# a remedy never overwrites an existing file, so a repository that already has
+# .github/workflows/ci.yml would get `skip ci.yml (already exists)` and stay
+# red on a `required` rule with no indication why. `ci.yml` is the commonest
+# workflow filename there is. Not baseline.yml either — that name belongs to
+# the core baseline's own workflow.
+#
+# This file is evaluated by four `required` core rules the moment it lands
+# (quality.ci-workflow, quality.ci-permissions, quality.actions-sha-pinned,
+# quality.no-static-aws-keys), so both triggers are present, `permissions:` is
+# declared and scoped, every `uses:` is a full commit SHA with the tag in a
+# trailing comment, and no static AWS credential is named.
+#
+# Neither trigger carries a branch filter, on purpose: `branches: [main]` is
+# silently inert on a repository whose default branch is not main.
+#
+# IT ASSUMES npm AND A COMMITTED package-lock.json. `cache: npm` and `npm ci`
+# both fail outright without a lockfile, and neither speaks pnpm or yarn. A
+# repository on another package manager edits the three run lines;
+# ts.ci-runs-tests accepts the pnpm, yarn and bun spellings of the test script
+# as well as npm's, so an edited copy still satisfies the rule that scaffolded
+# it. See references/typescript.md.
+name: Node CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "20"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      # `--if-present` on both, because this baseline does not require either
+      # script to exist: ts.test-runner requires `test` and nothing else. A
+      # bare `npm run typecheck` in a repository without that script exits 1
+      # with "Missing script", which is a red pipeline about the scaffold
+      # rather than about the code.
+      - name: Type check
+        run: npm run --if-present typecheck
+
+      - name: Lint
+        run: npm run --if-present lint
+
+      # No --if-present here. ts.test-runner makes the `test` script
+      # `required`, so a repository reaching this step without one has a
+      # finding to fix, and a silently skipped test step is the failure this
+      # whole stack exists to prevent.
+      - name: Test
+        run: npm test
+
+      # Last, and it WILL go red on a day nobody touched this repository —
+      # that is what it is for. It is not the same trade-off as an unpinned
+      # linter, which changes its own verdicts: this reports a newly disclosed
+      # advisory against a dependency this repository actually ships, and the
+      # correct response is to bump it. `high` rather than `moderate` because
+      # a gate that fires constantly is a gate people learn to delete.
+      - name: Audit dependencies
+        run: npm audit --audit-level=high

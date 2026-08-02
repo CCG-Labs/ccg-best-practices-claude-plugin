@@ -1,0 +1,794 @@
+# CCG Labs baseline — rules loaded only when detect_stacks reports
+# `typescript`, i.e. when the repository has a `package.json` at its root.
+#
+# See references/typescript.md for the compliance bar these fifteen rules
+# encode, the residuals each one has, and why the severities fall where they
+# do.
+#
+# THE SEVERITY SPLIT is the house rule the bash stack paid eight commits for:
+# severity follows decidability, not importance.
+#
+#   required     ts.tsconfig              a file exists
+#                ts.strict                one boolean out of tsconfig.json
+#                ts.eslint-config         one of six filenames exists
+#                ts.test-runner           two fields, read out of JSON by jq
+#                ts.ci-runs-tests         see its own note: the decidable half
+#                ts.exports-package-json  one key of one object, and the rule
+#                                         is vacuous unless `exports` is there
+#
+#   recommended  everything else. Six of them are meaningless for a package
+#                that is never published, and `applies_when` has no "is a
+#                library" predicate — see the block below.
+#
+# THE LIBRARY-ONLY RULES, and the gate that is used instead of an engine
+# change. `exports`, `publishConfig.access`, `publishConfig.provenance`,
+# `files`, and `repository.url` say nothing about an application that is never
+# published to a registry. There is no `applies_when` predicate for that and
+# adding one is out of scope, so each of those five rules asks
+# `private: true` first — four of them as the first clause of a `query`, and
+# ts.repository-url (a `command` check, because it needs {owner_repo}) in its
+# first three lines.
+#
+# `private: true` is used because it is a FACT the package states about
+# itself rather than a guess: npm refuses to publish a package carrying it.
+# The residual is in the fail direction and it is deliberate — an application
+# that omits `private` collects five `recommended` findings, and the first of
+# them is the one worth acting on, because a package with no `private: true`
+# is one `npm publish` away from being on the registry. Nothing here is
+# `required`, so the cost is five lines in a report.
+#
+# ts.exports-package-json is NOT gated that way, and the difference is the
+# point of the rule: `ERR_PACKAGE_PATH_NOT_EXPORTED` is thrown by anything
+# resolving a subpath, including the repository's own monorepo tooling, so it
+# bites a private package exactly as hard.
+#
+# NOTHING HERE READS THE NETWORK. Every check is file_exists, file_matches or
+# command, no command shells out to `gh` or a package manager, and
+# ts.repository-url gets the slug it compares against from the engine's
+# `{owner_repo}` rather than deriving one itself.
+#
+# NOTHING HERE SCAFFOLDS SHELL either, unlike the CloudFormation stack: no
+# asset in assets/typescript/ is a *.sh file, so applying this stack does not
+# turn the repository into a Bash repository and one `ccg-apply` pass is the
+# honest headline. tests/baseline-typescript.test.sh asserts that.
+version: 1
+rules:
+  - id: ts.tsconfig
+    category: quality
+    severity: required
+    check:
+      type: file_exists
+      path: tsconfig.json
+    remedy:
+      type: copy_asset
+      src: typescript/tsconfig.json
+      dest: tsconfig.json
+    rationale: >-
+      Without a tsconfig.json there is no declaration of what this code is
+      compiled as: `tsc` falls back to its own defaults, every editor guesses
+      a different target and module system, and the first symptom is usually a
+      contributor's IDE reporting errors CI does not, or the reverse. The two
+      rules that follow are about individual options, and neither has anywhere
+      to look until this file exists.
+
+  # A `command` check over a *.json target, which is the one shape this stack
+  # was told to avoid — so the exception is measured rather than argued.
+  #
+  # THE ENGINE READS A *.json PATH WITH jq, AND A tsconfig.json IS NOT JSON.
+  # TypeScript accepts JSONC there: `//` and `/* */` comments and trailing
+  # commas. `tsc --init` emits a file full of them, so this is the commonest
+  # shape a real repository has. Measured with jq 1.8.1 and yq v4.53.3 against
+  # a `tsc --init` file: jq exits 5 with `Invalid numeric literal`, yq exits 1
+  # with `invalid character / as token`. A `file_matches` `query` would
+  # therefore report `<query error>` and FAIL — at `required` severity, on a
+  # repository whose tsconfig.json says `"strict": true` in as many words.
+  # That is the same fail-closed shape as an unquoted `expect: false`, and it
+  # is why this rule and ts.declaration-map are the exceptions.
+  #
+  # THE READER IS jq FIRST AND THE STRIPPER ONLY AS A FALLBACK, so an ordinary
+  # JSON tsconfig is parsed by jq exactly and nothing approximate is involved.
+  # The awk is a character scanner rather than a regex: it tracks string state
+  # and backslash escapes, so `"url": "https://x/y//z"` and
+  # `"s": "/* not a comment */"` survive it intact. The trailing-comma pass
+  # afterwards is a regex and could in principle alter a comma inside a
+  # string, which is harmless here because every value these two rules read is
+  # a boolean.
+  #
+  # THE SHARED PREFIX IS DUPLICATED VERBATIM in ts.declaration-map, down to
+  # the marker line, and tests/docs-claims.test.sh asserts there is exactly
+  # ONE distinct copy. A manifest has no way to share a function between two
+  # checks, and two readers that drift apart would answer differently about
+  # the same file.
+  #
+  # `applies_when: {path_exists: tsconfig.json}` rather than a shell guard,
+  # per baseline/SCHEMA.md: a `command` check whose target is missing does not
+  # fail cleanly, and ts.tsconfig is the rule that reports the missing file.
+  # One problem, one finding.
+  #
+  # WHAT IT DOES NOT DO IS FOLLOW `extends`. A tsconfig that inherits strict
+  # from a base config reads as red here, and the detail says so and names the
+  # base. Following the chain only looks cheap: `extends` may be a relative
+  # path, a bare package specifier needing node module resolution against an
+  # installed tree this audit must not require, or an array of either, and an
+  # implementation that resolved some of those and not others would pass and
+  # fail repositories for reasons that look arbitrary. The assertion this rule
+  # makes is the one its name makes: strict is on in the file a reader opens.
+  - id: ts.strict
+    category: quality
+    severity: required
+    applies_when: {path_exists: tsconfig.json}
+    check:
+      type: command
+      cmd: |
+        strip='
+          BEGIN { blk = 0 }
+          {
+            line = $0; out = ""; i = 1; n = length(line); str = 0
+            while (i <= n) {
+              c = substr(line, i, 1); d = substr(line, i, 2)
+              if (blk) { if (d == "*/") { blk = 0; i += 2 } else { i++ } ; continue }
+              if (str) {
+                if (c == "\\") { out = out substr(line, i, 2); i += 2; continue }
+                if (c == "\"") { str = 0 }
+                out = out c; i++; continue
+              }
+              if (c == "\"") { str = 1; out = out c; i++; continue }
+              if (d == "//") { break }
+              if (d == "/*") { blk = 1; i += 2; continue }
+              out = out c; i++
+            }
+            print out
+          }'
+        doc="$(jq -c '.' tsconfig.json 2>/dev/null)" || doc=""
+        if [ -z "$doc" ]; then
+          doc="$(awk "$strip" tsconfig.json | tr '\n' ' ' |
+            sed 's/,\([[:space:]]*[]}]\)/\1/g' | jq -c '.' 2>/dev/null)" || doc=""
+        fi
+        if [ -z "$doc" ]; then
+          echo "tsconfig.json cannot be read as JSON or as JSONC, so no compiler option in it can be checked."
+          exit 1
+        fi
+        inherits="$(jq -r '(.extends // null)
+          | if type == "string" then . elif type == "array" then join(", ") else "" end' <<<"$doc")"
+        # --- end of the shared tsconfig reader; keep both copies identical ---
+        strict="$(jq -r '((.compilerOptions // {})
+          | if (type == "object") and has("strict") then .strict else null end) | tojson' <<<"$doc")"
+        if [ "$strict" = "true" ]; then exit 0; fi
+        if [ "$strict" = "false" ]; then
+          echo "tsconfig.json sets compilerOptions.strict to false, so null checks and implicit any are off for the whole project."
+          exit 1
+        fi
+        if [ -n "$inherits" ]; then
+          echo "tsconfig.json does not set compilerOptions.strict; it extends \"$inherits\", which this rule does not read — set strict in this file."
+          exit 1
+        fi
+        echo "tsconfig.json does not set compilerOptions.strict, so TypeScript is checking far less than it looks like it is."
+        exit 1
+    remedy:
+      type: manual
+      text: >-
+        Add `"strict": true` to `compilerOptions` in tsconfig.json, then fix
+        what it reports. ccg-apply cannot: turning strict on in an existing
+        project is a code change, not a config change, and a remedy that
+        edited the file would leave the repository unbuildable with no
+        indication of why.
+    rationale: >-
+      Without `strict`, `strictNullChecks` and `noImplicitAny` are off, which
+      is most of what a type system is for — every value is silently nullable
+      and every un-annotated parameter is `any`, so the compiler agrees with
+      code that will throw at run time. It is also the option that gets
+      hardest to enable later: the error count grows with the codebase, and a
+      project that ships a year without it usually never turns it on.
+
+  # The same reader as ts.strict, verbatim, for the reason recorded there. The
+  # only difference is the six lines after the marker.
+  #
+  # `recommended`, and the rationale says when it does not apply: a package
+  # that emits no declarations — an application, a bundled entry point — gains
+  # nothing from a declaration map, because there is no consumer stepping into
+  # it. The check does not try to detect that; a repository in that position
+  # gets one line in a report.
+  - id: ts.declaration-map
+    category: quality
+    severity: recommended
+    applies_when: {path_exists: tsconfig.json}
+    check:
+      type: command
+      cmd: |
+        strip='
+          BEGIN { blk = 0 }
+          {
+            line = $0; out = ""; i = 1; n = length(line); str = 0
+            while (i <= n) {
+              c = substr(line, i, 1); d = substr(line, i, 2)
+              if (blk) { if (d == "*/") { blk = 0; i += 2 } else { i++ } ; continue }
+              if (str) {
+                if (c == "\\") { out = out substr(line, i, 2); i += 2; continue }
+                if (c == "\"") { str = 0 }
+                out = out c; i++; continue
+              }
+              if (c == "\"") { str = 1; out = out c; i++; continue }
+              if (d == "//") { break }
+              if (d == "/*") { blk = 1; i += 2; continue }
+              out = out c; i++
+            }
+            print out
+          }'
+        doc="$(jq -c '.' tsconfig.json 2>/dev/null)" || doc=""
+        if [ -z "$doc" ]; then
+          doc="$(awk "$strip" tsconfig.json | tr '\n' ' ' |
+            sed 's/,\([[:space:]]*[]}]\)/\1/g' | jq -c '.' 2>/dev/null)" || doc=""
+        fi
+        if [ -z "$doc" ]; then
+          echo "tsconfig.json cannot be read as JSON or as JSONC, so no compiler option in it can be checked."
+          exit 1
+        fi
+        inherits="$(jq -r '(.extends // null)
+          | if type == "string" then . elif type == "array" then join(", ") else "" end' <<<"$doc")"
+        # --- end of the shared tsconfig reader; keep both copies identical ---
+        dmap="$(jq -r '((.compilerOptions // {})
+          | if (type == "object") and has("declarationMap") then .declarationMap else null end) | tojson' <<<"$doc")"
+        if [ "$dmap" = "true" ]; then exit 0; fi
+        if [ "$dmap" = "false" ]; then
+          echo "tsconfig.json sets compilerOptions.declarationMap to false, so it has been turned off rather than never considered."
+          exit 1
+        fi
+        if [ -n "$inherits" ]; then
+          echo "tsconfig.json does not set compilerOptions.declarationMap; it extends \"$inherits\", which this rule does not read — set declarationMap in this file."
+          exit 1
+        fi
+        echo "tsconfig.json does not set compilerOptions.declarationMap, so a consumer's go-to-definition lands in the generated .d.ts rather than in the source."
+        exit 1
+    remedy:
+      type: manual
+      text: >-
+        Add `"declarationMap": true` to `compilerOptions` in tsconfig.json,
+        alongside `"declaration": true` — a declaration map with no
+        declarations to map is inert. ccg-apply cannot edit an existing
+        tsconfig.json; the file it scaffolds sets both.
+    rationale: >-
+      Without it, a consumer who presses go-to-definition on one of this
+      package's exports lands in the generated `.d.ts` — a signature with no
+      body, no comments, and no way back to the code that produced it. With
+      it, they land in the source. It costs one line and a slightly larger
+      published tarball, and it is the difference between a dependency someone
+      can read and one they can only call.
+
+  # A `command` check because file_exists takes exactly ONE path and ESLint
+  # looks for six filenames. The message names the ones it looked for, and
+  # names an eslintrc file if it finds one, because "no config" and "a config
+  # in the format ESLint 9 stopped reading" are different problems with
+  # different fixes.
+  #
+  # `required` for the same reason bash.lint-script is: the target is a set of
+  # exact filenames rather than a pattern over free text, so there is nothing
+  # here for a matcher to get wrong. What it does NOT assert is that the
+  # config runs, or that the repository is clean under it — see
+  # references/typescript.md, which records why that line is drawn where the
+  # bash stack drew it.
+  - id: ts.eslint-config
+    category: quality
+    severity: required
+    check:
+      type: command
+      cmd: |
+        for f in eslint.config.js eslint.config.mjs eslint.config.cjs \
+          eslint.config.ts eslint.config.mts eslint.config.cts; do
+          if [ -f "$f" ]; then exit 0; fi
+        done
+        legacy=""
+        for f in .eslintrc .eslintrc.js .eslintrc.cjs .eslintrc.json \
+          .eslintrc.yml .eslintrc.yaml; do
+          if [ -f "$f" ]; then legacy="$f"; fi
+        done
+        if [ -n "$legacy" ]; then
+          echo "No ESLint flat config: this repository has $legacy, which is the eslintrc format ESLint 9 no longer reads by default. Migrate it to eslint.config.mjs."
+        else
+          echo "No ESLint flat config: none of eslint.config.{js,mjs,cjs,ts,mts,cts} exists, so nothing lints this repository's TypeScript."
+        fi
+        exit 1
+    remedy:
+      type: copy_asset
+      src: typescript/eslint.config.mjs
+      dest: eslint.config.mjs
+    rationale: >-
+      Type checking and linting do not overlap as much as they look like they
+      do: `tsc` will not tell you about a floating promise, an unused
+      `@ts-expect-error`, or a `catch` that swallows an error, and those are
+      the defects that reach production because they compile. Without a config
+      file ESLint does not run at all — it exits with "couldn't find a
+      configuration file" — so a repository with the linter in
+      devDependencies and no config has a lint script that has never once
+      examined a line of code.
+
+  # A `command` check for the same reason as ts.eslint-config: Prettier reads
+  # fourteen filenames plus a `prettier` key in package.json, and file_exists
+  # takes one path. The package.json key is checked with jq, which is exact —
+  # package.json is strict JSON, unlike tsconfig.json.
+  #
+  # `recommended`, not `required`, because a repository may legitimately
+  # format with something else — Biome and dprint both exist, and neither
+  # writes any of these files. A `required` rule here would report a
+  # consistently formatted repository red for choosing a different tool.
+  - id: ts.prettier
+    category: quality
+    severity: recommended
+    check:
+      type: command
+      cmd: |
+        for f in .prettierrc .prettierrc.json .prettierrc.json5 .prettierrc.yml \
+          .prettierrc.yaml .prettierrc.toml .prettierrc.js .prettierrc.mjs \
+          .prettierrc.cjs .prettierrc.ts prettier.config.js prettier.config.mjs \
+          prettier.config.cjs prettier.config.ts; do
+          if [ -f "$f" ]; then exit 0; fi
+        done
+        if [ "$(jq -r 'if has("prettier") then "yes" else "no" end' package.json 2>/dev/null)" = "yes" ]; then
+          exit 0
+        fi
+        echo "Prettier is not configured: no .prettierrc* or prettier.config.* file, and package.json has no \"prettier\" key, so every contributor's editor formats to its own defaults."
+        exit 1
+    remedy:
+      type: copy_asset
+      src: typescript/prettierrc.json
+      dest: .prettierrc.json
+    rationale: >-
+      Formatting arguments are the cheapest thing a team can stop having, and
+      the way to stop having them is one declaration everything reads —
+      editors, the CI job, and whoever reviews the diff. Prettier with no
+      config file still runs, on its own defaults, which is the failure mode
+      that matters: two contributors on two machines produce two different
+      formattings of the same file and the diff is unreviewable.
+
+  # Both halves out of package.json with one jq expression, which is exact:
+  # package.json is strict JSON — npm rejects comments in it — so none of
+  # tsconfig.json's JSONC problem applies here.
+  #
+  # THE THIRD CLAUSE IS THE ONE WORTH HAVING. `npm init -y` writes
+  # `"test": "echo \"Error: no test specified\" && exit 1"`, which satisfies
+  # "a test script exists" while doing the opposite of running tests. A rule
+  # that accepted it would report green on a repository with no tests at all,
+  # which is precisely the silently-green shape this baseline exists to
+  # prevent.
+  #
+  # devDependencies specifically, not dependencies: a test runner in
+  # `dependencies` is shipped to every consumer of the package.
+  - id: ts.test-runner
+    category: quality
+    severity: required
+    check:
+      type: file_matches
+      path: package.json
+      query: >-
+        [(((.devDependencies // {}) | if type == "object" then (.vitest // "") else "" end) != ""),
+         ((((.scripts // {}) | if type == "object" then (.test // "") else "" end) | tostring) != ""),
+         (((((.scripts // {}) | if type == "object" then (.test // "") else "" end) | tostring)
+           | test("no test specified")) | not)]
+        | all
+      expect: "true"
+    remedy:
+      type: manual
+      text: >-
+        Run `npm i -D vitest` and set `"test": "vitest run"` in
+        package.json's scripts. ccg-apply cannot: resolving a version and
+        updating the lockfile is a package manager's job, and writing the
+        `test` script over whatever this repository runs today would silently
+        replace its test command.
+    rationale: >-
+      A repository with no runnable test script has no CI gate worth having —
+      ts.ci-runs-tests scaffolds a workflow that invokes `npm test`, and
+      without the script that job either fails on every commit or, with npm
+      init's placeholder, passes while running nothing. Vitest specifically,
+      rather than any runner, so that one command works the same way in every
+      CCG Labs repository and a contributor moving between them does not have
+      to learn the local convention first.
+
+  # A `command` check because the question spans every file under
+  # .github/workflows/, which a file_matches (one path) cannot express. Same
+  # shape as bash.ci-job and cfn.ci-job: -maxdepth 1 and *.yml/*.yaml only,
+  # because GitHub itself runs nothing else, and the literal-`false` filter
+  # and both-triggers requirement are theirs unchanged.
+  #
+  # THE MATCHER IS WIDER THAN THOSE TWO, and that is the risk this rule
+  # carries. bash.ci-job looks for one path with a slash in it; this looks for
+  # a package manager and a script name, which is closer to the shape task 3
+  # demoted quality.ci-runs-precommit for. It is narrowed in the two ways that
+  # matter: the invocation must be in COMMAND POSITION, and the script name
+  # must be `test`, or `test:` and a suffix, and nothing else — `npm run
+  # testbuild` does not match. What is accepted:
+  #
+  #   npm|pnpm|yarn|bun [run] test[:suffix]
+  #   [npx |pnpm exec |bunx ]vitest
+  #
+  # Every widening has its own negative control in
+  # tests/baseline-typescript.test.sh — a control that fails for an unrelated
+  # reason cannot catch a loosening:
+  #   ci-mention   `npm test` inside an echo      (drop the anchor -> green)
+  #   ci-comment   `npm test` in a # comment      (drop the anchor -> green)
+  #   ci-iffalse   a step GitHub never runs       (drop the filter -> green)
+  #   ci-pushonly  real invocation, push only     (drop the triggers -> green)
+  #   ci-split     triggers and invocation in
+  #                different files                (read files independently -> green)
+  #   ci-testbuild `npm run testbuild`            (loosen the word boundary -> green)
+  #
+  # THE DECIDABLE HALF ONLY. It does not assert that the tests pass, that they
+  # cover anything, or that the job is a required status check — none of which
+  # is decidable from a workflow file.
+  #
+  # `.value.if` and `.if` are read bare rather than as `(.if? // null)`: jq's
+  # `//` discards `false` as well as `null`, which would turn the one value
+  # being looked for into "no if: at all".
+  - id: ts.ci-runs-tests
+    category: quality
+    severity: required
+    check:
+      type: command
+      cmd: |
+        invoke='(^|[;&|(])[[:space:]]*(sudo[[:space:]]+)?((npm|pnpm|yarn|bun)[[:space:]]+(run[[:space:]]+)?test(:[A-Za-z0-9_.:-]+)?|(npx[[:space:]]+|pnpm[[:space:]]+exec[[:space:]]+|bunx[[:space:]]+)?vitest)([^A-Za-z0-9_.:-]|$)'
+        scanned=""
+        qualifying=""
+        while IFS= read -r -d '' f; do
+          scanned="$scanned $f"
+          json="$(yq -o=json -I=0 '.' "$f" 2>/dev/null)" || json=""
+          [ -n "$json" ] || continue
+          jq -e '(.on // .["true"]) as $t
+            | ($t | type) as $ty
+            | if $ty == "object" then ($t | has("push")) and ($t | has("pull_request"))
+              elif $ty == "array" then (($t | index("push")) != null) and (($t | index("pull_request")) != null)
+              else false end' <<<"$json" >/dev/null 2>&1 || continue
+          qualifying="$qualifying $f"
+          if jq -r '
+            def literal_false: (. == false)
+              or ((type == "string") and ((ascii_downcase | gsub("^\\s+|\\s+$"; "")) == "false"));
+            [ ((.jobs? // {}) | if type == "object" then . else {} end)
+              | to_entries[]
+              | select((.value.if | literal_false) | not)
+              | ((.value.steps? // []) | if type == "array" then . else [] end)[]
+              | select((.if | literal_false) | not)
+              | (.run? // "")
+            ] | .[]' <<<"$json" 2>/dev/null | grep -qE "$invoke"; then
+            exit 0
+          fi
+        done < <(find .github/workflows -maxdepth 1 -type f \
+          \( -name "*.yml" -o -name "*.yaml" \) -print0 2>/dev/null)
+        if [ -z "$scanned" ]; then
+          echo "No workflow file under .github/workflows/ — nothing runs this repository's tests on a push or a pull request."
+        elif [ -z "$qualifying" ]; then
+          echo "No workflow under .github/workflows/ is triggered by both push and pull_request, so tests never run on a pull request (looked at:$scanned)."
+        else
+          echo "No live step in a workflow triggered by both push and pull_request runs the test script (looked at:$qualifying)."
+        fi
+        exit 1
+    remedy:
+      type: copy_asset
+      src: typescript/ci-workflow.yml
+      dest: .github/workflows/node-ci.yml
+    rationale: >-
+      A test suite nothing runs is a test suite that decays: it stays green in
+      the author's terminal, breaks on the third unrelated change, and is
+      deleted six months later because "the tests are broken". The CI job is
+      also the only place the suite runs for a pull request from outside the
+      team, on a machine nobody has configured. Without it, whether this
+      repository's tests passed before a merge is a question about somebody's
+      laptop.
+
+  # The library-only gate, stated once here and repeated in four more queries:
+  # `(.private == true) or ...`. See the block at the head of this file.
+  #
+  # `recommended` rather than `required`, because a package with `main` and no
+  # `exports` still resolves — it is the old, working, less precise mechanism,
+  # not a broken one.
+  - id: ts.exports-field
+    category: quality
+    severity: recommended
+    check:
+      type: file_matches
+      path: package.json
+      query: '(.private == true) or (.exports != null)'
+      expect: "true"
+    remedy:
+      type: manual
+      text: >-
+        Add an `exports` map to package.json naming this package's public
+        entry points, and list `"./package.json": "./package.json"` alongside
+        them. ccg-apply cannot: which subpaths are public and what they map to
+        is the API decision this field exists to record. Set `"private": true`
+        instead if this package is never published.
+    rationale: >-
+      Without `exports`, every file in the published tarball is a public
+      entry point: a consumer can `import "pkg/dist/internal/secret.js"`, and
+      the moment one does, that path is part of your API and moving it is a
+      breaking change. `exports` is the only mechanism npm has for saying
+      which paths are supported, and it is also what lets a package ship
+      different files to `import` and `require` without shipping two packages.
+
+  # THE SHARPEST RULE IN THIS STACK, and the one that earns `required`.
+  #
+  # It is deliberately vacuous when `exports` is absent — that is not a gap,
+  # it is the applicability condition the plan's table spells as
+  # "applies_when exports is defined". `applies_when` cannot read a JSON
+  # value, so the condition lives in the query's first clause, where it is
+  # visible in the manifest rather than hidden in a shell guard. A package
+  # with no `exports` map cannot have this defect: nothing is blocked, because
+  # nothing is being resolved through an exports map.
+  #
+  # A STRING `exports` IS THE DEFECT TOO, and that is why the second clause
+  # tests the type. `"exports": "./index.js"` is shorthand for the `.` subpath
+  # and it blocks every other path exactly as an object with no
+  # `./package.json` key does. A query written as
+  # `(.exports | has("./package.json"))` would have errored on it — jq's
+  # `has` refuses a string — and _ccg_check_file_matches turns a query error
+  # into a fail, so the rule would have reported the right verdict for the
+  # wrong reason and gone green the day somebody made it defensive.
+  #
+  # jq's `and` short-circuits, which is what keeps `has` from ever seeing a
+  # non-object.
+  #
+  # It is NOT gated on `private`, unlike the other packaging rules: the error
+  # is thrown by the resolver, so a private package's own monorepo tooling
+  # hits it just as hard as a consumer would.
+  - id: ts.exports-package-json
+    category: quality
+    severity: required
+    check:
+      type: file_matches
+      path: package.json
+      query: >-
+        (.exports == null)
+        or (((.exports | type) == "object") and (.exports | has("./package.json")))
+      expect: "true"
+    remedy:
+      type: manual
+      text: >-
+        Add `"./package.json": "./package.json"` to package.json's `exports`
+        map. ccg-apply cannot: where `exports` is the string shorthand, a
+        merge would have to replace it with an object and would drop the entry
+        point it names.
+    rationale: >-
+      Defining `exports` blocks every path it does not list, including
+      package.json itself, and anything that reads it — `npm view`-style
+      version checks, bundler analysis, monorepo tooling, half the
+      postinstall scripts in the ecosystem — fails with
+      ERR_PACKAGE_PATH_NOT_EXPORTED. The failure never appears in this
+      repository's own CI, because nothing here resolves the package by name;
+      it appears in someone else's build, after publish, as an error naming a
+      file they can plainly see is in the tarball.
+
+  # Scoped packages only, and the check says so rather than the prose: an
+  # unscoped name cannot be private-by-default on npm, so the rule is not
+  # applicable and passes.
+  #
+  # `tostring` on `.name` because a package.json with a non-string name is
+  # broken but must still get an answer: `startswith` on a number errors, jq
+  # exits, and the engine reports `<query error>` — a verdict about the query
+  # rather than about the repository.
+  - id: ts.publish-access
+    category: quality
+    severity: recommended
+    check:
+      type: file_matches
+      path: package.json
+      query: >-
+        (.private == true)
+        or ((((.name // "") | tostring) | startswith("@")) | not)
+        or ((((.publishConfig // {})
+              | if type == "object" then (.access // "") else "" end) | tostring) != "")
+      expect: "true"
+    remedy:
+      type: merge_asset
+      src: typescript/publish-access-fragment.json
+      dest: package.json
+      strategy: deep_merge
+    rationale: >-
+      A scoped package defaults to `restricted` on npm, so the first
+      `npm publish` of `@org/thing` from a repository with no paid npm
+      organisation fails with a 402 — after the release workflow has already
+      tagged, built and created the GitHub Release. Declaring the access level
+      in package.json rather than passing `--access` on the command line also
+      means the value is reviewed once, in a diff, instead of living in
+      whichever CI step somebody last edited.
+
+  # Two rules over publishConfig rather than one, and two one-key fragments
+  # rather than one two-key fragment: a remedy that set both would fix a
+  # finding the rule did not report, and deep_merge means the fragment wins on
+  # conflict — so a fragment carrying `access` would rewrite an `access:
+  # restricted` a repository had chosen deliberately.
+  - id: ts.publish-provenance
+    category: quality
+    severity: recommended
+    check:
+      type: file_matches
+      path: package.json
+      query: '(.private == true) or (.publishConfig.provenance == true)'
+      expect: "true"
+    remedy:
+      type: merge_asset
+      src: typescript/publish-provenance-fragment.json
+      dest: package.json
+      strategy: deep_merge
+    rationale: >-
+      Provenance is what lets a consumer verify that the tarball on the
+      registry was built from this repository, at a named commit, by a
+      workflow they can read — the one mitigation that actually addresses a
+      compromised maintainer account, and it costs one line. It is
+      `recommended` rather than `required` because it is not free of
+      consequence: it only works when the publish happens in a supported CI
+      with `id-token: write`, and a laptop `npm publish` of a package
+      declaring it fails. references/typescript.md records what the release
+      workflow needs.
+
+  # The one rule here that needs something outside the repository's files, and
+  # the slug comes from the engine's {owner_repo} rather than from a `git
+  # remote get-url origin` this check runs itself — references/github.md
+  # states that as a rule and tests/docs-claims.test.sh enforces it across
+  # every manifest.
+  #
+  # `applies_when: {remote: github}` is what makes it honest offline and on a
+  # clone with no GitHub origin: the rule skips rather than inventing a
+  # comparison. package.json cannot be missing — its presence at the root is
+  # what loads this manifest at all — so there is no path_exists gate.
+  #
+  # The comparison is case-SENSITIVE and that is deliberate: GitHub redirects
+  # a differently-cased URL, so `github.com/ccg-labs/thing` resolves in a
+  # browser and looks right, and the string still does not match what the
+  # workflow reports about itself.
+  - id: ts.repository-url
+    category: quality
+    severity: recommended
+    applies_when: {remote: github}
+    check:
+      type: command
+      cmd: |
+        if [ "$(jq -r '.private == true' package.json 2>/dev/null)" = "true" ]; then
+          exit 0
+        fi
+        raw="$(jq -r '(.repository // null)
+          | if type == "string" then .
+            elif type == "object" then ((.url // "") | tostring)
+            else "" end' package.json 2>/dev/null)" || raw=""
+        if [ -z "$raw" ]; then
+          echo "package.json declares no repository url, so a published build has nothing to be attested against and npm's provenance step has nothing to compare with {owner_repo}."
+          exit 1
+        fi
+        slug="$raw"
+        slug="${slug#git+}"
+        slug="${slug%.git}"
+        slug="${slug#https://github.com/}"
+        slug="${slug#http://github.com/}"
+        slug="${slug#ssh://git@github.com/}"
+        slug="${slug#git://github.com/}"
+        slug="${slug#git@github.com:}"
+        slug="${slug#github:}"
+        slug="${slug%/}"
+        if ! [[ "$slug" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+          echo "package.json's repository url is \"$raw\", which is not a github.com owner/name this rule can compare with {owner_repo}."
+          exit 1
+        fi
+        if [ "$slug" != "{owner_repo}" ]; then
+          echo "package.json names $slug as its repository, but origin is {owner_repo}. npm generates provenance from the repository the publishing workflow runs in, and the two have to be the same repository."
+          exit 1
+        fi
+    remedy:
+      type: manual
+      text: >-
+        Set package.json's `repository.url` to this repository's GitHub URL,
+        matching the owner and name exactly, including case. ccg-apply cannot:
+        a remedy's cmd is not placeholder-substituted, so it has no way to
+        learn the slug the check compared against.
+    rationale: >-
+      `repository.url` is what npm publishes as the source of a package and
+      what a provenance attestation is generated against, so a stale one — a
+      renamed repository, a fork, a copy-pasted template — either breaks the
+      publish or produces an attestation pointing at somebody else's code. It
+      is also the link every consumer follows from the registry page to file
+      an issue, and a wrong one sends them to a repository that is not this
+      one.
+
+  # An explicit allowlist rather than "no .npmignore": `files` and .npmignore
+  # answer the same question in opposite directions, and only one of them
+  # fails safe. This rule asserts the safe one is present; it does not object
+  # to a .npmignore existing alongside it, because npm ignores .npmignore
+  # entirely when `files` is set.
+  - id: ts.files-allowlist
+    category: quality
+    severity: recommended
+    check:
+      type: file_matches
+      path: package.json
+      query: >-
+        (.private == true)
+        or ((((.files // []) | type) == "array") and (((.files // []) | length) > 0))
+      expect: "true"
+    remedy:
+      type: manual
+      text: >-
+        Add a `files` array to package.json listing exactly the directories
+        the published tarball should contain — usually `["dist"]`. ccg-apply
+        cannot: guessing wrong publishes an empty package, and the first
+        symptom is a consumer's `Cannot find module`.
+    rationale: >-
+      With no `files` array npm publishes everything not ignored, which is how
+      `.env` files, internal design docs and half-finished branches of source
+      end up on a public registry — permanently, because a published version
+      cannot be replaced, only deprecated. An allowlist inverts the default:
+      a new directory is unpublished until somebody says otherwise, rather
+      than published until somebody notices.
+
+  # The narrowest useful spelling, on purpose. `preinstall` and `install` are
+  # the same footgun and are deliberately NOT asserted: the plan's rule table
+  # says `postinstall`, and a baseline that quietly widens its own
+  # requirements acquires ones its author cannot defend. Recorded in
+  # references/typescript.md as a candidate rather than added here.
+  #
+  # `prepare` is not covered and should not be: it runs at pack and publish
+  # time and on a git install, not on an ordinary `npm install` of the
+  # published package, and the create-repo material this stack ports uses it
+  # deliberately.
+  - id: ts.no-install-scripts
+    category: quality
+    severity: recommended
+    check:
+      type: file_matches
+      path: package.json
+      query: '((.scripts // {}) | if type == "object" then (.postinstall // "") else "" end) | tostring'
+      expect: ""
+    remedy:
+      type: manual
+      text: >-
+        Move whatever `postinstall` does into an explicit script the
+        repository's own workflows call — a `build` or `prepare` step — and
+        delete it from package.json. ccg-apply cannot: removing it without
+        knowing what it did would leave the package installing but not
+        working.
+    rationale: >-
+      A `postinstall` script runs arbitrary code on every machine that
+      installs this package, including CI runners and other people's laptops,
+      before anybody has read a line of it — which is the delivery mechanism
+      for most published npm supply-chain attacks. Consumers increasingly
+      install with `--ignore-scripts` for exactly that reason, so a package
+      that needs its postinstall to work is a package that quietly breaks for
+      them.
+
+  # The one composition point this stack uses, and the second half of the
+  # supply-chain argument the packaging rules make: core's
+  # assets/core/dependabot.yml watches what the CORE baseline pins —
+  # github-actions and pre-commit — and core's own quality.dependabot
+  # rationale says in as many words that per-stack manifests add the rest.
+  # This adds `npm`, which is where a disclosed CVE against a TypeScript
+  # repository actually lands.
+  #
+  # `applies_when: {path_exists: .github/dependabot.yml}` is load-bearing
+  # rather than tidy. An append_unique fragment may not carry a key outside
+  # `path`, so this fragment has no `version: 2` line, and the engine copies a
+  # fragment verbatim when the destination does not exist — which would write
+  # a dependabot.yml GitHub rejects. Gated, the remedy only ever appends to a
+  # file that already has its `version:`, and core's quality.dependabot is the
+  # rule that reports the missing file. The cost is stated in
+  # references/typescript.md: on a repository that had no dependabot.yml at
+  # all, the npm ecosystem lands on the SECOND ccg-apply.
+  #
+  # `recommended`, not `required`, because Renovate is a real alternative that
+  # writes none of this and does the same job.
+  - id: ts.dependabot
+    category: quality
+    severity: recommended
+    applies_when: {path_exists: .github/dependabot.yml}
+    check:
+      type: file_matches
+      path: .github/dependabot.yml
+      query: '[.updates[]? | select(((.["package-ecosystem"] // "") | tostring) == "npm")] | length > 0'
+      expect: "true"
+    remedy:
+      type: merge_asset
+      src: typescript/dependabot-fragment.yml
+      dest: .github/dependabot.yml
+      strategy: append_unique
+      path: .updates
+      key: package-ecosystem
+    rationale: >-
+      Every other supply-chain rule in this stack is about what this
+      repository publishes; this one is about what it consumes. A lockfile
+      nobody bumps is a lockfile pinned to whatever was current on the day the
+      project started, and the advisory that matters will be against a
+      transitive dependency nobody here has heard of. Dependabot opens the
+      pull request; without an npm entry it watches the workflow pins and the
+      pre-commit hooks and none of the code that actually ships.
