@@ -23,7 +23,7 @@ unset GIT_DIR GIT_WORK_TREE
 
 WORK="$(mktemp -d)"
 readonly WORK
-trap 'rm -rf "$WORK"' EXIT
+trap 'rm -rf "$WORK"' EXIT # nosemgrep: rm-rf-unguarded-variable -- the path is a readonly mktemp -d, set before this line
 cache_init "$WORK/audit-cache"
 
 # agent.settings-local-ignored's own check now carries
@@ -330,7 +330,9 @@ precommit_on_step() {
 # Accepted: the console script, the module form, and the runner wrappers
 # whose next non-option argument is the command.
 while IFS= read -r spelling; do
-  [ -n "$spelling" ] || continue
+  # Blank lines pad the groups; a leading # is a nosemgrep marker for the
+  # heredoc line below it, which is data rather than a spelling.
+  case "$spelling" in "" | "#"*) continue ;; esac
   assert_eq "quality.ci-runs-precommit accepts: $spelling" "pass" \
     "$(precommit_on_step "$spelling")"
 done <<'SPELLINGS'
@@ -355,8 +357,11 @@ pipx run --spec pre-commit pre-commit run --all-files
 uvx --from pre-commit pre-commit run --all-files
 pipx run --spec pre-commit==3.7.1 pre-commit run --all-files
 uvx --from pre-commit@3.7.1 pre-commit run --all-files
+# nosemgrep: constant-should-be-readonly -- heredoc data: a pre-commit invocation spelling, not an assignment
 SKIP=no-commit-to-branch pre-commit run --all-files
+# nosemgrep: constant-should-be-readonly -- heredoc data: a pre-commit invocation spelling, not an assignment
 SKIP=a,b PRE_COMMIT_COLOR=never pre-commit run --all-files
+# nosemgrep: constant-should-be-readonly -- heredoc data: a pre-commit invocation spelling, not an assignment
 SKIP=no-commit-to-branch uv run pre-commit run --all-files
 env SKIP=no-commit-to-branch pre-commit run --all-files
 env SKIP=x python3 -m pre_commit run --all-files
@@ -377,7 +382,9 @@ SPELLINGS
 # only because this rule is `recommended`: as `required` each one was a
 # blocked merge on a repository doing exactly the right thing.
 while IFS= read -r spelling; do
-  [ -n "$spelling" ] || continue
+  # Blank lines pad the groups; a leading # is a nosemgrep marker for the
+  # heredoc line below it, which is data rather than a spelling.
+  case "$spelling" in "" | "#"*) continue ;; esac
   assert_eq "quality.ci-runs-precommit rejects: $spelling" "fail" \
     "$(precommit_on_step "$spelling")"
 done <<'SPELLINGS'
@@ -394,8 +401,11 @@ uv run --frozen make lint
 pipx run --spec pre-commit make lint
 poetry run --no-root make lint
 poetry run echo pre-commit run
+# nosemgrep: constant-should-be-readonly -- heredoc data: a pre-commit invocation spelling, not an assignment
 FOO=bar make lint
+# nosemgrep: constant-should-be-readonly -- heredoc data: a pre-commit invocation spelling, not an assignment
 FOO=bar poetry run make lint
+# nosemgrep: constant-should-be-readonly -- heredoc data: a pre-commit invocation spelling, not an assignment
 FOO=bar echo pre-commit run
 uv run --frozen echo pre-commit run
 poetry run --no-root echo pre-commit run
@@ -409,6 +419,7 @@ tox run pre-commit run
 bash -c "pre-commit run --all-files"
 git ls-files | xargs pre-commit run --files
 if true; then pre-commit run --all-files; fi
+# nosemgrep: constant-should-be-readonly -- heredoc data: a pre-commit invocation spelling, not an assignment
 SKIP="a b" pre-commit run --all-files
 uv run --frozen my-script pre-commit run
 uv run --python 3.12 pre-commit run --all-files
@@ -422,7 +433,9 @@ SPELLINGS
 # can fail the job, so a green here does not mean a hook failure blocks the
 # pull request.
 while IFS= read -r spelling; do
-  [ -n "$spelling" ] || continue
+  # Blank lines pad the groups; a leading # is a nosemgrep marker for the
+  # heredoc line below it, which is data rather than a spelling.
+  case "$spelling" in "" | "#"*) continue ;; esac
   assert_eq "quality.ci-runs-precommit passes ungated invocation: $spelling" "pass" \
     "$(precommit_on_step "$spelling")"
 done <<'SPELLINGS'

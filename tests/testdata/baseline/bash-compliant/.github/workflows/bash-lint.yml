@@ -1,0 +1,19 @@
+# Hand-written rather than copied from assets/bash/lint-workflow.yml, and
+# deliberately spelled differently: the invocation is `bash scripts/ci/…`
+# rather than a bare path, and the file list comes from `find` rather than
+# `git ls-files`. bash.ci-job must accept both.
+name: Lint
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  shell:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Lint shell
+        run: |
+          mapfile -t files < <(find . -name '*.sh' -not -path '*/testdata/*')
+          bash scripts/ci/lint-bash.sh "${files[@]}"

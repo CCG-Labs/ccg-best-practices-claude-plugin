@@ -23,7 +23,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly SCRIPT_DIR
 OUT_DIR="$(mktemp -d)"
 readonly OUT_DIR
-trap 'rm -rf "$OUT_DIR"' EXIT
+trap 'rm -rf "$OUT_DIR"' EXIT # nosemgrep: rm-rf-unguarded-variable -- the path is a readonly mktemp -d, set before this line
 
 names=()
 declare -A pids

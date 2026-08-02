@@ -1,0 +1,428 @@
+# CCG Labs baseline — rules loaded only when detect_stacks reports `bash`,
+# i.e. when the repository contains at least one *.sh file outside the pruned
+# and .ccgignore'd directories.
+#
+# See references/bash.md for the compliance bar these seven rules encode, the
+# residuals each one has, and why the severities fall where they do.
+#
+# THE SEVERITY SPLIT, because it is the one thing a reader should take from
+# this file before reading any rule. Task 3 spent eight commits and six
+# review cycles on a single rule that bundled a decidable assertion with an
+# undecidable one: the decidable half was right every time, the undecidable
+# half was wrong every time, alternating direction. The house rule that came
+# out of it is that severity follows decidability.
+#
+#   required     bash.lint-script      a file exists
+#                bash.semgrep-config   seven ids, read out of YAML by yq
+#                bash.precommit-hook   two fields, read out of YAML by yq
+#                bash.ci-job           see its own note: the decidable half
+#                                      only, and the matcher's target is a
+#                                      PATH rather than a bare command name
+#
+#   recommended  bash.editorconfig-sh  an INI parse this file writes itself,
+#                                      and it does not implement editorconfig
+#                                      glob matching
+#                bash.lint-script-self-test
+#                                      decidable, but ccg-apply cannot
+#                                      satisfy it — see its note
+#                bash.shellcheck-clean it shells out to a tool the auditor may
+#                                      not have, and cannot tell "absent" from
+#                                      "clean"
+version: 1
+rules:
+  - id: bash.lint-script
+    category: quality
+    severity: required
+    check:
+      type: file_exists
+      path: scripts/ci/lint-bash.sh
+    remedy:
+      type: copy_asset
+      src: bash/lint-bash.sh
+      dest: scripts/ci/lint-bash.sh
+    rationale: >-
+      Every other rule in this stack points at this one script: the
+      pre-commit hook runs it, the CI job runs it, and both are wired to a
+      path rather than to a list of tools. Without it the hook and the job
+      fail on their first invocation with "no such file", which reads as a
+      broken pipeline rather than as a missing standard, and the usual fix is
+      to delete the hook.
+
+  # The one rule in this stack ccg-apply cannot satisfy, and the reason is a
+  # tooling gap rather than a judgement.
+  #
+  # A self-test needs three files — the script and the two fixtures it lints
+  # — and they must land together or the self-test is broken in a new way.
+  # The engine has one file per remedy: copy_asset takes a single `src`, and
+  # there is no copy_tree. Three separate rules would scaffold all three, at
+  # the cost of three findings for one concern and a half-installed self-test
+  # whenever one of them is skipped. A `manual` remedy naming the three
+  # source paths is the honest shape until the engine grows a directory
+  # remedy; `recommended` is what keeps it from blocking anything meanwhile.
+  #
+  # The fixtures are files rather than heredocs inside the test script on
+  # purpose. testdata/bash/bad.sh is DESIGNED to fail every tool
+  # lint-bash.sh runs, so it has to be excluded from the lint sweep — and a
+  # file is the only unit the pre-commit `exclude:` and the CI job's file
+  # list can both name. Inlining it would move six deliberate violations into
+  # a file that IS linted, and semgrep's generic-mode rules match text, not
+  # syntax, so a heredoc would not hide them.
+  - id: bash.lint-script-self-test
+    category: quality
+    severity: recommended
+    check:
+      type: command
+      cmd: |
+        missing=""
+        for p in scripts/ci/lint-bash.test.sh \
+          scripts/ci/testdata/bash/good.sh \
+          scripts/ci/testdata/bash/bad.sh; do
+          [ -f "$p" ] || missing="$missing $p"
+        done
+        if [ -n "$missing" ]; then
+          echo "The lint-bash self-test is incomplete, so nothing proves the linter still fails a bad file — missing:$missing"
+          exit 1
+        fi
+    remedy:
+      type: manual
+      text: >-
+        Copy the plugin's assets/bash/lint-bash.test.sh to
+        scripts/ci/lint-bash.test.sh and assets/bash/testdata/bash/{good,bad}.sh
+        to scripts/ci/testdata/bash/. ccg-apply cannot: a remedy copies one
+        file and these three have to land together.
+    rationale: >-
+      A linter nobody tests decays into a linter that exits 0 on everything —
+      a tool renamed, a flag deprecated, a config path moved, and the CI job
+      goes green while checking nothing. The failure is silent by
+      construction, because a linter that finds nothing looks exactly like a
+      clean repository. The self-test is what tells the two apart: it asserts
+      the linter still rejects a file with known problems.
+
+  # A query over YAML, not seven greps. The engine reads the file with yq and
+  # compares one string to one literal, so the assertion is "these ids are
+  # present" and the detail is exactly the ids that are not — no shell, no
+  # inversion, and nothing for a hand-written negation to get backwards.
+  #
+  # Array subtraction rather than an equality test on the sorted list: the
+  # bar is "at minimum these seven", and a repository is expected to add
+  # house rules of its own. An equality test would report those as a
+  # violation.
+  - id: bash.semgrep-config
+    category: quality
+    severity: required
+    check:
+      type: file_matches
+      path: .semgrep.yml
+      query: >-
+        ["no-curl-pipe-shell", "no-eval", "rm-rf-unguarded-variable",
+        "no-predictable-tmp-path", "function-naming-lower-snake-case",
+        "constant-should-be-readonly", "no-backticks"] - [.rules[].id]
+        | join(",")
+      expect: ""
+    remedy:
+      type: copy_asset
+      src: bash/semgrep.yml
+      dest: .semgrep.yml
+    rationale: >-
+      Seven rules, each one an incident that already happened: a piped
+      installer executed without verification, an eval over a value from
+      outside the script, an `rm -rf "$DIR"` that ran with DIR unset, a fixed
+      /tmp path another process had already created. ShellCheck catches none
+      of them — they are policy, not bugs. A repository that keeps the file
+      but drops a rule loses exactly the check that was added because
+      something went wrong, and nothing else notices.
+
+  # An INI-ish target, so this is a `command` check rather than a
+  # file_matches: .editorconfig is neither YAML nor JSON, the engine picks
+  # its query engine by suffix, and yq parsing "root = true" yields a plain
+  # scalar rather than a mapping.
+  #
+  # The parse honours the cascade. editorconfig applies [*] to *.sh unless
+  # [*.sh] overrides it, so a repository that sets indent_style in [*] and
+  # only the shfmt-specific keys in [*.sh] is compliant — reading [*.sh]
+  # alone would report it red. What the parse does NOT implement is glob
+  # matching: a section spelled [*.{sh,bash}] is not recognised and reads as
+  # red. That is a residual in the fail direction, which is why this is
+  # `recommended`, and it is recorded in references/bash.md.
+  #
+  # Gated on path_exists rather than reporting the missing file itself. Core's
+  # quality.editorconfig is the rule that notices there is no .editorconfig;
+  # one problem gets one finding.
+  #
+  # THE VALUES ARE CCG LABS' OWN, and two of them differ from the source
+  # skill this stack was ported from, deliberately. What the five keys buy is
+  # that a bare `shfmt -d` — which is how scripts/ci/lint-bash.sh invokes it,
+  # so that this section and not a CI command line is the single declaration
+  # of the format — is DETERMINISTIC. `binary_next_line` and
+  # `space_redirects` are pinned to false because that is the style this
+  # baseline's own shell corpus is written in; pinning them to true would
+  # have rewritten every redirection in the repository that ships the rule.
+  # See references/bash.md.
+  - id: bash.editorconfig-sh
+    category: quality
+    severity: recommended
+    applies_when: {path_exists: .editorconfig}
+    check:
+      type: command
+      cmd: |
+        problem="$(awk -v want="indent_style=space indent_size=2 switch_case_indent=true binary_next_line=false space_redirects=false" '
+          function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t\r]+$/, "", s); return s }
+          /^[ \t]*[#;]/ { next }
+          /^[ \t]*\[/ { s = trim($0); sub(/^\[/, "", s); sub(/\]$/, "", s); sec = s; next }
+          index($0, "=") > 0 {
+            k = tolower(trim(substr($0, 1, index($0, "=") - 1)))
+            v = trim(substr($0, index($0, "=") + 1))
+            if (sec == "*") star[k] = v
+            else if (sec == "*.sh") sh[k] = v
+            next
+          }
+          END {
+            n = split(want, pairs, " ")
+            for (i = 1; i <= n; i++) {
+              split(pairs[i], kv, "=")
+              k = kv[1]; expect = kv[2]
+              actual = (k in sh) ? sh[k] : ((k in star) ? star[k] : "")
+              if (actual == "") out = out sprintf("%s is unset; ", k)
+              else if (tolower(actual) != expect) out = out sprintf("%s is %s, want %s; ", k, actual, expect)
+            }
+            printf "%s", out
+          }
+        ' .editorconfig)"
+        if [ -n "$problem" ]; then
+          echo ".editorconfig does not settle shfmt's options for *.sh: ${problem%; }"
+          exit 1
+        fi
+    remedy:
+      type: command
+      cmd: |
+        if [ ! -f .editorconfig ]; then printf 'root = true\n' >.editorconfig; fi
+        if grep -qE '^[[:space:]]*\[\*\.sh\][[:space:]]*$' .editorconfig; then
+          echo "A [*.sh] section already exists but does not set every option; edit it by hand rather than have this append a second one." >&2
+          exit 1
+        fi
+        printf '\n[*.sh]\nindent_style = space\nindent_size = 2\nswitch_case_indent = true\nbinary_next_line = false\nspace_redirects = false\n' \
+          >>.editorconfig
+    rationale: >-
+      scripts/ci/lint-bash.sh runs shfmt with no formatting flags so that one
+      declaration drives editors, the pre-commit hook and CI alike. Without a
+      [*.sh] section that declaration does not exist, shfmt falls back to its
+      own defaults, and a contributor whose editor guesses differently
+      produces a diff CI rejects for whitespace — the argument the format
+      gate exists to end, restarted one contributor at a time.
+
+  # Two fields out of YAML with yq, not a grep over the file: `entry` is the
+  # command pre-commit runs and `files` is the scope it runs it over, and
+  # both are scalars a query can read exactly.
+  #
+  # WHAT IS ASSERTED ABOUT THE SCOPE, and why it is not the shipped regex.
+  # The fragment this baseline ships uses `files: \.sh$`, but `\.(sh|bash)$`
+  # is equally correct, and a `required` rule that demanded one exact string
+  # would report a compliant repository red for choosing the other. What
+  # actually matters is that a scope EXISTS: an unscoped local hook runs
+  # lint-bash.sh over every changed file, so shfmt is handed a Markdown file
+  # and the commit fails for a reason that has nothing to do with shell.
+  #
+  # `entry` is matched with test() rather than compared for equality, for the
+  # same reason: `bash scripts/ci/lint-bash.sh` is a legitimate entry.
+  - id: bash.precommit-hook
+    category: quality
+    severity: required
+    check:
+      type: file_matches
+      path: .pre-commit-config.yaml
+      query: >-
+        [.repos[] | .hooks[]?
+        | select((.entry // "") | test("lint-bash\.sh"))
+        | select((.files // "") != "")] | length > 0
+      expect: "true"
+    remedy:
+      type: merge_asset
+      src: bash/precommit-fragment.yaml
+      dest: .pre-commit-config.yaml
+      strategy: append_unique
+      path: .repos
+      key: repo
+    rationale: >-
+      The CI job catches a formatting or policy violation minutes after the
+      push, by which point the branch is shared and the fix is another
+      commit. The hook catches it before the commit exists. It is also the
+      only one of the two that runs on a machine where the author can see the
+      diff shfmt wants, which is the difference between fixing it and
+      disabling the check.
+
+  # A `command` check because the question spans every file under
+  # .github/workflows/, which a file_matches (one path) cannot express. Same
+  # shape as core's quality.ci-workflow: -maxdepth 1 and *.yml/*.yaml only,
+  # because GitHub itself runs nothing else.
+  #
+  # THE DECIDABLE HALF ONLY, and the rationale says which half. The brief for
+  # this rule was "a workflow runs lint-bash.sh over tracked .sh files". The
+  # second clause is not decidable — no static scan can know that an argument
+  # list is the set of tracked shell scripts — so it is not asserted, and a
+  # workflow that lints one file passes.
+  #
+  # It stays `required` even though matching a shell command line is what
+  # task 3 demoted quality.ci-runs-precommit for, and the difference is the
+  # target. That rule looked for `pre-commit`, a bare command name that
+  # appears in prose, in job names and behind wrappers whose next argument
+  # may be a Make target. This one looks for `scripts/ci/lint-bash.sh`, a
+  # path with a slash and an extension that nothing else in a workflow is
+  # called, optionally behind `bash`/`sh`/`sudo` or a leading `./`. There is
+  # no wrapper list and no target-versus-command ambiguity to get wrong.
+  #
+  # Every widening has its own negative control in tests/baseline-bash.test.sh
+  # — a control that fails for an unrelated reason cannot catch a loosening,
+  # which is how three silent no-ops got through task 3:
+  #   ci-mention    the path inside an echo         (drop the anchor -> green)
+  #   ci-comment    the path in a # comment in run: (drop the anchor -> green)
+  #   ci-iffalse    a step GitHub never runs        (drop the filter -> green)
+  #   ci-pushonly   real invocation, push only      (drop the triggers -> green)
+  #   ci-split      triggers and invocation in
+  #                 different files                (read files independently -> green)
+  #
+  # `.value.if` and `.if` are read bare rather than as `(.if? // null)`: jq's
+  # `//` discards `false` as well as `null`, which would turn the one value
+  # being looked for into "no if: at all". Measured in core, and the same
+  # trap SCHEMA.md records for an unquoted `expect: false`.
+  - id: bash.ci-job
+    category: quality
+    severity: required
+    check:
+      type: command
+      cmd: |
+        invoke='(^|[;&|(])[[:space:]]*(sudo[[:space:]]+)?((ba)?sh[[:space:]]+)?(\./)?scripts/ci/lint-bash\.sh([^A-Za-z0-9_./-]|$)'
+        scanned=""
+        qualifying=""
+        while IFS= read -r -d '' f; do
+          scanned="$scanned $f"
+          json="$(yq -o=json -I=0 '.' "$f" 2>/dev/null)" || json=""
+          [ -n "$json" ] || continue
+          jq -e '(.on // .["true"]) as $t
+            | ($t | type) as $ty
+            | if $ty == "object" then ($t | has("push")) and ($t | has("pull_request"))
+              elif $ty == "array" then (($t | index("push")) != null) and (($t | index("pull_request")) != null)
+              else false end' <<<"$json" >/dev/null 2>&1 || continue
+          qualifying="$qualifying $f"
+          if jq -r '
+            def literal_false: (. == false)
+              or ((type == "string") and ((ascii_downcase | gsub("^\\s+|\\s+$"; "")) == "false"));
+            [ ((.jobs? // {}) | if type == "object" then . else {} end)
+              | to_entries[]
+              | select((.value.if | literal_false) | not)
+              | ((.value.steps? // []) | if type == "array" then . else [] end)[]
+              | select((.if | literal_false) | not)
+              | (.run? // "")
+            ] | .[]' <<<"$json" 2>/dev/null | grep -qE "$invoke"; then
+            exit 0
+          fi
+        done < <(find .github/workflows -maxdepth 1 -type f \
+          \( -name "*.yml" -o -name "*.yaml" \) -print0 2>/dev/null)
+        if [ -z "$scanned" ]; then
+          echo "No workflow file under .github/workflows/ — nothing lints this repository's shell scripts on a push or a pull request."
+        elif [ -z "$qualifying" ]; then
+          echo "No workflow under .github/workflows/ is triggered by both push and pull_request, so shell is never linted on a pull request (looked at:$scanned)."
+        else
+          echo "No live step in a workflow triggered by both push and pull_request runs scripts/ci/lint-bash.sh (looked at:$qualifying)."
+        fi
+        exit 1
+    remedy:
+      type: copy_asset
+      src: bash/lint-workflow.yml
+      dest: .github/workflows/bash-lint.yml
+    rationale: >-
+      A pre-commit hook runs only for contributors who ran `pre-commit
+      install`, which is nobody by default and no bot ever, so without a CI
+      job the shell standard is enforced on whichever machines happen to have
+      opted in. The job is also what a pull request from outside the team
+      passes through. This asserts that a live step in a workflow triggered
+      by both push and pull_request runs the linter; it does NOT assert which
+      files it is given, because no static scan can tell that an argument
+      list is the set of tracked shell scripts.
+
+  # THE ONLY RULE HERE THAT RUNS A TOOL, and the shape it settled on is
+  # narrower than the brief asked for. The brief was "lint-bash.sh passes
+  # over the repo's own .sh files". Three things ruled that out, and all
+  # three are recorded in references/bash.md:
+  #
+  #   1. It would execute code the AUDITED REPOSITORY supplies.
+  #      scripts/ci/lint-bash.sh is a file in the repo under audit, so
+  #      `ccg-audit` on a repository somebody else wrote would run their
+  #      script. An auditor that reads files and an auditor that executes
+  #      them are different tools with different threat models, and nothing
+  #      else in this baseline does the second.
+  #   2. It needs four external tools. A fail because semgrep is not
+  #      installed is a finding about the auditor's laptop.
+  #   3. semgrep over a medium repository is tens of seconds, and `detail` is
+  #      truncated at 200 characters, so the finding would be an unreadable
+  #      fragment of a shellcheck dump.
+  #
+  # So the rule runs `shellcheck` itself, over the repository's own *.sh
+  # files, and summarises: no repo code is executed, one tool instead of
+  # four, no network at any point (which is why there is no CCG_OFFLINE
+  # guard — there is nothing to guard), sub-second on this repository, and a
+  # detail that names the files rather than quoting the diagnostics. That is
+  # also what the id says: shellcheck-clean.
+  #
+  # `recommended`, not `required`, for reason 2, which shrinks but does not
+  # vanish: a `command` check has no way to report "not applicable", so a
+  # missing shellcheck must be either a vacuous pass — the silently-green
+  # rule this project has shipped twice — or a fail that is really about the
+  # environment. It fails, and says so in the detail; at this severity that
+  # costs a line in a report.
+  #
+  # testdata is pruned along with the vendored directories. Every repository
+  # this baseline scaffolds gets scripts/ci/testdata/bash/bad.sh, which is
+  # designed to fail every tool, so a sweep that included it would report
+  # every compliant repository red.
+  #
+  # Extensionless shell executables (bin/foo with a bash shebang) are not
+  # examined. That matches detect_stacks, which also looks only for *.sh, and
+  # it is a residual in the pass direction — recorded in references/bash.md
+  # rather than papered over.
+  #
+  # ONE INVOCATION over the whole list, not one per file, and the difference
+  # is a verdict rather than a runtime. ShellCheck resolves a `source` only
+  # against files it was given as input; per-file invocation raises SC1091
+  # ("not following") on every script that sources a helper. Measured on this
+  # repository: batched with `xargs -n 1 -P 12` it runs in 1.0s and reports
+  # findings in ALL TEN test files, none of them real. Serial and whole, it
+  # runs in 4.2s and reports none. The slower form is the correct one.
+  - id: bash.shellcheck-clean
+    category: quality
+    severity: recommended
+    check:
+      type: command
+      cmd: |
+        if ! command -v shellcheck >/dev/null 2>&1; then
+          echo "shellcheck is not installed, so this repository's shell scripts could not be checked. This is a finding about the machine running the audit, not about the repository."
+          exit 1
+        fi
+        files=()
+        while IFS= read -r -d '' f; do
+          files+=("$f")
+        done < <(find . -type d \( -name .git -o -name node_modules -o -name vendor \
+          -o -name .venv -o -name dist -o -name build -o -name testdata \) -prune \
+          -o -type f -name '*.sh' -print0 2>/dev/null)
+        if [ "${#files[@]}" -eq 0 ]; then exit 0; fi
+        bad="$(shellcheck -f gcc -- "${files[@]}" 2>/dev/null |
+          cut -d: -f1 | sed 's|^\./||' | sort -u | tr '\n' ' ')"
+        if [ -n "$bad" ]; then
+          echo "shellcheck reports findings in: ${bad% }"
+          exit 1
+        fi
+    remedy:
+      type: manual
+      text: >-
+        Run `shellcheck` over the files named in the finding and fix what it
+        reports. A diagnostic that is genuinely wrong for this code gets a
+        `# shellcheck disable=SCxxxx` comment with a reason, not a wider
+        exclusion.
+    rationale: >-
+      Wiring a linter in and never getting the repository clean produces the
+      worst of both: a red job everyone learns to ignore, and a real finding
+      that arrives in the same colour as the two hundred pre-existing ones.
+      This is the rule that says the standard is actually met today rather
+      than merely configured. It runs ShellCheck directly rather than the
+      repository's own scripts/ci/lint-bash.sh, because an audit that
+      executes a script supplied by the repository under audit is a different
+      and more dangerous tool than one that reads it.

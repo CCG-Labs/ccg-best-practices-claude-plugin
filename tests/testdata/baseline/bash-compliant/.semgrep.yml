@@ -1,0 +1,63 @@
+# The seven house rule ids bash.semgrep-config requires, plus one of the
+# repo's own — the rule asserts the seven are present, not that they are the
+# only ones, and this fixture is what pins that.
+#
+# The patterns are deliberately NOT the shipped ones: the rule reads ids out
+# of the YAML, so a fixture that copied assets/bash/semgrep.yml would prove
+# only that the file can be copied.
+rules:
+  - id: no-curl-pipe-shell
+    languages: [generic]
+    severity: ERROR
+    message: no curl | shell
+    pattern-regex: 'curl[^|]*\|\s*bash'
+    paths: {include: ["*.sh"]}
+
+  - id: no-eval
+    languages: [generic]
+    severity: ERROR
+    message: no eval
+    pattern-regex: '\beval\s'
+    paths: {include: ["*.sh"]}
+
+  - id: rm-rf-unguarded-variable
+    languages: [generic]
+    severity: WARNING
+    message: guard rm -rf
+    pattern-regex: 'rm\s+-rf\s+\$'
+    paths: {include: ["*.sh"]}
+
+  - id: no-predictable-tmp-path
+    languages: [generic]
+    severity: WARNING
+    message: use mktemp
+    pattern-regex: '/tmp/[A-Za-z0-9._-]+'
+    paths: {include: ["*.sh"]}
+
+  - id: function-naming-lower-snake-case
+    languages: [generic]
+    severity: WARNING
+    message: lower_snake_case
+    pattern-regex: '(?m)^\s*[a-z]*[A-Z]\w*\s*\(\)'
+    paths: {include: ["*.sh"]}
+
+  - id: constant-should-be-readonly
+    languages: [generic]
+    severity: WARNING
+    message: declare it readonly
+    pattern-regex: '(?m)^[A-Z][A-Z0-9_]*='
+    paths: {include: ["*.sh"]}
+
+  - id: no-backticks
+    languages: [generic]
+    severity: WARNING
+    message: use $(...)
+    pattern-regex: '`[^`]+`'
+    paths: {include: ["*.sh"]}
+
+  - id: house-rule-of-our-own
+    languages: [generic]
+    severity: WARNING
+    message: an extra rule the baseline knows nothing about
+    pattern-regex: 'DO_NOT_SHIP'
+    paths: {include: ["*.sh"]}

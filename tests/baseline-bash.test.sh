@@ -1,0 +1,465 @@
+#!/usr/bin/env bash
+# Fixture-based assertions for baseline/stacks/bash.yaml. Always --offline:
+# no bash rule reaches the network, and the suite must never need one.
+#
+# The stack manifest is loaded only for a repo detect_stacks reports as
+# `bash`, so every fixture here carries at least one *.sh file. A fixture
+# that lost its shell script would not fail these assertions — it would make
+# every one of them read an empty status — so the first assertion in the file
+# is that the manifest is loaded at all.
+#
+# Several fixtures below are workflow `run:` lines written as single-quoted
+# shell strings — `$(git ls-files "*.sh")` is data this file writes into a
+# YAML file, not a substitution it wants performed. Same reason
+# tests/docs-claims.test.sh carries this directive.
+# shellcheck disable=SC2016
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+readonly SCRIPT_DIR
+readonly ROOT="$SCRIPT_DIR/.."
+readonly AUDIT="$SCRIPT_DIR/../bin/ccg-audit"
+readonly APPLY="$SCRIPT_DIR/../bin/ccg-apply"
+readonly BASELINE="$SCRIPT_DIR/../baseline"
+readonly ASSETS="$SCRIPT_DIR/../assets"
+readonly DATA="$SCRIPT_DIR/testdata/baseline"
+# shellcheck source=tests/helpers.sh
+source "$SCRIPT_DIR/helpers.sh"
+# shellcheck source=tests/lib/audit-cache.sh
+source "$SCRIPT_DIR/lib/audit-cache.sh"
+# shellcheck source=bin/lib/remedies.sh
+source "$SCRIPT_DIR/../bin/lib/remedies.sh"
+
+# Fixtures sit inside this repo and have no .git of their own, so git would
+# resolve their remote to this repo's origin. Same guard the rest of the
+# suite uses.
+export GIT_CEILING_DIRECTORIES="$SCRIPT_DIR"
+export GIT_CONFIG_GLOBAL=/dev/null
+export GIT_CONFIG_NOSYSTEM=1
+unset GIT_DIR GIT_WORK_TREE
+
+WORK="$(mktemp -d)"
+readonly WORK
+trap 'rm -rf "$WORK"' EXIT # nosemgrep: rm-rf-unguarded-variable -- the path is a readonly mktemp -d, set before this line
+cache_init "$WORK/audit-cache"
+
+readonly BASH_RULE_IDS=(
+  bash.lint-script bash.lint-script-self-test bash.semgrep-config
+  bash.editorconfig-sh bash.precommit-hook bash.ci-job bash.shellcheck-clean
+)
+
+echo "Testing bash stack — the manifest is loaded, and only for a bash repo"
+
+assert_eq "the bash stack is detected on the bare fixture" "bash" \
+  "$(cached_audit "$DATA/bash-bare" | jq -r '.stacks | join(",")')"
+assert_eq "every bash rule is present in that report" "${#BASH_RULE_IDS[@]}" \
+  "$(cached_audit "$DATA/bash-bare" | jq '[.results[] | select(.stack == "bash")] | length')"
+# A repo with no shell script must not be audited against the bash manifest
+# at all. Without this, every "fails on the bare fixture" assertion below
+# could be satisfied by a rule that is simply never loaded.
+assert_eq "no bash rule is loaded for a repo with no shell scripts" "0" \
+  "$(cached_audit "$DATA/bare" | jq '[.results[] | select(.stack == "bash")] | length')"
+
+echo "Testing bash stack — the bare fixture"
+
+# bash-bare is one clean shell script and nothing else. Every rule that
+# asserts WIRING fails; bash.shellcheck-clean does not, because a repo with
+# one clean script really is shellcheck-clean — the missing thing there is
+# the gate, which is bash.ci-job's and bash.precommit-hook's finding.
+for id in bash.lint-script bash.lint-script-self-test bash.semgrep-config \
+  bash.precommit-hook bash.ci-job; do
+  assert_eq "$id fails on the bare fixture" "fail" \
+    "$(cached_status "$DATA/bash-bare" "$id")"
+done
+assert_eq "bash.shellcheck-clean passes on the bare fixture" "pass" \
+  "$(cached_status "$DATA/bash-bare" bash.shellcheck-clean)"
+# Gated on applies_when.path_exists: a repo with no .editorconfig at all is
+# core's quality.editorconfig finding, and one problem gets one finding.
+assert_eq "bash.editorconfig-sh skips when there is no .editorconfig" "skip" \
+  "$(cached_status "$DATA/bash-bare" bash.editorconfig-sh)"
+
+echo "Testing bash stack — the compliant fixture"
+
+for id in "${BASH_RULE_IDS[@]}"; do
+  assert_eq "$id passes on the compliant fixture" "pass" \
+    "$(cached_status "$DATA/bash-compliant" "$id")"
+done
+
+echo "Testing bash stack — severities follow decidability"
+
+severity_of() {
+  id="$1" yq -r '.rules[] | select(.id == strenv(id)) | .severity' \
+    "$BASELINE/stacks/bash.yaml"
+}
+# The four rules whose assertion is read out of a file or a filesystem are
+# `required`; the three that judge free-form text, run an external tool, or
+# cannot be satisfied by ccg-apply are not. That split is the house rule task
+# 3 paid eight commits to learn, so it is asserted rather than described.
+assert_eq "the decidable rules are required" "required required required" \
+  "$(severity_of bash.lint-script) $(severity_of bash.semgrep-config) $(severity_of bash.precommit-hook)"
+assert_eq "the rules that judge or execute are recommended" \
+  "recommended recommended recommended" \
+  "$(severity_of bash.lint-script-self-test) $(severity_of bash.editorconfig-sh) $(severity_of bash.shellcheck-clean)"
+
+echo "Testing bash stack — bash.semgrep-config names the ids that are missing"
+
+# The assertion is a yq query over the YAML, not a grep per id: the detail an
+# operator reads is the list of ids the config lacks, and there is no
+# hand-written negation anywhere in it.
+sg_repo() {
+  local dir="$WORK/sg-$1"
+  mkdir -p "$dir"
+  printf '#!/usr/bin/env bash\necho hi\n' >"$dir/script.sh"
+  shift
+  {
+    printf 'rules:\n'
+    printf '  - id: %s\n    languages: [generic]\n    severity: WARNING\n    message: x\n    pattern-regex: x\n' "$@"
+  } >"$dir/.semgrep.yml"
+  printf '%s' "$dir"
+}
+sg_partial="$(sg_repo partial no-eval no-backticks)"
+assert_eq "bash.semgrep-config fails when only two of the seven are present" "fail" \
+  "$(cached_status "$sg_partial" bash.semgrep-config)"
+assert_contains "...and the detail names every missing id" \
+  "$(cached_detail "$sg_partial" bash.semgrep-config)" \
+  "no-curl-pipe-shell,rm-rf-unguarded-variable,no-predictable-tmp-path,function-naming-lower-snake-case,constant-should-be-readonly"
+
+# A .semgrep.yml with no `rules:` key at all must be a fail naming all seven,
+# not a query error and not a pass.
+sg_empty="$WORK/sg-empty"
+mkdir -p "$sg_empty"
+printf '#!/usr/bin/env bash\necho hi\n' >"$sg_empty/script.sh"
+printf '# nothing here yet\nfoo: bar\n' >"$sg_empty/.semgrep.yml"
+assert_eq "bash.semgrep-config fails on a .semgrep.yml with no rules key" "fail" \
+  "$(cached_status "$sg_empty" bash.semgrep-config)"
+assert_contains "...naming all seven" \
+  "$(cached_detail "$sg_empty" bash.semgrep-config)" "no-curl-pipe-shell,no-eval,"
+
+echo "Testing bash stack — bash.precommit-hook asserts a scope, not one regex"
+
+pc_repo() {
+  local dir="$WORK/pc-$1"
+  mkdir -p "$dir"
+  printf '#!/usr/bin/env bash\necho hi\n' >"$dir/script.sh"
+  printf '%s\n' "$2" >"$dir/.pre-commit-config.yaml"
+  printf '%s' "$dir"
+}
+# An unscoped hook runs lint-bash.sh over every changed file, shell or not,
+# and lint-bash.sh answers by running shfmt on a Markdown file. That is the
+# failure the scope exists to prevent, and it is what this rule reports.
+pc_unscoped="$(pc_repo unscoped 'repos:
+  - repo: local
+    hooks:
+      - id: lint-bash
+        name: lint-bash
+        entry: scripts/ci/lint-bash.sh
+        language: script')"
+pc_other="$(pc_repo other 'repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: cef0300fd0fc4d2a87a85fa2093c6b283ea36f4b
+    hooks:
+      - id: check-yaml')"
+# `bash scripts/ci/lint-bash.sh` is a legitimate entry and must be accepted:
+# the assertion is that the linter is wired in, not that it is spelled as a
+# bare path.
+pc_wrapped="$(pc_repo wrapped 'repos:
+  - repo: local
+    hooks:
+      - id: lint-bash
+        name: lint-bash
+        entry: bash scripts/ci/lint-bash.sh
+        language: script
+        files: \.sh$')"
+assert_eq "bash.precommit-hook fails on a hook with no files scope" "fail" \
+  "$(cached_status "$pc_unscoped" bash.precommit-hook)"
+assert_eq "bash.precommit-hook fails when no hook runs the linter at all" "fail" \
+  "$(cached_status "$pc_other" bash.precommit-hook)"
+assert_eq "bash.precommit-hook accepts a wrapped entry" "pass" \
+  "$(cached_status "$pc_wrapped" bash.precommit-hook)"
+
+echo "Testing bash stack — bash.ci-job, and the controls for each widening"
+
+# ci_repo <name> <trigger block> <step lines...>: a repo whose single
+# workflow carries exactly that trigger block and those step lines.
+ci_repo() {
+  local dir="$WORK/ci-$1" triggers="$2"
+  mkdir -p "$dir/.github/workflows"
+  printf '#!/usr/bin/env bash\necho hi\n' >"$dir/script.sh"
+  shift 2
+  {
+    printf 'name: CI\n%s\n' "$triggers"
+    printf 'permissions:\n  contents: read\njobs:\n  lint:\n'
+    printf '    runs-on: ubuntu-latest\n    steps:\n'
+    printf '      %s\n' "$@"
+  } >"$dir/.github/workflows/ci.yml"
+  printf '%s' "$dir"
+}
+readonly BOTH_TRIGGERS='on:
+  push:
+  pull_request:'
+
+ci_plain="$(ci_repo plain "$BOTH_TRIGGERS" '- run: scripts/ci/lint-bash.sh $(git ls-files "*.sh")')"
+ci_dotslash="$(ci_repo dotslash "$BOTH_TRIGGERS" '- run: ./scripts/ci/lint-bash.sh a.sh')"
+ci_bash="$(ci_repo bashwrap "$BOTH_TRIGGERS" '- run: bash scripts/ci/lint-bash.sh a.sh')"
+assert_eq "bash.ci-job accepts a bare path invocation" "pass" \
+  "$(cached_status "$ci_plain" bash.ci-job)"
+assert_eq "bash.ci-job accepts ./ and a bash wrapper" "pass pass" \
+  "$(cached_status "$ci_dotslash" bash.ci-job) $(cached_status "$ci_bash" bash.ci-job)"
+
+# THE NEGATIVE CONTROLS, one per widening the matcher makes. Each contains
+# the words the widening would newly admit; a control that fails for some
+# other reason cannot catch a loosening.
+#
+#   mention   the path in an echo. The anchor is what rejects it — drop the
+#             command-position requirement and this goes green.
+#   comment   the path in a `#` comment inside a real run: block. Same
+#             anchor, different shape: the line has leading text.
+#   iffalse   a step GitHub never runs. Dropping the if: false filter admits it.
+#   pushonly  the invocation is real, but the workflow never sees a fork PR.
+#             Dropping the same-file trigger requirement admits it.
+#   splitfile triggers in one workflow, the invocation in another that has
+#             none. Reading the two files independently admits it.
+ci_mention="$(ci_repo mention "$BOTH_TRIGGERS" \
+  '- run: echo "TODO: wire up scripts/ci/lint-bash.sh one day"')"
+ci_comment="$(ci_repo comment "$BOTH_TRIGGERS" '- run: |' \
+  '    # scripts/ci/lint-bash.sh goes here eventually' '    true')"
+ci_iffalse="$(ci_repo iffalse "$BOTH_TRIGGERS" '- if: false' \
+  '  run: scripts/ci/lint-bash.sh a.sh')"
+ci_pushonly="$(ci_repo pushonly 'on:
+  push:' '- run: scripts/ci/lint-bash.sh a.sh')"
+assert_eq "bash.ci-job rejects a mention inside an echo" "fail" \
+  "$(cached_status "$ci_mention" bash.ci-job)"
+assert_eq "bash.ci-job rejects a mention in a comment inside a run block" "fail" \
+  "$(cached_status "$ci_comment" bash.ci-job)"
+assert_eq "bash.ci-job rejects a step disabled with if: false" "fail" \
+  "$(cached_status "$ci_iffalse" bash.ci-job)"
+assert_eq "bash.ci-job rejects a workflow triggered by push only" "fail" \
+  "$(cached_status "$ci_pushonly" bash.ci-job)"
+
+ci_split="$WORK/ci-split"
+mkdir -p "$ci_split/.github/workflows"
+printf '#!/usr/bin/env bash\necho hi\n' >"$ci_split/script.sh"
+printf 'name: T\non:\n  push:\n  pull_request:\npermissions:\n  contents: read\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n' \
+  >"$ci_split/.github/workflows/triggers.yml"
+printf 'name: L\non:\n  workflow_dispatch:\npermissions:\n  contents: read\njobs:\n  b:\n    runs-on: ubuntu-latest\n    steps:\n      - run: scripts/ci/lint-bash.sh a.sh\n' \
+  >"$ci_split/.github/workflows/lint.yml"
+assert_eq "bash.ci-job rejects triggers and invocation in different files" "fail" \
+  "$(cached_status "$ci_split" bash.ci-job)"
+
+# The finding must name the files it looked at, not report a bare exit
+# status. tests/docs-claims.test.sh enforces this for every command rule in
+# every manifest; this pins the sentence for the one most likely to be read.
+assert_contains "bash.ci-job's detail names the workflows it scanned" \
+  "$(cached_detail "$ci_mention" bash.ci-job)" "ci.yml"
+assert_contains "bash.ci-job's detail on a repo with no workflows says so" \
+  "$(cached_detail "$DATA/bash-bare" bash.ci-job)" "No workflow file under .github/workflows/"
+
+echo "Testing bash stack — bash.editorconfig-sh"
+
+ec_repo() {
+  local dir="$WORK/ec-$1"
+  mkdir -p "$dir"
+  printf '#!/usr/bin/env bash\necho hi\n' >"$dir/script.sh"
+  shift
+  printf '%s\n' "$@" >"$dir/.editorconfig"
+  printf '%s' "$dir"
+}
+ec_none="$(ec_repo none 'root = true' '' '[*]' 'indent_style = space')"
+ec_partial="$(ec_repo partial 'root = true' '[*.sh]' 'indent_style = space' 'indent_size = 2')"
+ec_cascade="$(ec_repo cascade 'root = true' '[*]' 'indent_style = space' 'indent_size = 2' \
+  '' '[*.sh]' 'switch_case_indent = true' 'binary_next_line = false' 'space_redirects = false')"
+ec_wrong="$(ec_repo wrong 'root = true' '[*.sh]' 'indent_style = tab' 'indent_size = 2' \
+  'switch_case_indent = true' 'binary_next_line = false' 'space_redirects = false')"
+assert_eq "bash.editorconfig-sh fails when there is no [*.sh] section" "fail" \
+  "$(cached_status "$ec_none" bash.editorconfig-sh)"
+assert_contains "...and names the settings that are unset" \
+  "$(cached_detail "$ec_none" bash.editorconfig-sh)" "switch_case_indent"
+assert_eq "bash.editorconfig-sh fails when the section is incomplete" "fail" \
+  "$(cached_status "$ec_partial" bash.editorconfig-sh)"
+# editorconfig cascades: a setting in [*] applies to *.sh unless [*.sh]
+# overrides it. A rule that only read [*.sh] would report this compliant
+# repository red.
+assert_eq "bash.editorconfig-sh honours a value inherited from [*]" "pass" \
+  "$(cached_status "$ec_cascade" bash.editorconfig-sh)"
+assert_eq "bash.editorconfig-sh fails on a wrong value, not just a missing key" "fail" \
+  "$(cached_status "$ec_wrong" bash.editorconfig-sh)"
+assert_contains "...and names the value it found" \
+  "$(cached_detail "$ec_wrong" bash.editorconfig-sh)" "indent_style is tab"
+
+echo "Testing bash stack — bash.shellcheck-clean"
+
+assert_eq "bash.shellcheck-clean fails on a repo whose script has findings" "fail" \
+  "$(cached_status "$DATA/bash-dirty" bash.shellcheck-clean)"
+assert_contains "...and names the offending file rather than dumping shellcheck" \
+  "$(cached_detail "$DATA/bash-dirty" bash.shellcheck-clean)" "script.sh"
+# The fixture directories this baseline itself ships are deliberately not
+# clean — scripts/ci/testdata/bash/bad.sh exists to fail every tool. A rule
+# that swept them would report every compliant repository red.
+assert_eq "bash.shellcheck-clean ignores anything under a testdata directory" "pass" \
+  "$(cached_status "$DATA/bash-compliant" bash.shellcheck-clean)"
+
+# With no shellcheck on PATH the rule must say it could not check, not pass.
+# A vacuous pass here is the silently-green-rule failure this project has
+# shipped twice.
+sc_cmd="$(id=bash.shellcheck-clean yq -r '.rules[] | select(.id == strenv(id)) | .check.cmd' \
+  "$BASELINE/stacks/bash.yaml")"
+sc_bash="$(command -v bash)"
+sc_empty="$WORK/empty-bin"
+mkdir -p "$sc_empty"
+sc_out="$(cd "$DATA/bash-bare" && PATH="$sc_empty" "$sc_bash" -c "$sc_cmd" 2>&1)" && sc_rc=0 || sc_rc=$?
+assert_eq "bash.shellcheck-clean fails when shellcheck is not installed" "1" "$sc_rc"
+assert_contains "...and says so rather than blaming the repository" "$sc_out" \
+  "shellcheck is not installed"
+
+echo "Testing bash stack — ccg-apply"
+
+applied="$WORK/applied"
+cp -r "$DATA/bash-bare" "$applied"
+"$APPLY" --repo "$applied" --baseline "$BASELINE" --assets "$ASSETS" --offline >/dev/null || true
+cache_reset
+for id in bash.lint-script bash.semgrep-config bash.precommit-hook bash.ci-job \
+  bash.shellcheck-clean; do
+  assert_eq "$id passes after one ccg-apply" "pass" "$(cached_status "$applied" "$id")"
+done
+assert_eq "no required rule fails after one ccg-apply" "0" \
+  "$(cached_audit "$applied" | jq '.score.required.fail')"
+# The scaffolded lint script must be executable, or pre-commit's
+# `language: script` hook cannot run it and the CI job fails on the first
+# push. copy_asset preserves the asset's mode; this is what pins that.
+assert_eq "the scaffolded lint script is executable" "yes" \
+  "$([ -x "$applied/scripts/ci/lint-bash.sh" ] && echo yes || echo no)"
+assert_eq "the scaffolded lint script is byte-identical to the asset" "" \
+  "$(diff "$ASSETS/bash/lint-bash.sh" "$applied/scripts/ci/lint-bash.sh" || echo differs)"
+assert_eq "the scaffolded workflow is byte-identical to the asset" "" \
+  "$(diff "$ASSETS/bash/lint-workflow.yml" "$applied/.github/workflows/bash-lint.yml" || echo differs)"
+
+# The two recommended rules ccg-apply cannot clear in one pass, each for a
+# stated reason. bash.lint-script-self-test needs three files and the engine
+# has no directory remedy; bash.editorconfig-sh was SKIPPED at the audit that
+# chose the remedies (no .editorconfig existed yet) and so was never offered
+# one on this run.
+assert_eq "bash.lint-script-self-test still fails after ccg-apply" "fail" \
+  "$(cached_status "$applied" bash.lint-script-self-test)"
+assert_eq "bash.editorconfig-sh fails after the first ccg-apply" "fail" \
+  "$(cached_status "$applied" bash.editorconfig-sh)"
+"$APPLY" --repo "$applied" --baseline "$BASELINE" --assets "$ASSETS" --offline >/dev/null || true
+cache_reset
+assert_eq "bash.editorconfig-sh passes after a second ccg-apply" "pass" \
+  "$(cached_status "$applied" bash.editorconfig-sh)"
+
+echo "Testing bash stack — the merge into .pre-commit-config.yaml"
+
+# The first live append_unique in this project. Plan 2's idempotence
+# assertion could never fail because every remedy before this one was a
+# copy_asset, so the merge below is run TWICE directly rather than through
+# ccg-apply — a second ccg-apply would find the rule already passing and
+# apply no remedy at all, which proves nothing about the merge.
+merge_rule="$(id=bash.precommit-hook yq -o=json -I=0 \
+  '.rules[] | select(.id == strenv(id))' "$BASELINE/stacks/bash.yaml" |
+  jq -c '{id, remedy}')"
+merged="$WORK/merged"
+mkdir -p "$merged"
+printf '# kept by ccg\nrepos:\n  - repo: https://github.com/pre-commit/pre-commit-hooks\n    rev: cef0300fd0fc4d2a87a85fa2093c6b283ea36f4b\n    hooks:\n      - id: check-yaml\n' \
+  >"$merged/.pre-commit-config.yaml"
+chmod 644 "$merged/.pre-commit-config.yaml"
+apply_remedy "$merge_rule" "$merged" "$ASSETS" 0 >/dev/null
+after_one="$(cat "$merged/.pre-commit-config.yaml")"
+apply_remedy "$merge_rule" "$merged" "$ASSETS" 0 >/dev/null
+after_two="$(cat "$merged/.pre-commit-config.yaml")"
+
+assert_eq "the merge appends the local hook to an existing config" "2" \
+  "$(yq '.repos | length' "$merged/.pre-commit-config.yaml")"
+assert_eq "the pre-existing hook repo survives the merge" \
+  "https://github.com/pre-commit/pre-commit-hooks" \
+  "$(yq -r '.repos[0].repo' "$merged/.pre-commit-config.yaml")"
+assert_eq "the target's leading comment survives the merge" "yes" \
+  "$(grep -q '^# kept by ccg$' "$merged/.pre-commit-config.yaml" && echo yes || echo no)"
+assert_eq "the target's file mode survives the merge" "644" \
+  "$(stat -c '%a' "$merged/.pre-commit-config.yaml")"
+# The discriminating assertion: a merge that appended unconditionally would
+# leave two `repo: local` entries and two lint-bash hooks here.
+assert_eq "a second merge adds nothing" "$after_one" "$after_two"
+assert_eq "there is exactly one repo: local entry after two merges" "1" \
+  "$(yq '[.repos[] | select(.repo == "local")] | length' "$merged/.pre-commit-config.yaml")"
+assert_eq "there is exactly one lint-bash hook after two merges" "1" \
+  "$(yq '[.repos[].hooks[] | select(.id == "lint-bash")] | length' "$merged/.pre-commit-config.yaml")"
+# ...and the merged file satisfies the very rule whose remedy produced it,
+# read with that rule's own query out of the manifest rather than a copy of
+# it here — a copy is a copy that can disagree.
+merge_query="$(id=bash.precommit-hook yq -r \
+  '.rules[] | select(.id == strenv(id)) | .check.query' "$BASELINE/stacks/bash.yaml")"
+assert_eq "bash.precommit-hook's own query is satisfied by the merged config" "true" \
+  "$(yq -r "$merge_query" "$merged/.pre-commit-config.yaml")"
+
+# THE COLLISION, and it is a limitation rather than a bug in this stack.
+# append_unique dedupes by `repo`, and every stack that ships a project-local
+# hook uses the single namespace `repo: local`. A repo that already has ANY
+# local hook block therefore keeps it and silently does not gain lint-bash.
+# Tasks 5-7 add a second local block each; measured here so they inherit the
+# knowledge rather than the bug report.
+collide="$WORK/collide"
+mkdir -p "$collide"
+printf 'repos:\n  - repo: local\n    hooks:\n      - id: something-else\n        name: something else\n        entry: true\n        language: system\n' \
+  >"$collide/.pre-commit-config.yaml"
+apply_remedy "$merge_rule" "$collide" "$ASSETS" 0 >/dev/null
+assert_eq "append_unique keyed on repo cannot add a second local block" "0" \
+  "$(yq '[.repos[].hooks[] | select(.id == "lint-bash")] | length' \
+    "$collide/.pre-commit-config.yaml")"
+
+# ...and a target whose .repos is an array of scalars is a hard failure
+# rather than a merge that silently does nothing. Plan 1 fixed this; the
+# bash stack is the first manifest that can reach it.
+scalars="$WORK/scalars"
+mkdir -p "$scalars"
+printf 'repos:\n  - local\n  - other\n' >"$scalars/.pre-commit-config.yaml"
+assert_exit_code "append_unique refuses an array of scalars" 1 \
+  apply_remedy "$merge_rule" "$scalars" "$ASSETS" 0
+
+echo "Testing bash stack — the shipped assets satisfy the rules they scaffold"
+
+# Every asset, exactly as ccg-apply writes it, measured against the rule it
+# is the remedy for. Copied rather than hand-written so the check cannot
+# drift from what ships.
+asset_repo="$WORK/asset-repo"
+mkdir -p "$asset_repo/.github/workflows" "$asset_repo/scripts/ci/testdata/bash"
+printf '#!/usr/bin/env bash\necho hi\n' >"$asset_repo/script.sh"
+cp "$ASSETS/bash/lint-bash.sh" "$asset_repo/scripts/ci/lint-bash.sh"
+cp "$ASSETS/bash/lint-bash.test.sh" "$asset_repo/scripts/ci/lint-bash.test.sh"
+cp "$ASSETS/bash/testdata/bash/good.sh" "$asset_repo/scripts/ci/testdata/bash/good.sh"
+cp "$ASSETS/bash/testdata/bash/bad.sh" "$asset_repo/scripts/ci/testdata/bash/bad.sh"
+cp "$ASSETS/bash/semgrep.yml" "$asset_repo/.semgrep.yml"
+cp "$ASSETS/bash/precommit-fragment.yaml" "$asset_repo/.pre-commit-config.yaml"
+cp "$ASSETS/bash/lint-workflow.yml" "$asset_repo/.github/workflows/bash-lint.yml"
+for id in bash.lint-script bash.lint-script-self-test bash.semgrep-config \
+  bash.precommit-hook bash.ci-job bash.shellcheck-clean; do
+  assert_eq "$id passes against the shipped assets" "pass" \
+    "$(cached_status "$asset_repo" "$id")"
+done
+# The shipped workflow is also evaluated by three `required` CORE rules the
+# moment it lands. A mistake there is a red CI in every client repo on the
+# day the stack is scaffolded — the exact risk task 3 recorded for
+# assets/core/baseline.yml.
+for id in quality.ci-permissions quality.actions-sha-pinned quality.no-static-aws-keys \
+  quality.ci-workflow; do
+  assert_eq "$id passes against the shipped bash workflow" "pass" \
+    "$(cached_status "$asset_repo" "$id")"
+done
+
+echo "Testing bash stack — this repository complies with its own bash rules"
+
+# Dogfooding, byte-identical rather than merely present, so an edit to an
+# asset that would break a client repo breaks this repo's CI in the same push.
+for pair in "lint-bash.sh:scripts/ci/lint-bash.sh" \
+  "lint-bash.test.sh:scripts/ci/lint-bash.test.sh" \
+  "testdata/bash/good.sh:scripts/ci/testdata/bash/good.sh" \
+  "testdata/bash/bad.sh:scripts/ci/testdata/bash/bad.sh" \
+  "semgrep.yml:.semgrep.yml" \
+  "lint-workflow.yml:.github/workflows/bash-lint.yml"; do
+  assert_eq "this repo ships assets/bash/${pair%%:*} verbatim" "" \
+    "$(diff "$ASSETS/bash/${pair%%:*}" "$ROOT/${pair#*:}" || echo differs)"
+done
+assert_eq "this repo's own audit has no failing bash rule" "" \
+  "$("$AUDIT" --repo "$ROOT" --baseline "$BASELINE" --offline --format json 2>/dev/null |
+    jq -r '[.results[] | select(.stack == "bash" and .status == "fail") | .id] | join(", ")')"
+
+finish_tests

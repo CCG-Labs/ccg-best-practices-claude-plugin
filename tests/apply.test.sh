@@ -15,7 +15,7 @@ source "$SCRIPT_DIR/../bin/lib/remedies.sh"
 
 WORK="$(mktemp -d)"
 readonly WORK
-trap 'rm -rf "$WORK"' EXIT
+trap 'rm -rf "$WORK"' EXIT # nosemgrep: rm-rf-unguarded-variable -- the path is a readonly mktemp -d, set before this line
 
 # Runs apply_remedy in a fresh subshell with $1 prepended to PATH, so a
 # fake cp/mkdir executable placed there is used instead of the real one.
@@ -98,7 +98,7 @@ mkdir -p "$WORK/symlink_copy/repo"
 printf 'outside content\n' >"$WORK/symlink_copy/OUTSIDE.md"
 ln -s "$WORK/symlink_copy/OUTSIDE.md" "$WORK/symlink_copy/repo/README.md"
 rule='{"id":"t","remedy":{"type":"copy_asset","src":"core/README.md","dest":"README.md"}}'
-CCG_FORCE=1
+CCG_FORCE=1 # nosemgrep: constant-should-be-readonly -- a per-call env override, not a script constant
 assert_exit_code "copy_asset refuses to write through a symlink, even with --force" 1 \
   apply_remedy "$rule" "$WORK/symlink_copy/repo" "$ASSETS" 0
 unset CCG_FORCE
@@ -153,7 +153,7 @@ assert_exit_code "no file is created outside the repo through the symlinked dire
 
 printf 'outside original\n' >"$WORK/dirlink/outside/file.md"
 rule='{"id":"t","remedy":{"type":"copy_asset","src":"core/README.md","dest":"linkdir/file.md"}}'
-CCG_FORCE=1
+CCG_FORCE=1 # nosemgrep: constant-should-be-readonly -- a per-call env override, not a script constant
 assert_exit_code "copy_asset --force still rejects a dest through a symlinked directory" 1 \
   apply_remedy "$rule" "$WORK/dirlink/repo" "$ASSETS" 0
 unset CCG_FORCE

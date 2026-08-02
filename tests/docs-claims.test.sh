@@ -64,7 +64,7 @@ unset GIT_DIR GIT_WORK_TREE
 
 WORK="$(mktemp -d)"
 readonly WORK
-trap 'rm -rf "$WORK"' EXIT
+trap 'rm -rf "$WORK"' EXIT # nosemgrep: rm-rf-unguarded-variable -- the path is a readonly mktemp -d, set before this line
 cache_init "$WORK/audit-cache"
 
 # claim <doc path, repo-relative> <verbatim phrase from it> <expected> <actual>
@@ -102,8 +102,24 @@ detail_of() {
   fi
 }
 
+# EVERY manifest, not just core, and that is a carry-forward rather than a
+# tidy-up. Four guards in this file globbed baseline/core.yaml alone: the
+# bare-detail guard and its coverage assertion, and the two slug guards. A
+# stack rule emitting `exit 1, want 0:` or re-deriving the owner/repo slug in
+# its own check.cmd was invisible to all four the moment baseline/stacks/
+# existed. The array is built from the filesystem so task 5's manifest joins
+# the guarded set on the commit that adds it, rather than when somebody
+# remembers to extend a list.
+MANIFESTS=("$BASELINE/core.yaml") # nosemgrep: constant-should-be-readonly -- built below, then frozen
+for _m in "$BASELINE"/stacks/*.yaml; do
+  [ -f "$_m" ] && MANIFESTS+=("$_m")
+done
+readonly MANIFESTS
+assert_eq "the stack manifests are in the guarded set" "core.yaml bash.yaml" \
+  "$(basename -a "${MANIFESTS[@]}" | tr '\n' ' ' | sed 's/ $//')"
+
 severity_of() {
-  id="$1" yq -r '.rules[] | select(.id == strenv(id)) | .severity' "$BASELINE/core.yaml"
+  id="$1" yq -r '.rules[] | select(.id == strenv(id)) | .severity' "${MANIFESTS[@]}"
 }
 
 echo "Testing documented claims — quality.actions-sha-pinned coverage"
@@ -349,12 +365,22 @@ echo "Testing documented claims — pre-commit rev pinning"
 # Read out of the YAML rather than grepped, so a `rev:` that yq resolves
 # differently from a regex cannot pass. Both files, because the claim is that
 # this repo pins its own hooks the way it tells everyone else to.
+#
+# `repo: local` is excluded from both functions, and the exclusion is load
+# bearing rather than cosmetic. A local hook runs a script out of the
+# repository itself and has no upstream revision to pin — but the first
+# version of tagged_revs did not know that, and the moment the bash stack
+# merged a local block into this repo's config, `null | test(...)` made jq
+# EXIT, the command substitution came back empty, and the claim passed
+# vacuously. `// ""` keeps a genuinely missing rev on a real hook repo a
+# finding rather than an error.
 readonly PRECOMMIT_CONFIGS=(assets/core/pre-commit-config.yaml .pre-commit-config.yaml)
 tagged_revs() {
   local f out=""
   for f in "${PRECOMMIT_CONFIGS[@]}"; do
     out="$out$(yq -o=json '.' "$ROOT/$f" |
-      jq -r --arg f "$f" '[.repos[] | select((.rev | test("^[0-9a-f]{40}$")) | not)
+      jq -r --arg f "$f" '[.repos[] | select(.repo != "local")
+                           | select(((.rev // "") | test("^[0-9a-f]{40}$")) | not)
                            | "\($f):\(.rev)"] | join(" ")')"
   done
   printf '%s' "$out"
@@ -362,14 +388,28 @@ tagged_revs() {
 hook_repo_count() {
   local f total=0
   for f in "${PRECOMMIT_CONFIGS[@]}"; do
-    total=$((total + $(yq -o=json '.' "$ROOT/$f" | jq '.repos | length')))
+    total=$((total + $(yq -o=json '.' "$ROOT/$f" |
+      jq '[.repos[] | select(.repo != "local")] | length')))
+  done
+  printf '%s' "$total"
+}
+# The local blocks are counted separately, so that dropping one — which is
+# how bash.precommit-hook would stop being satisfied by this repository —
+# cannot hide inside a total that excludes them.
+local_hook_count() {
+  local f total=0
+  for f in "${PRECOMMIT_CONFIGS[@]}"; do
+    total=$((total + $(yq -o=json '.' "$ROOT/$f" |
+      jq '[.repos[] | select(.repo == "local")] | length')))
   done
   printf '%s' "$total"
 }
 claim references/quality.md '**Every `rev:` in `assets/core/pre-commit-config.yaml` — and in this' \
   "" "$(tagged_revs)"
-assert_eq "[references/quality.md] ...and there are still five hook repositories to pin" \
+assert_eq "[references/quality.md] ...and there are still five pinnable hook repositories" \
   "5" "$(hook_repo_count)"
+assert_eq "[references/bash.md] ...plus the one local block the bash stack merges in" \
+  "1" "$(local_hook_count)"
 
 # The other half of the pinning argument: something has to bump the pin. The
 # sentence used to say "that is Dependabot's job either way" while the shipped
@@ -504,12 +544,28 @@ claim baseline/SCHEMA.md 'detail: "exit 1, want 0: "' \
 #               verdict of fail: on bad-ci and bare it is vacuous or skipped,
 #               and the scaffolded repo satisfies it.
 #
-# Those five reach every `command` rule that can produce a verdict in an
+#   bash-rules  a repo detect_stacks reports as `bash`, holding a script
+#               ShellCheck rejects and an .editorconfig with no [*.sh]
+#               section. None of the five fixtures above contains a *.sh file
+#               at all, so before this one baseline/stacks/bash.yaml's four
+#               `command` rules were never loaded here, let alone driven to a
+#               verdict — the whole stack manifest was outside the guard.
+#
+# Those six reach every `command` rule that can produce a verdict in an
 # offline suite. The remaining three are the branch rules, gated on
 # `online: true`, and the coverage assertion below derives its expectation
-# from the manifest rather than listing them, so a new `command` rule that no
-# fixture drives goes red here naming itself.
+# from EVERY manifest rather than listing them, so a new `command` rule that
+# no fixture drives goes red here naming itself.
 readonly BARE_DETAIL="exit 1, want 0: "
+
+# Deliberately not the committed bash-dirty fixture on its own: that repo has
+# no .editorconfig, so bash.editorconfig-sh would skip rather than fail, and
+# a `skip` cannot emit a bare detail. The .editorconfig here exists and is
+# incomplete, which is the state that produces a verdict.
+bare_detail_bash="$WORK/bare-detail-bash"
+mkdir -p "$bare_detail_bash"
+cp "$DATA/bash-dirty/script.sh" "$bare_detail_bash/script.sh"
+printf 'root = true\n\n[*]\nindent_style = space\n' >"$bare_detail_bash/.editorconfig"
 
 bare_detail_scaffolded="$WORK/bare-detail-scaffolded"
 mkdir -p "$bare_detail_scaffolded"
@@ -523,7 +579,7 @@ git -C "$bare_detail_gitonly" init -q
 
 bare_detail_reached=""
 for fixture in "$DATA/bad-ci" "$DATA/bare" "$DATA/ci-tests-only" \
-  "$bare_detail_scaffolded" "$bare_detail_gitonly"; do
+  "$bare_detail_scaffolded" "$bare_detail_gitonly" "$bare_detail_bash"; do
   bare_detail_report="$(cached_audit "$fixture")"
   assert_eq "no shipped rule reports a bare '$BARE_DETAIL' on the $(basename "$fixture") fixture" "" \
     "$(jq -r --arg d "$BARE_DETAIL" \
@@ -536,11 +592,14 @@ done
 # The coverage half. Without it the four assertions above are satisfied by a
 # rule that never runs, which is the state this guard was in.
 readonly OFFLINE_COMMAND_IDS="$WORK/offline-command-ids"
+# grep -v '^---$': yq emits a document separator between the outputs of two
+# input files, and a stray `---` sorted to the top of this list would be
+# compared against a rule id and never match anything.
 yq -r '.rules[] | select(.check.type == "command" and .applies_when.online != true) | .id' \
-  "$BASELINE/core.yaml" | sort >"$OFFLINE_COMMAND_IDS"
+  "${MANIFESTS[@]}" | grep -v '^---$' | sort >"$OFFLINE_COMMAND_IDS"
 bare_detail_covered="$(printf '%s' "$bare_detail_reached" | sort -u |
   grep -Fxf "$OFFLINE_COMMAND_IDS" | tr '\n' ' ')" || true
-assert_eq "every command rule that can fail offline is driven to a fail by one of those five fixtures" \
+assert_eq "every command rule that can fail offline is driven to a fail by one of those six fixtures" \
   "$(tr '\n' ' ' <"$OFFLINE_COMMAND_IDS")" "$bare_detail_covered"
 
 echo "Testing documented claims — the resting state after one ccg-apply"
@@ -816,13 +875,17 @@ claim references/github.md 'every remaining copy must stay identical.' \
 # they all did. A regression here is worse than one in a remedy: it corrupts
 # what a `required` rule *audits*, so the wrong repository is scored and
 # reported on, rather than merely written to.
+#
+# Both read EVERY manifest. A stack rule is as capable of shelling out to
+# `git remote get-url origin` as a core one, and a stack manifest was outside
+# this guard until baseline/stacks/ existed to put inside it.
 assert_eq "[references/github.md] no check.cmd re-derives the slug for itself" "" \
   "$(yq -r '[.rules[] | select(.check.cmd // "" | test("remote get-url origin")) | .id]
-            | join(", ")' "$BASELINE/core.yaml")"
+            | join(", ")' "${MANIFESTS[@]}")"
 assert_eq "[references/github.md] every github command check names its target with {owner_repo}" "" \
   "$(yq -r '[.rules[] | select(.category == "github" and .check.type == "command")
             | select(.check.cmd | test("\\{owner_repo\\}") | not) | .id]
-            | join(", ")' "$BASELINE/core.yaml")"
+            | join(", ")' "${MANIFESTS[@]}")"
 
 claim baseline/SCHEMA.md 'writes a single line to stderr naming' \
   "ccg-audit: origin is a github.com URL this engine cannot parse into owner/name, so every github rule will skip: git://github.com/owner/repo.git" \
@@ -1090,6 +1153,194 @@ assert_eq "gh.no-force-push fails on a genuinely unprotected main" "1" "$RULE_RC
 assert_eq "gh.no-force-push says so of a main that exists" \
   "yes" "$(says "main allows force pushes")"
 
+echo "Testing documented claims — the bash stack"
+
+# Every sentence below is one references/bash.md states about behaviour, and
+# every one of them is a sentence that could have been written from memory.
+# The stack's own fixture assertions live in tests/baseline-bash.test.sh;
+# what is registered here is the PROSE, which is the thing that has gone
+# stale eight times in this project and zero times since this file existed.
+readonly BDATA="$DATA"
+
+# A bash repo built at run time, so the shapes each claim is about are
+# visible at the assertion rather than three directories away.
+bash_repo() {
+  local dir="$WORK/bash-$1"
+  mkdir -p "$dir"
+  printf '#!/usr/bin/env bash\nset -euo pipefail\necho hi\n' >"$dir/script.sh"
+  printf '%s' "$dir"
+}
+
+# The severity split. Four decidable rules are required; the three that
+# judge, execute, or cannot be remedied are not.
+claim references/bash.md 'rule that came out of it is that **severity follows decidability**, and this' \
+  "required required required required recommended recommended recommended" \
+  "$(severity_of bash.lint-script) $(severity_of bash.semgrep-config) $(severity_of bash.precommit-hook) $(severity_of bash.ci-job) $(severity_of bash.editorconfig-sh) $(severity_of bash.lint-script-self-test) $(severity_of bash.shellcheck-clean)"
+
+# editorconfig cascades. A repo that sets indent_style in [*] and only the
+# shfmt-specific keys in [*.sh] is compliant; the glob form is not
+# recognised and reads as red, which is why the rule is recommended.
+ec_cascade="$(bash_repo ec-cascade)"
+printf 'root = true\n[*]\nindent_style = space\nindent_size = 2\n\n[*.sh]\nswitch_case_indent = true\nbinary_next_line = false\nspace_redirects = false\n' \
+  >"$ec_cascade/.editorconfig"
+ec_glob="$(bash_repo ec-glob)"
+printf 'root = true\n[*.{sh,bash}]\nindent_style = space\nindent_size = 2\nswitch_case_indent = true\nbinary_next_line = false\nspace_redirects = false\n' \
+  >"$ec_glob/.editorconfig"
+claim references/bash.md '**editorconfig cascades, and this honours it.**' \
+  "pass" "$(status_of "$ec_cascade" bash.editorconfig-sh)"
+claim references/bash.md '**Glob matching is not implemented.**' \
+  "fail" "$(status_of "$ec_glob" bash.editorconfig-sh)"
+
+# The scope assertion, both halves in one expectation because they only mean
+# something together: a different scope passes, no scope at all fails.
+pc_alt="$(bash_repo pc-alt)"
+printf 'repos:\n  - repo: local\n    hooks:\n      - id: lint-bash\n        name: lint-bash\n        entry: bash scripts/ci/lint-bash.sh\n        language: script\n        files: \\.(sh|bash)$\n' \
+  >"$pc_alt/.pre-commit-config.yaml"
+pc_bare="$(bash_repo pc-bare)"
+printf 'repos:\n  - repo: local\n    hooks:\n      - id: lint-bash\n        name: lint-bash\n        entry: scripts/ci/lint-bash.sh\n        language: script\n' \
+  >"$pc_bare/.pre-commit-config.yaml"
+claim references/bash.md '**It asserts that a scope exists, not that the scope is `\.sh$`.**' \
+  "pass fail" \
+  "$(status_of "$pc_alt" bash.precommit-hook) $(status_of "$pc_bare" bash.precommit-hook)"
+
+# bash.ci-job's rejection table, measured rather than described. Each row is
+# a widening this matcher would admit if one clause were dropped.
+ci_wf() {
+  local dir="$WORK/bashci-$1"
+  mkdir -p "$dir/.github/workflows"
+  printf '#!/usr/bin/env bash\necho hi\n' >"$dir/script.sh"
+  printf '%s\n' "$2" >"$dir/.github/workflows/ci.yml"
+  printf '%s' "$dir"
+}
+readonly WF_HEAD='name: CI
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:'
+ci_echo="$(ci_wf echo "$WF_HEAD
+      - run: echo \"TODO: wire up scripts/ci/lint-bash.sh one day\"")"
+ci_cmt="$(ci_wf cmt "$WF_HEAD
+      - run: |
+          # scripts/ci/lint-bash.sh goes here eventually
+          true")"
+ci_iff="$(ci_wf iff "$WF_HEAD
+      - if: false
+        run: scripts/ci/lint-bash.sh a.sh")"
+ci_push="$(ci_wf push 'name: CI
+on:
+  push:
+permissions:
+  contents: read
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - run: scripts/ci/lint-bash.sh a.sh')"
+ci_ok="$(ci_wf ok "$WF_HEAD
+      - run: sudo bash ./scripts/ci/lint-bash.sh a.sh")"
+claim references/bash.md '| `echo "TODO: wire up scripts/ci/lint-bash.sh one day"` | **fail** | dropping the command-position anchor |' \
+  "fail fail fail fail pass" \
+  "$(status_of "$ci_echo" bash.ci-job) $(status_of "$ci_cmt" bash.ci-job) $(status_of "$ci_iff" bash.ci-job) $(status_of "$ci_push" bash.ci-job) $(status_of "$ci_ok" bash.ci-job)"
+# ...and the clause the rule deliberately does NOT assert. A job handed one
+# file is green, so a reader must not take this as "every script is linted".
+ci_onefile="$(ci_wf onefile "$WF_HEAD
+      - run: scripts/ci/lint-bash.sh only-one.sh")"
+claim references/bash.md '**It does not assert which files the job is given.**' \
+  "pass" "$(status_of "$ci_onefile" bash.ci-job)"
+
+# bash.shellcheck-clean: the tool it runs, the directory it prunes, and the
+# one thing it cannot report honestly.
+claim references/bash.md '**It runs ShellCheck, not `scripts/ci/lint-bash.sh`,**' \
+  "no" \
+  "$(id=bash.shellcheck-clean yq -r '.rules[] | select(.id == strenv(id)) | .check.cmd' \
+    "$BASELINE/stacks/bash.yaml" | grep -q 'lint-bash' && echo yes || echo no)"
+claim references/bash.md 'prunes the same' \
+  "pass" "$(status_of "$BDATA/bash-compliant" bash.shellcheck-clean)"
+sc_missing_cmd="$(id=bash.shellcheck-clean yq -r '.rules[] | select(.id == strenv(id)) | .check.cmd' \
+  "$BASELINE/stacks/bash.yaml")"
+sc_nobin="$WORK/sc-nobin"
+mkdir -p "$sc_nobin"
+sc_missing_out="$(cd "$BDATA/bash-bare" && PATH="$sc_nobin" "$(command -v bash)" \
+  -c "$sc_missing_cmd" 2>&1)" || true
+claim references/bash.md 'is not installed, so this repository'"'"'s shell scripts could not be checked"* —' \
+  "yes" "$(case "$sc_missing_out" in *"shellcheck is not installed"*) echo yes ;; *) echo no ;; esac)"
+
+# The `no-backticks` deviation, measured in both directions: zero findings
+# over this repository's own shell, and the bad fixture still caught.
+bt_files=()
+while IFS= read -r bt_f; do bt_files+=("$bt_f"); done < <(
+  git -C "$ROOT" ls-files '*.sh' | grep -v '/testdata/' || true
+)
+bt_hits() {
+  (cd "$ROOT" && semgrep scan --config .semgrep.yml --quiet --disable-version-check \
+    --metrics=off --json "$@" 2>/dev/null | jq '[.results[]
+      | select((.check_id | split(".") | last) == "no-backticks")] | length')
+}
+if command -v semgrep >/dev/null 2>&1; then
+  claim references/bash.md '**253 findings, of which zero were command' \
+    "0 1" \
+    "$(bt_hits "${bt_files[@]}") $(bt_hits scripts/ci/testdata/bash/bad.sh)"
+else
+  echo "  SKIP: semgrep is not installed, so the no-backticks measurement was not made"
+fi
+
+# The two composition points the shared plan text specifies, of which this
+# stack has one. A dependabot fragment for bash does not exist and is not
+# shipped; asserting its absence is what stops a later task adding an empty
+# one to satisfy a checklist.
+claim references/bash.md 'There is no `bash` package ecosystem for' \
+  "no merge_asset:.pre-commit-config.yaml" \
+  "$(if [ -e "$ASSETS/bash/dependabot-fragment.yml" ]; then echo yes; else echo no; fi) $(yq -r '[.rules[] | select(.remedy.type == "merge_asset") | .remedy.type + ":" + .remedy.dest] | join(" ")' "$BASELINE/stacks/bash.yaml")"
+
+# The one rule ccg-apply cannot satisfy, and the one that needs two passes.
+# Both are sentences a reader will act on, so both are measured against a
+# real scaffold rather than argued.
+bash_scaffold="$(bash_repo scaffold)"
+"$APPLY" --repo "$bash_scaffold" --baseline "$BASELINE" --assets "$ASSETS" \
+  --offline >/dev/null 2>&1 || true
+cache_reset
+claim references/bash.md '**`ccg-apply` cannot satisfy this one,**' \
+  "fail manual" \
+  "$(status_of "$bash_scaffold" bash.lint-script-self-test) $(cached_audit "$bash_scaffold" | jq -r '.results[] | select(.id == "bash.lint-script-self-test") | .remedy.type')"
+claim references/bash.md '**The rule is red at the end of' \
+  "fail 0" \
+  "$(status_of "$bash_scaffold" bash.editorconfig-sh) $(cached_audit "$bash_scaffold" | jq -r .score.required.fail)"
+"$APPLY" --repo "$bash_scaffold" --baseline "$BASELINE" --assets "$ASSETS" \
+  --offline >/dev/null 2>&1 || true
+cache_reset
+assert_eq "[references/bash.md] ...and green after the second" "pass" \
+  "$(status_of "$bash_scaffold" bash.editorconfig-sh)"
+
+# The repo: local collision. It is a limitation this stack lives with and a
+# bug tasks 5-7 would otherwise rediscover, so it is measured here as well as
+# in the stack's own suite.
+collide="$WORK/bash-collide"
+mkdir -p "$collide"
+printf 'repos:\n  - repo: local\n    hooks:\n      - id: other\n        name: other\n        entry: true\n        language: system\n' \
+  >"$collide/.pre-commit-config.yaml"
+collide_rule="$(id=bash.precommit-hook yq -o=json -I=0 \
+  '.rules[] | select(.id == strenv(id))' "$BASELINE/stacks/bash.yaml" | jq -c '{id, remedy}')"
+(
+  # shellcheck source=bin/lib/remedies.sh
+  source "$SCRIPT_DIR/../bin/lib/remedies.sh"
+  apply_remedy "$collide_rule" "$collide" "$ASSETS" 0 >/dev/null 2>&1 || true
+)
+claim references/bash.md 'keeps it and silently does not gain' \
+  "0" \
+  "$(yq '[.repos[].hooks[] | select(.id == "lint-bash")] | length' "$collide/.pre-commit-config.yaml")"
+
+# No bash rule reaches the network, which is the whole of the "these do not
+# contradict each other" argument about branch protection.
+claim references/bash.md '**These do not contradict each other**' \
+  "" \
+  "$(yq -r '[.rules[] | select((.applies_when.online == true) or (.applies_when.remote != null)
+            or (.check.type == "gh_api")) | .id] | join(", ")' "$BASELINE/stacks/bash.yaml")"
+
 echo "Testing documented claims — severities the reference files state"
 
 claim references/github.md '- `gh.branch-protection`. The assertion is right for both mechanisms' \
@@ -1188,7 +1439,7 @@ assert_eq "every guardable document has at least one registered claim" "" \
 # edit with a number attached, which a reviewer sees. Bump it when you add a
 # claim; if you are bumping it downward, say in the commit message why the
 # claim stopped being measurable.
-readonly REGISTERED_CLAIMS=64
+readonly REGISTERED_CLAIMS=78
 assert_eq "this file registers $REGISTERED_CLAIMS documented claims (bump this when you add one)" \
   "$REGISTERED_CLAIMS" "$(grep -cE '^claim +[A-Za-z0-9_./-]+' "$SELF")"
 

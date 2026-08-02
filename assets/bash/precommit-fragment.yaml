@@ -1,0 +1,20 @@
+# Merged into the target repo's .pre-commit-config.yaml by
+# bash.precommit-hook, with strategy append_unique over .repos keyed on
+# `repo`. If no such file exists yet, this fragment IS the file.
+#
+# gitleaks is deliberately NOT re-declared here: assets/core/pre-commit-config.yaml
+# already ships it, and a second entry with the same `repo` value would be
+# dropped by append_unique anyway.
+#
+# `exclude:` is not optional. testdata/bash/bad.sh is designed to fail every
+# tool lint-bash.sh runs, so a hook scoped to `\.sh$` alone would fail the
+# commit that adds the self-test's own fixtures.
+repos:
+  - repo: local
+    hooks:
+      - id: lint-bash
+        name: lint-bash (shfmt, shellcheck, semgrep, gitleaks)
+        entry: scripts/ci/lint-bash.sh
+        language: script
+        files: \.sh$
+        exclude: (^|/)testdata/

@@ -94,6 +94,6 @@ cached_detail() {
 # assertion passing against a repository state that no longer exists.
 cache_reset() {
   [ -n "$_CCG_CACHE_DIR" ] || return 0
-  rm -rf "${_CCG_CACHE_DIR:?}"
+  rm -rf "${_CCG_CACHE_DIR:?}" # nosemgrep: rm-rf-unguarded-variable -- :? already makes an empty or unset value a hard error
   mkdir -p "$_CCG_CACHE_DIR"
 }

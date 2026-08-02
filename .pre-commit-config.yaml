@@ -10,14 +10,29 @@ repos:
       - id: check-yaml
       - id: check-json
       - id: check-executables-have-shebangs
-
+  # `exclude:` on all three shell hooks, for one reason: this repository
+  # ships deliberately non-compliant shell as FIXTURE data —
+  # scripts/ci/testdata/bash/bad.sh has to fail every tool lint-bash.sh runs,
+  # or the linter's self-test proves nothing, and tests/testdata carries
+  # dirty scripts the bash rules are measured against. Any directory named
+  # testdata is fixture data by convention here, and baseline/stacks/bash.yaml
+  # prunes the same name.
   - repo: https://github.com/shellcheck-py/shellcheck-py
     rev: a23f6b85d0fdd5bb9d564e2579e678033debbdff # frozen: v0.10.0.1
     hooks:
       - id: shellcheck
-
+        exclude: (^|/)testdata/
   - repo: https://github.com/scop/pre-commit-shfmt
     rev: d2cee4b6903c30e2b0bdafe30e583d3a6cda80db # frozen: v3.10.0-2
     hooks:
       - id: shfmt
         args: ["-d", "-i", "2", "-ci"]
+        exclude: (^|/)testdata/
+  - repo: local
+    hooks:
+      - id: lint-bash
+        name: lint-bash (shfmt, shellcheck, semgrep, gitleaks)
+        entry: scripts/ci/lint-bash.sh
+        language: script
+        files: \.sh$
+        exclude: (^|/)testdata/

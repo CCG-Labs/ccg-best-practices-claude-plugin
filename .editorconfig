@@ -10,3 +10,26 @@ indent_size = 2
 
 [*.md]
 trim_trailing_whitespace = false
+
+# Required by baseline/stacks/bash.yaml (bash.editorconfig-sh). These five
+# keys are what makes a bare `shfmt -d` deterministic: scripts/ci/lint-bash.sh
+# passes shfmt no formatting flags precisely so that this section, and not a
+# command line buried in CI, is the single declaration of the format.
+[*.sh]
+indent_style = space
+indent_size = 2
+switch_case_indent = true
+binary_next_line = false
+space_redirects = false
+
+# The engine's two executables carry no .sh extension, so the [*.sh] section
+# above does not reach them and a bare `shfmt -d` would reformat their case
+# statements. They are linted by .github/workflows/ci.yml rather than by the
+# bash stack's own job, which lists `git ls-files '*.sh'` — see
+# references/bash.md on that residual.
+[bin/ccg-*]
+indent_style = space
+indent_size = 2
+switch_case_indent = true
+binary_next_line = false
+space_redirects = false

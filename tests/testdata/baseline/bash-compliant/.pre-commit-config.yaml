@@ -1,0 +1,13 @@
+# A hook whose `files:` scope is NOT the shipped fragment's `\.sh$`.
+# bash.precommit-hook asserts a scope exists, not that it is one particular
+# regex — `\.(sh|bash)$` is equally correct and a required rule must not
+# report a repository red for choosing it.
+repos:
+  - repo: local
+    hooks:
+      - id: lint-bash
+        name: lint-bash
+        entry: scripts/ci/lint-bash.sh
+        language: script
+        files: \.(sh|bash)$
+        exclude: (^|/)testdata/

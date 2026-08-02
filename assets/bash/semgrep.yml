@@ -1,0 +1,113 @@
+# House policy rules for shell scripts, run by scripts/ci/lint-bash.sh.
+# Seven rules, each one an incident that already happened. baseline/stacks/
+# bash.yaml's bash.semgrep-config asserts all seven ids are present; adding
+# your own is fine, removing one of these is not.
+#
+# Every rule is `languages: [generic]` with a `pattern-regex`, because
+# semgrep's bash parser does not cover the shapes below. That has one
+# consequence worth stating: a generic rule matches TEXT, so it sees comments
+# and string literals as readily as code. Where that produced false positives
+# the pattern is anchored rather than the rule dropped — see no-backticks.
+rules:
+  - id: no-curl-pipe-shell
+    languages: [generic]
+    severity: ERROR
+    message: >-
+      Piping curl/wget output directly into a shell is a supply-chain risk:
+      the remote response is executed with no integrity check. Download to
+      a file, verify it, then execute.
+    pattern-regex: '(curl|wget)\s[^|]*\|\s*(sudo\s+)?(bash|sh|zsh)\b'
+    paths:
+      include:
+        - "*.sh"
+
+  - id: no-eval
+    languages: [generic]
+    severity: ERROR
+    message: >-
+      eval executes its argument as shell code, which is dangerous if any
+      part of it can be influenced by external input. Avoid eval; use an
+      array or a case statement instead. If this eval is verified safe,
+      suppress with `# nosemgrep: no-eval` and a comment explaining why.
+    pattern-regex: '\beval\s'
+    paths:
+      include:
+        - "*.sh"
+
+  - id: rm-rf-unguarded-variable
+    languages: [generic]
+    severity: WARNING
+    message: >-
+      rm -rf against a variable path can delete unintended files if the
+      variable is empty or unset. Guard with `: "${VAR:?VAR must be set}"`
+      before this line, or suppress with `# nosemgrep: rm-rf-unguarded-variable`
+      if a guard exists earlier in the function.
+    pattern-regex: 'rm\s+-rf\s+"?\$\{?[A-Za-z_][A-Za-z0-9_]*\}?"?'
+    paths:
+      include:
+        - "*.sh"
+
+  - id: no-predictable-tmp-path
+    languages: [generic]
+    severity: WARNING
+    message: >-
+      Writing to a fixed /tmp path is predictable and can be pre-created by
+      another user/process. Use `mktemp` to create a unique, unpredictable
+      path instead.
+    pattern-regex: '/tmp/[A-Za-z0-9._-]+(?!.*mktemp)'
+    paths:
+      include:
+        - "*.sh"
+
+  - id: function-naming-lower-snake-case
+    languages: [generic]
+    severity: WARNING
+    message: >-
+      Function names should be lower_snake_case per the Google Shell Style
+      Guide (e.g. `print_greeting`, not `printGreeting` or `PrintGreeting`).
+    pattern-regex: '(?m)^\s*(?:function\s+)?[a-z]*[A-Z]\w*\s*\(\)\s*\{'
+    paths:
+      include:
+        - "*.sh"
+
+  - id: constant-should-be-readonly
+    languages: [generic]
+    severity: WARNING
+    message: >-
+      ALL_CAPS variables assigned at the top of a script are constants per
+      the Google Shell Style Guide and should be declared `readonly`
+      (e.g. `readonly BUDGET_AMOUNT=80`). If the value comes from a command
+      substitution, the two-line idiom `VAR=$(...)` followed by `readonly
+      VAR` on its own line is also accepted (readonly must be separate so
+      it doesn't mask the substitution's exit status under `set -e`).
+      Suppress with `# nosemgrep: constant-should-be-readonly` if the value
+      is intentionally reassigned later.
+    pattern-regex: '(?m)^(?!readonly\s|#|.*\breadonly\b)([A-Z][A-Z0-9_]*)=[^\n]*$(?!(?:\n(?!\1=)[^\n]*){0,10}\n\s*readonly\s+\1\b)'
+    paths:
+      include:
+        - "*.sh"
+
+  # The pattern is `^[^#'"`\n]*` before the pair, not a bare backtick pair,
+  # and the anchor is the whole rule. A bare pair matched every markdown code
+  # span in every comment: measured over this baseline's own shell corpus it
+  # produced 253 findings, of which ZERO were command substitutions. A rule
+  # with that signal-to-noise is not a rule, it is a reason to stop reading
+  # semgrep output — so the pair must be the first quoting character on its
+  # line.
+  #
+  # The cost is a false negative: a backtick pair that follows a quote or a
+  # `#` on the same line is missed (`if [ "`cmd`" = x ]`). Nothing is lost by
+  # it. ShellCheck's SC2006 flags exactly this construct with a real parser
+  # and no false positives, and scripts/ci/lint-bash.sh runs ShellCheck over
+  # every file it runs semgrep over. This rule is the cheap pre-filter; SC2006
+  # is the sound backstop.
+  - id: no-backticks
+    languages: [generic]
+    severity: WARNING
+    message: >-
+      Use `$(command)` instead of backticks for command substitution — it
+      nests cleanly and is easier to read, per the Google Shell Style Guide.
+    pattern-regex: "(?m)^[^#'\"`\\n]*`[^`\\n]+`"
+    paths:
+      include:
+        - "*.sh"

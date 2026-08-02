@@ -37,11 +37,11 @@ source "$SCRIPT_DIR/helpers.sh"
 export GIT_CEILING_DIRECTORIES="$SCRIPT_DIR/testdata"
 unset GIT_DIR GIT_WORK_TREE
 
-TMP_DIRS=()
+TMP_DIRS=() # nosemgrep: constant-should-be-readonly -- accumulated throughout the run by design
 cleanup() {
   local d
   for d in "${TMP_DIRS[@]+"${TMP_DIRS[@]}"}"; do
-    rm -rf "$d"
+    rm -rf "$d" # nosemgrep: rm-rf-unguarded-variable -- every element of TMP_DIRS is a mktemp -d this file created
   done
 }
 trap cleanup EXIT
@@ -329,6 +329,7 @@ rules:
     rationale: "call-counter fixture rule 3"
 EOF
 
+# nosemgrep: constant-should-be-readonly -- a one-command PATH override, not a script constant
 PATH="$vis_count_dir:$PATH" "$AUDIT" --repo "$vis_count_repo" \
   --baseline "$vis_count_baseline" --format json >/dev/null
 assert_eq "visibility is resolved once per run, not once per gated rule" "1" \
@@ -354,6 +355,7 @@ rules:
     rationale: "no applies_when.visibility anywhere in this manifest"
 EOF
 
+# nosemgrep: constant-should-be-readonly -- a one-command PATH override, not a script constant
 PATH="$vis_count_dir:$PATH" "$AUDIT" --repo "$vis_count_repo" \
   --baseline "$vis_no_gate_baseline" --format json >/dev/null
 assert_eq "no gh call at all when no loaded rule gates on visibility" "0" \
@@ -548,12 +550,14 @@ rules:
 EOF
 
 : >"$db_calls"
+# nosemgrep: constant-should-be-readonly -- a one-command PATH override, not a script constant
 PATH="$db_bin:$PATH" "$AUDIT" --repo "$db_repo" \
   --baseline "$db_baseline" --format json >/dev/null
 assert_eq "the default branch is resolved once per run, not once per rule" "1" \
   "$(db_resolutions)"
 
 : >"$db_calls"
+# nosemgrep: constant-should-be-readonly -- a one-command PATH override, not a script constant
 PATH="$db_bin:$PATH" "$AUDIT" --repo "$db_repo" \
   --baseline "$vis_no_gate_baseline" --format json >/dev/null
 assert_eq "no gh call at all when no loaded rule uses {default_branch}" "0" \
@@ -586,6 +590,7 @@ assert_eq "...and that rule is still evaluated, against the literal path" \
   "$(jq -r '.results[0].detail' <<<"$db_wrong_field")"
 
 : >"$db_calls"
+# nosemgrep: constant-should-be-readonly -- a one-command PATH override, not a script constant
 PATH="$db_bin:$PATH" "$AUDIT" --repo "$db_repo" \
   --baseline "$db_baseline" --offline --format json >/dev/null
 assert_eq "no gh call at all under --offline" "0" "$(db_resolutions)"
