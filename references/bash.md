@@ -191,8 +191,9 @@ them.
 The source is the personal `quality-baseline` skill. Two patterns changed
 because porting them verbatim would have produced a rule this repository
 itself could not satisfy — complying is the point of shipping a baseline you
-are subject to — one requirement is deliberately not ported, and one asset
-line is redundant. All four are listed, including the omission.
+are subject to. One is a defect the port inherited and the source still has.
+One requirement is deliberately not ported, and one asset line is redundant.
+All five are listed, including the omission.
 
 ### `no-backticks` is anchored to the start of the line
 
@@ -220,6 +221,34 @@ line buried in CI, is the single declaration of the format. Which way the two
 booleans point is house style, and **pinning them to `true` would have
 rewritten 1715 lines of this repository** in a task about adding a manifest.
 The set of keys is unchanged; the values are CCG Labs'.
+
+### `semgrep scan` is invoked with `--error`
+
+The ported script ran `semgrep scan … || status=1`. **`semgrep scan` exits 0
+when it finds things unless `--error` is passed** — the findings are printed
+and marked "Blocking", and the status is still 0 — so `|| status=1` never
+fired and all seven house rules gated nothing, in this port and in the source
+skill it came from. Measured on semgrep 1.172.0: a file that is shfmt-clean,
+ShellCheck-clean and gitleaks-clean but contains `eval "$user_input"` and a
+piped installer scored a **clean run**, and `pre-commit run lint-bash
+--all-files` over it reported **Passed**.
+
+It survived review twice because the `bad.sh` fixture trips shfmt and
+ShellCheck as well, so `assert_exit_code "file with issues fails" 1` was
+green with the semgrep leg contributing nothing at all.
+
+**The structural fix is the fixtures, not the flag.** `testdata/bash/` now
+carries `only-shfmt.sh`, `only-shellcheck.sh` and `only-semgrep.sh`, each
+clean to the other three tools, and the self-test asserts each one exits 1.
+A leg that stops contributing now turns exactly one assertion red. The
+gitleaks leg is checked the same way but with a credential assembled at run
+time in a temp directory — a fixture carrying one would be flagged by the
+gitleaks hook the core baseline installs, here and in every repository this
+baseline scaffolds.
+
+`bash.lint-script-self-test` lists all six files for the same reason: a rule
+that asserted only the script's presence would accept a repository whose
+self-test cannot run.
 
 ### The source bar's third wiring requirement is not ported
 
@@ -277,7 +306,7 @@ Why this shape and not the alternatives:
   exit status 3** for it — `0` clean, `1` findings, `2` usage, `3` a required
   tool is not installed — because "nothing was checked" and "nothing was
   found" must never look alike to whatever reads the status. Its self-test
-  asserts all four.
+  asserts all four, and — see below — one case per tool as well.
 - **Not "have the script tolerate a `CCG_*` opt-out env var".** That is the
   same silence wearing a flag, and it puts the decision inside the script,
   where a stack workflow could inherit it by accident.
@@ -292,12 +321,29 @@ Why this shape and not the alternatives:
   passes with the tools installed, and passes with the hook `Skipped` on a
   runner PATH without them.
 
-The cost is that core's asset names two stack hook ids. That is data rather
+The cost is that core's asset names the stacks' hook ids. That is data rather
 than logic, it is visible in the file, and the alternative — core knowing
-nothing while every bash repository's CI is red — is worse. `copy_asset`
-never overwrites, so a repository scaffolded before this change keeps its old
-`baseline.yml` and needs the `SKIP=` added by hand; that is the one migration
-step this stack imposes on an existing repo.
+nothing while every bash repository's CI is red — is worse. It is also
+**guarded**: `tests/docs-claims.test.sh` asserts that every `repo: local`
+hook id across `assets/*/precommit-fragment.yaml` appears in that `SKIP`
+list, so a later stack that ships a local hook and forgets core's asset goes
+red here rather than in a client's CI. `lint-cfn` is already listed ahead of
+task 5 for that reason.
+
+### Migrating a repository scaffolded before this change
+
+`copy_asset` never overwrites, so an existing repository keeps its old
+`.github/workflows/baseline.yml` and its Baseline job will fail on the first
+push after the bash stack is added — loudly, with
+`lint-bash.sh: not installed: shfmt semgrep gitleaks` and exit 3 in the log,
+which is the failure mode this design chose over a silent pass. Two ways
+out, either is fine:
+
+- add `SKIP=lint-bash,lint-cfn ` in front of the `pre-commit run` line by
+  hand; or
+- `CCG_FORCE=1 ccg-apply` (or `ccg-apply --force`), which lets `copy_asset`
+  overwrite the workflow with the current asset. Check the diff first: force
+  overwrites *every* copy_asset target, not only this one.
 
 ## The `repo: local` collision, and what tasks 5-7 inherit
 

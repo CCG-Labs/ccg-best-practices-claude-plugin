@@ -51,14 +51,21 @@ rules:
   # The one rule in this stack ccg-apply cannot satisfy, and the reason is a
   # tooling gap rather than a judgement.
   #
-  # A self-test needs three files — the script and the two fixtures it lints
+  # A self-test needs six files — the script and the five fixtures it lints
   # — and they must land together or the self-test is broken in a new way.
   # The engine has one file per remedy: copy_asset takes a single `src`, and
-  # there is no copy_tree. Three separate rules would scaffold all three, at
-  # the cost of three findings for one concern and a half-installed self-test
-  # whenever one of them is skipped. A `manual` remedy naming the three
-  # source paths is the honest shape until the engine grows a directory
-  # remedy; `recommended` is what keeps it from blocking anything meanwhile.
+  # there is no copy_tree. Six separate rules would scaffold all six, at the
+  # cost of six findings for one concern and a half-installed self-test
+  # whenever one of them is skipped. A `manual` remedy naming the source
+  # directory is the honest shape until the engine grows a directory remedy;
+  # `recommended` is what keeps it from blocking anything meanwhile.
+  #
+  # ALL of them are listed, not just the script. Three of the fixtures exist
+  # so that each tool lint-bash.sh runs has a case that only IT rejects — the
+  # absence of which is how `semgrep scan` came to be invoked without
+  # `--error`, gating nothing, while `bad.sh fails` stayed green because
+  # shfmt and shellcheck rejected it anyway. A rule that asserted only the
+  # script's presence would accept a repository whose self-test cannot run.
   #
   # The fixtures are files rather than heredocs inside the test script on
   # purpose. testdata/bash/bad.sh is DESIGNED to fail every tool
@@ -76,7 +83,10 @@ rules:
         missing=""
         for p in scripts/ci/lint-bash.test.sh \
           scripts/ci/testdata/bash/good.sh \
-          scripts/ci/testdata/bash/bad.sh; do
+          scripts/ci/testdata/bash/bad.sh \
+          scripts/ci/testdata/bash/only-shfmt.sh \
+          scripts/ci/testdata/bash/only-shellcheck.sh \
+          scripts/ci/testdata/bash/only-semgrep.sh; do
           [ -f "$p" ] || missing="$missing $p"
         done
         if [ -n "$missing" ]; then
@@ -87,9 +97,9 @@ rules:
       type: manual
       text: >-
         Copy the plugin's assets/bash/lint-bash.test.sh to
-        scripts/ci/lint-bash.test.sh and assets/bash/testdata/bash/{good,bad}.sh
-        to scripts/ci/testdata/bash/. ccg-apply cannot: a remedy copies one
-        file and these three have to land together.
+        scripts/ci/lint-bash.test.sh, and everything under
+        assets/bash/testdata/bash/ to scripts/ci/testdata/bash/. ccg-apply
+        cannot: a remedy copies one file and these six have to land together.
     rationale: >-
       A linter nobody tests decays into a linter that exits 0 on everything —
       a tool renamed, a flag deprecated, a config path moved, and the CI job

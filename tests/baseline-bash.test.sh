@@ -73,6 +73,24 @@ for id in bash.lint-script bash.lint-script-self-test bash.semgrep-config \
 done
 assert_eq "bash.shellcheck-clean passes on the bare fixture" "pass" \
   "$(cached_status "$DATA/bash-bare" bash.shellcheck-clean)"
+
+# A self-test with the script and the two multi-tool fixtures but none of the
+# three single-tool ones. It RUNS, and it is worthless: `bad.sh fails` stays
+# green with any one leg contributing nothing, which is exactly how semgrep
+# came to be invoked without --error and gate nothing at all. Without this
+# control the rule could quietly stop listing the leg fixtures and no
+# assertion would notice — measured.
+half_selftest="$WORK/half-selftest"
+mkdir -p "$half_selftest/scripts/ci/testdata/bash"
+printf '#!/usr/bin/env bash\necho hi\n' >"$half_selftest/script.sh"
+: >"$half_selftest/scripts/ci/lint-bash.test.sh"
+: >"$half_selftest/scripts/ci/testdata/bash/good.sh"
+: >"$half_selftest/scripts/ci/testdata/bash/bad.sh"
+assert_eq "bash.lint-script-self-test fails without the single-tool fixtures" "fail" \
+  "$(cached_status "$half_selftest" bash.lint-script-self-test)"
+assert_contains "...and names each one that is missing" \
+  "$(cached_detail "$half_selftest" bash.lint-script-self-test)" \
+  "only-shfmt.sh scripts/ci/testdata/bash/only-shellcheck.sh"
 # Gated on applies_when.path_exists: a repo with no .editorconfig at all is
 # core's quality.editorconfig finding, and one problem gets one finding.
 assert_eq "bash.editorconfig-sh skips when there is no .editorconfig" "skip" \
@@ -117,7 +135,7 @@ sg_repo() {
   } >"$dir/.semgrep.yml"
   printf '%s' "$dir"
 }
-sg_partial="$(sg_repo partial no-eval no-backticks)"
+sg_partial="$(sg_repo partial no-eval no-backticks)" # nosemgrep: no-eval -- the rule ID string "no-eval" as data; generic mode matches the substring, not a shell keyword
 assert_eq "bash.semgrep-config fails when only two of the seven are present" "fail" \
   "$(cached_status "$sg_partial" bash.semgrep-config)"
 assert_contains "...and the detail names every missing id" \
@@ -484,8 +502,7 @@ mkdir -p "$asset_repo/.github/workflows" "$asset_repo/scripts/ci/testdata/bash"
 printf '#!/usr/bin/env bash\necho hi\n' >"$asset_repo/script.sh"
 cp "$ASSETS/bash/lint-bash.sh" "$asset_repo/scripts/ci/lint-bash.sh"
 cp "$ASSETS/bash/lint-bash.test.sh" "$asset_repo/scripts/ci/lint-bash.test.sh"
-cp "$ASSETS/bash/testdata/bash/good.sh" "$asset_repo/scripts/ci/testdata/bash/good.sh"
-cp "$ASSETS/bash/testdata/bash/bad.sh" "$asset_repo/scripts/ci/testdata/bash/bad.sh"
+cp "$ASSETS"/bash/testdata/bash/*.sh "$asset_repo/scripts/ci/testdata/bash/"
 cp "$ASSETS/bash/semgrep.yml" "$asset_repo/.semgrep.yml"
 cp "$ASSETS/bash/precommit-fragment.yaml" "$asset_repo/.pre-commit-config.yaml"
 cp "$ASSETS/bash/lint-workflow.yml" "$asset_repo/.github/workflows/bash-lint.yml"
@@ -512,11 +529,23 @@ for pair in "lint-bash.sh:scripts/ci/lint-bash.sh" \
   "lint-bash.test.sh:scripts/ci/lint-bash.test.sh" \
   "testdata/bash/good.sh:scripts/ci/testdata/bash/good.sh" \
   "testdata/bash/bad.sh:scripts/ci/testdata/bash/bad.sh" \
+  "testdata/bash/only-shfmt.sh:scripts/ci/testdata/bash/only-shfmt.sh" \
+  "testdata/bash/only-shellcheck.sh:scripts/ci/testdata/bash/only-shellcheck.sh" \
+  "testdata/bash/only-semgrep.sh:scripts/ci/testdata/bash/only-semgrep.sh" \
   "semgrep.yml:.semgrep.yml" \
   "lint-workflow.yml:.github/workflows/bash-lint.yml"; do
   assert_eq "this repo ships assets/bash/${pair%%:*} verbatim" "" \
     "$(diff "$ASSETS/bash/${pair%%:*}" "$ROOT/${pair#*:}" || echo differs)"
 done
+# The one property of the shipped linter that is decidable without the
+# toolchain installed, and it is the one that was wrong: `semgrep scan` exits
+# 0 when it finds things, so `|| status=1` never fired and all seven house
+# rules were decorative. The suite runs where semgrep may be absent — the
+# measured proof lives in tests/docs-claims.test.sh, guarded on the tools —
+# so this asserts the flag is there at all.
+assert_eq "the shipped linter makes semgrep gate rather than report" "yes" \
+  "$(grep -q -- '--error' "$ASSETS/bash/lint-bash.sh" && echo yes || echo no)"
+
 assert_eq "this repo's own audit has no failing bash rule" "" \
   "$("$AUDIT" --repo "$ROOT" --baseline "$BASELINE" --offline --format json 2>/dev/null |
     jq -r '[.results[] | select(.stack == "bash" and .status == "fail") | .id] | join(", ")')"

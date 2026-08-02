@@ -1401,6 +1401,54 @@ claim references/bash.md 'now runs `SKIP=lint-bash,lint-cfn pre-commit run --all
 assert_eq "[references/bash.md] the Baseline asset still satisfies quality.ci-runs-precommit" \
   "pass" "$(status_of "$asset_wf" quality.ci-runs-precommit)"
 
+# THE COMPLETENESS GUARD, derived from the filesystem on both sides. Pinning
+# the literal SKIP string above says the list has not changed; it says
+# nothing about the list being RIGHT. A later stack shipping a `repo: local`
+# hook and forgetting core's asset reintroduces the Baseline breakage in
+# every repository of that stack, with nothing red until a client sees it.
+# `lint-cfn` is already in the list ahead of task 5, so this guard is live
+# before the stack that needs it exists.
+skip_ids="$(skip_of "$ASSETS/core/baseline.yml" | sed -n 's/^SKIP=\([^ ]*\).*/\1/p')"
+unskipped=""
+for frag in "$ASSETS"/*/precommit-fragment.yaml; do
+  [ -f "$frag" ] || continue
+  while IFS= read -r hook_id; do
+    [ -n "$hook_id" ] || continue
+    case ",$skip_ids," in
+      *",$hook_id,"*) ;;
+      *) unskipped="$unskipped $(basename "$(dirname "$frag")")/$hook_id" ;;
+    esac
+  done < <(yq -r '.repos[] | select(.repo == "local") | .hooks[].id' "$frag")
+done
+assert_eq "[references/bash.md] every stack's project-local hook id is in core's SKIP list" \
+  "" "${unskipped# }"
+# ...and the guard is only worth anything if it looked at something.
+assert_eq "[references/bash.md] ...and there is at least one such hook to check" "1" \
+  "$(yq -r '.repos[] | select(.repo == "local") | .hooks[].id' \
+    "$ASSETS"/*/precommit-fragment.yaml | grep -c .)"
+
+# THE FOURTH LEG OF THE EXIT CONTRACT, measured rather than asserted.
+# `semgrep scan` exits 0 when it finds things unless --error is passed, so
+# for the lifetime of the ported script the seven house rules gated nothing:
+# a file containing a piped installer scored a clean run, and
+# `pre-commit run lint-bash --all-files` reported Passed over it. It survived
+# because the bad.sh fixture also trips shfmt and shellcheck, so
+# "bad.sh fails" was green with the semgrep leg contributing nothing. One
+# fixture per tool is what makes each leg's status observable.
+if command -v shfmt >/dev/null 2>&1 && command -v shellcheck >/dev/null 2>&1 &&
+  command -v semgrep >/dev/null 2>&1 && command -v gitleaks >/dev/null 2>&1; then
+  leg_rc() {
+    local rc=0
+    "$ASSETS/bash/lint-bash.sh" "$ASSETS/bash/testdata/bash/$1" >/dev/null 2>&1 || rc=$?
+    printf '%s' "$rc"
+  }
+  claim references/bash.md 'The ported script ran `semgrep scan … || status=1`. **`semgrep scan` exits 0' \
+    "0 1 1 1" \
+    "$(leg_rc good.sh) $(leg_rc only-shfmt.sh) $(leg_rc only-shellcheck.sh) $(leg_rc only-semgrep.sh)"
+else
+  echo "  SKIP: the four lint tools are not all installed, so the leg contract was not measured"
+fi
+
 # The keyless workaround, which is the first thing anyone will reach for.
 # Three merges, because the defect is invisible after one.
 keyless="$WORK/keyless"
@@ -1496,8 +1544,13 @@ echo "Testing documented claims — the registry itself"
 # Both read this file's own source. Every `claim` call names its document as
 # the first word after `claim` at the start of a line, so the registry can be
 # recovered with a grep — no second list to keep in step with the first.
+# `[[:space:]]*`, not `^claim`: two claims are guarded by a `command -v`
+# check, shfmt indents anything inside an `if`, and an indented claim was
+# therefore invisible to this registry — unregistered and uncounted, which is
+# precisely the hole this section exists to close.
+readonly CLAIM_RE='^[[:space:]]*claim +[A-Za-z0-9_./-]+'
 claimed_docs() {
-  grep -oE '^claim +[A-Za-z0-9_./-]+' "$SELF" | awk '{print $2}' | sort -u
+  grep -oE "$CLAIM_RE" "$SELF" | awk '{print $2}' | sort -u
 }
 
 # (1) Coverage by file, derived from the filesystem rather than listed. Every
@@ -1525,8 +1578,8 @@ assert_eq "every guardable document has at least one registered claim" "" \
 # edit with a number attached, which a reviewer sees. Bump it when you add a
 # claim; if you are bumping it downward, say in the commit message why the
 # claim stopped being measurable.
-readonly REGISTERED_CLAIMS=82
+readonly REGISTERED_CLAIMS=84
 assert_eq "this file registers $REGISTERED_CLAIMS documented claims (bump this when you add one)" \
-  "$REGISTERED_CLAIMS" "$(grep -cE '^claim +[A-Za-z0-9_./-]+' "$SELF")"
+  "$REGISTERED_CLAIMS" "$(grep -cE "$CLAIM_RE" "$SELF")"
 
 finish_tests

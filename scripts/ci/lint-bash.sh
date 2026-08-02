@@ -48,11 +48,17 @@ echo "== shellcheck =="
 shellcheck "$@" || status=1
 
 echo "== semgrep (house policy) =="
+# --error is what makes this leg a gate rather than a report. `semgrep scan`
+# exits 0 when it finds things — findings are printed, marked "Blocking",
+# and the status is still 0 — so without it `|| status=1` never fired and
+# all seven house rules were decorative. Measured on semgrep 1.172.0: a file
+# that pipes a downloaded installer straight into a shell scored a clean run.
+#
 # --metrics=off as well as --disable-version-check: without it semgrep posts
 # usage telemetry, so a lint run reaches the network on a machine that may
 # have no route to it, and the failure looks like a policy finding.
 semgrep scan --config "$REPO_ROOT/.semgrep.yml" --quiet --disable-version-check \
-  --metrics=off "$@" || status=1
+  --metrics=off --error "$@" || status=1
 
 echo "== gitleaks (secrets) =="
 for file in "$@"; do
