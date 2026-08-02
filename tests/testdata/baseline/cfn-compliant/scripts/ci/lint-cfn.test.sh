@@ -51,6 +51,18 @@ assert_exit_code "template with issues fails" 1 "$LINT" "$DATA/bad.yaml"
 assert_exit_code "a cfn-lint-only violation fails" 1 "$LINT" "$DATA/only-cfn-lint.yaml"
 assert_exit_code "a cfn-nag warning-only violation fails" 1 "$LINT" "$DATA/only-cfn-nag.yaml"
 
+# ...AND THE TWO THAT HOLD THOSE TWO HONEST. lint-cfn.sh aggregates both tools
+# into ONE exit status, so neither assertion above can say which leg produced
+# it: let only-cfn-lint.yaml drift until cfn-nag also rejects it and the
+# cfn-lint leg can be deleted outright with "a cfn-lint-only violation fails"
+# still green. Measured, in this repository, on exactly that pair of edits.
+# These two run the tools directly, so the cross-cleanliness the fixtures are
+# built on is asserted rather than assumed.
+assert_exit_code "only-cfn-lint.yaml is clean to cfn-nag, so the assertion above is about cfn-lint" 0 \
+  cfn_nag_scan --fail-on-warnings --input-path "$DATA/only-cfn-lint.yaml"
+assert_exit_code "only-cfn-nag.yaml is clean to cfn-lint, so the assertion above is about cfn-nag" 0 \
+  cfn-lint --config-file "$SCRIPT_DIR/../../.cfnlintrc" "$DATA/only-cfn-nag.yaml"
+
 assert_exit_code "no arguments is a usage error" 2 "$LINT"
 
 # The two ways the configured lint cannot be run, each its own status rather

@@ -1689,15 +1689,49 @@ if command -v cfn-lint >/dev/null 2>&1 && command -v cfn_nag_scan >/dev/null 2>&
   cfn_tooldir="$WORK/cfn-tools"
   mkdir -p "$cfn_tooldir"
   cp "$ROOT"/assets/cloudformation/testdata/cfn/*.yaml "$cfn_tooldir/"
+  cp "$ROOT/assets/cloudformation/cfnlintrc" "$cfn_tooldir/.cfnlintrc"
   nag_rc() { # <fixture> <extra flag or empty>
     local rc=0
     # shellcheck disable=SC2086 # $2 is a single literal flag or nothing
     (cd "$cfn_tooldir" && cfn_nag_scan $2 --input-path "$1.yaml" >/dev/null 2>&1) || rc=$?
     printf '%s' "$rc"
   }
+  # cfn-lint straight, not through lint-cfn.sh. THE SCRIPT AGGREGATES TWO
+  # TOOLS INTO ONE EXIT STATUS, so nothing measured through it can say which
+  # leg produced that status — which is exactly how the gap below went
+  # unnoticed.
+  lint_rc() { # <fixture>
+    local rc=0
+    (cd "$cfn_tooldir" && cfn-lint --config-file .cfnlintrc "$1.yaml" >/dev/null 2>&1) || rc=$?
+    printf '%s' "$rc"
+  }
+  # Computed once, read by both claims below.
+  nag_onlynag_flag="$(nag_rc only-cfn-nag --fail-on-warnings)"
+  nag_onlynag_noflag="$(nag_rc only-cfn-nag "")"
+  nag_bad="$(nag_rc bad --fail-on-warnings)"
+  nag_onlylint="$(nag_rc only-cfn-lint --fail-on-warnings)"
+  lint_onlynag="$(lint_rc only-cfn-nag)"
+  lint_onlylint="$(lint_rc only-cfn-lint)"
+
   claim references/cloudformation.md '| `cfn_nag_scan` *without* the flag | `0` | `0` when every finding is a warning |' \
-    "1 0 3" \
-    "$(nag_rc only-cfn-nag --fail-on-warnings) $(nag_rc only-cfn-nag "") $(nag_rc bad --fail-on-warnings)"
+    "1 0 3 0 0" \
+    "$nag_onlynag_flag $nag_onlynag_noflag $nag_bad $nag_onlylint $lint_onlynag"
+
+  # THE CROSS-CLEANLINESS OF THE TWO SINGLE-TOOL FIXTURES, which nothing held
+  # before: it was stated in a comment here and in the fixture headers, and
+  # every assertion that looked like it covered it actually measured the
+  # AGGREGATE status of lint-cfn.sh. Reproduced: drift only-cfn-lint.yaml so
+  # it also trips cfn-nag, then change `cfn-lint … || status=1` to `|| true`,
+  # and the shipped self-test still reports "a cfn-lint-only violation fails"
+  # — a dead cfn-lint leg, fully green, inside the assertion named for it.
+  #
+  # All four numbers in one expectation because only the pair discriminates.
+  # The diagonal (2, 1) is what makes each leg observable; the anti-diagonal
+  # (0, 0) is what stops the diagonal being satisfied by two fixtures that
+  # trip nothing at all.
+  claim references/cloudformation.md '### Each `only-*` fixture is clean to the other tool, and that is measured' \
+    "2 0 0 1" \
+    "$lint_onlylint $nag_onlylint $lint_onlynag $nag_onlynag_flag"
 
   # The shipped script's exit contract, all four legs. `1` is the normalised
   # status: cfn-nag's own answer for bad.yaml is 3, measured just above.
@@ -2552,7 +2586,7 @@ assert_eq "every guardable document has at least one registered claim" "" \
 # edit with a number attached, which a reviewer sees. Bump it when you add a
 # claim; if you are bumping it downward, say in the commit message why the
 # claim stopped being measurable.
-readonly REGISTERED_CLAIMS=130
+readonly REGISTERED_CLAIMS=131
 assert_eq "this file registers $REGISTERED_CLAIMS documented claims (bump this when you add one)" \
   "$REGISTERED_CLAIMS" "$(grep -cE "$CLAIM_RE" "$SELF")"
 

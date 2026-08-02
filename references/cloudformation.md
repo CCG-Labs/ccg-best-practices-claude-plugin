@@ -192,6 +192,31 @@ so that dropping the flag turns exactly one self-test assertion red.
 rather than propagating it. A caller that tested `[ $? -eq 1 ]` would read
 `bad.yaml`'s `3` as something other than a finding.
 
+### Each `only-*` fixture is clean to the other tool, and that is measured
+
+The whole value of the two single-tool fixtures is the *cross*-cleanliness:
+`only-cfn-lint.yaml` must be clean to cfn-nag, or the assertion named "a
+cfn-lint-only violation fails" passes because cfn-nag failed it, and the
+cfn-lint leg can die unnoticed. That is the `semgrep scan --error` defect
+again, one layer further in — in the fixture built to prevent it.
+
+Stating the property in a comment does not hold it. `lint-cfn.sh` aggregates
+two tools into **one** exit status, so no assertion on that status can say
+which leg produced it. Reproduced end to end: make `only-cfn-lint.yaml` also
+trip cfn-nag and change `cfn-lint … || status=1` to `|| true`, and the shipped
+self-test still reports `PASS: a cfn-lint-only violation fails`.
+
+So the four numbers are measured directly against the tools, not through the
+script, and all four are in one expectation because only the pair discriminates:
+
+| | cfn-lint | `cfn_nag_scan --fail-on-warnings` |
+|---|---|---|
+| `only-cfn-lint.yaml` | **2** | **0** |
+| `only-cfn-nag.yaml` | **0** | **1** |
+
+The diagonal is what makes each leg observable; the anti-diagonal is what
+stops the diagonal being satisfied by two fixtures that trip nothing at all.
+
 ### The exit contract `scripts/ci/lint-cfn.sh` publishes
 
 `0` clean, `1` findings, `2` usage error, **`3` the configured lint could not
