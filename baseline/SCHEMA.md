@@ -243,10 +243,15 @@ https://github.com/owner/repo.git
 ssh://git@github.com/owner/repo.git
 ```
 
-Both halves of the slug must match `[A-Za-z0-9_.-]+`. Any other origin — no
-remote at all, GitLab, a GitHub Enterprise host, a URL shape not in that list
-— yields an empty slug, which reports `"repo": null` and skips every rule
-carrying `applies_when: {remote: github}`.
+Both halves of the slug must match `[A-Za-z0-9_.-]+`, and
+neither half may be the segment `.` or `..`: a slug of `../..` is a path
+traversal rather than a repository, and `gh api "repos/../.."` is normalised
+server-side to `GET /`, which answers 200. Dots *inside* a segment are fine —
+`o.rg/re.po.js` parses.
+
+Any other origin — no remote at all, GitLab, a GitHub Enterprise host, a URL
+shape not in that list — yields an empty slug, which reports `"repo": null`
+and skips every rule carrying `applies_when: {remote: github}`.
 
 One case is not silent. When the origin's **host is `github.com`** and the
 parse still yields nothing, `ccg-audit` writes a single line to stderr naming

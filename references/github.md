@@ -297,9 +297,17 @@ When the engine cannot read the default branch — no credentials, a typo'd
 remote, a dead one, `--offline` — it does not guess, and the rule
 reports `skip: default branch unknown` rather than guessing at a branch or at
 its protection. A skip is scored as neither pass nor fail, so an auditor
-without credentials gets no verdict here rather than a false one; the
-sixteen `gh_api` rules failing loudly in the same run are the signal that
-something is wrong with the connection rather than with the repository.
+without credentials gets no verdict here rather than a false one.
+
+That is only acceptable because the rest of the category is loud, so the
+number matters and it is not sixteen. Measured against an origin naming a
+repository that does not exist: **ten fail and six skip**. The ten are the
+`gh_api` rules with no further precondition, each reporting
+`gh api repos/OWNER/NAME failed (exit 1)`. The six are these three, plus the
+three carrying `visibility: public` — visibility is unresolvable for exactly
+the same reason the branch is, and it never matches an unknown. So the signal
+that the *connection* rather than the repository is at fault is ten loud
+failures, not thirteen and not sixteen.
 
 ### `gh.branch-protection` is `recommended`, and why the other two are not
 

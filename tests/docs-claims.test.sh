@@ -354,6 +354,11 @@ assert_eq "[baseline/SCHEMA.md] ...and the same three without the .git suffix" \
   "$(origin_slug "git@github.com:owner/repo" scp2) $(origin_slug "https://github.com/owner/repo" https2) $(origin_slug "ssh://git@github.com/owner/repo" sshurl2)"
 claim baseline/SCHEMA.md 'Both halves of the slug must match `[A-Za-z0-9_.-]+`' \
   "null" "$(origin_slug 'https://github.com/owner/repo";id;"x' hostile)"
+claim baseline/SCHEMA.md 'neither half may be the segment `.` or `..`' \
+  "null null null" \
+  "$(origin_slug "https://github.com/../.." trav1) $(origin_slug "https://github.com/owner/.." trav2) $(origin_slug "https://github.com/./repo" trav3)"
+claim baseline/SCHEMA.md '`o.rg/re.po.js` parses' \
+  "o.rg/re.po.js" "$(origin_slug "https://github.com/o.rg/re.po.js" dotted)"
 claim baseline/SCHEMA.md 'yields an empty slug, which reports `"repo": null`' \
   "null" "$(origin_slug "git@gitlab.com:owner/repo.git" gitlab)"
 
@@ -365,6 +370,51 @@ warn_of() {
   # stderr only: stdout is discarded first, so `2>&1` lands on the capture.
   { "$AUDIT" --repo "$d" --baseline "$BASELINE" --offline --format json >/dev/null || true; } 2>&1
 }
+# The eleven command remedies re-derive the slug with their own `sed`,
+# because a remedy.cmd is not substituted. references/github.md now states as
+# a rule that those copies must accept the same forms the engine does — and
+# nothing enforced it, which is exactly how the ssh:// hole opened: the
+# engine learned a third form, `applies_when: {remote: github}` stopped
+# shielding the remedies on such a clone, and every one of them would have
+# run against a slug of `ssh://git@github.com/owner/repo`.
+#
+# Each pipeline is extracted from the real remedy and run against each of the
+# three forms with a `git` that answers `remote get-url origin`. Nothing
+# reaches the network: only the pipeline is run, never the `gh` around it.
+readonly SED_BIN="$WORK/sed-bin"
+mkdir -p "$SED_BIN"
+cat >"$SED_BIN/git" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$CCG_FAKE_ORIGIN"
+STUB
+chmod +x "$SED_BIN/git"
+
+remedy_slugs() {
+  local cmd pipeline url out=""
+  while IFS= read -r cmd; do
+    # Everything from `git remote get-url origin` to the closing paren. No
+    # `sed` expression in these remedies contains a paren.
+    pipeline="git remote get-url origin${cmd#*git remote get-url origin}"
+    pipeline="${pipeline%%)*}"
+    for url in "git@github.com:owner/repo.git" \
+      "https://github.com/owner/repo.git" \
+      "ssh://git@github.com/owner/repo.git"; do
+      out="$out$(PATH="$SED_BIN:$PATH" CCG_FAKE_ORIGIN="$url" bash -c "$pipeline")
+"
+    done
+  done < <(yq -r '.rules[] | select(.category == "github" and .remedy.type == "command")
+                  | .remedy.cmd' "$BASELINE/core.yaml")
+  printf '%s' "$out" | sort -u | tr '\n' ' ' | sed 's/ $//'
+}
+readonly REMEDY_COUNT=11
+assert_eq "[references/github.md] there are still $REMEDY_COUNT github command remedies" \
+  "$REMEDY_COUNT" \
+  "$(yq -r '[.rules[] | select(.category == "github" and .remedy.type == "command")]
+            | length' "$BASELINE/core.yaml")"
+claim references/github.md \
+  '- **The three URL forms in that `sed` must match the three the engine' \
+  "owner/repo" "$(remedy_slugs)"
+
 claim baseline/SCHEMA.md 'writes a single line to stderr naming' \
   "ccg-audit: origin is a github.com URL this engine cannot parse into owner/name, so every github rule will skip: git://github.com/owner/repo.git" \
   "$(warn_of "git://github.com/owner/repo.git" githubcom)"
@@ -531,6 +581,45 @@ claim references/github.md 'reports `skip: default branch unknown` rather than g
 assert_eq "[references/github.md] a rule skipped for an unknown branch is not scored" "0" \
   "$(jq -r '[.results[] | select(.id == "gh.linear-history" or .id == "gh.no-force-push")
             | select(.status == "pass" or .status == "fail")] | length' <<<"$unreadable_out")"
+
+# The count in that argument is the whole justification for skipping a
+# `required` rule, so it is measured rather than asserted in prose. It is not
+# sixteen and it is not thirteen: three of the sixteen github rules are these
+# `command` checks, and three of the thirteen `gh_api` ones carry
+# `visibility: public`, which is unresolvable for exactly the same reason the
+# branch is.
+claim references/github.md 'ten fail and six skip' \
+  "fail 10 / skip 6" \
+  "$(jq -r '[.results[] | select(.category == "github")]
+            | "fail \([.[] | select(.status == "fail")] | length)
+               / skip \([.[] | select(.status == "skip")] | length)"
+            | gsub("\\s+"; " ")' <<<"$unreadable_out")"
+assert_eq "[references/github.md] ...and the ten are the ungated gh_api rules" "10" \
+  "$(yq -r '[.rules[] | select(.check.type == "gh_api" and .applies_when.visibility == null)]
+            | length' "$BASELINE/core.yaml")"
+assert_eq "[references/github.md] ...out of thirteen gh_api rules in all" "13" \
+  "$(yq -r '[.rules[] | select(.check.type == "gh_api")] | length' "$BASELINE/core.yaml")"
+
+# Every fail in that ten says the connection is at fault, not the repository.
+assert_eq "[references/github.md] every one of the ten names the call that failed" "10" \
+  "$(jq -r '[.results[] | select(.category == "github" and .status == "fail")
+            | select(.detail | startswith("gh api repos/ccg/unreadable failed"))]
+            | length' <<<"$unreadable_out")"
+
+# The three branch rules' manual remedies must not name a branch either. The
+# check learned to follow the default branch; a remedy that still says "main"
+# reproduces the defect one line further down the same report, and
+# _ccg_remedy_manual prints it verbatim.
+names_a_branch() {
+  local text
+  text="$(id="$1" yq -r '.rules[] | select(.id == strenv(id)) | .remedy.text' \
+    "$BASELINE/core.yaml")"
+  if grep -Eqw 'main|master|trunk' <<<"$text"; then echo yes; else echo no; fi
+}
+for id in gh.branch-protection gh.linear-history gh.no-force-push; do
+  assert_eq "[references/github.md] $id's remedy names no specific branch" "no" \
+    "$(names_a_branch "$id")"
+done
 
 # Ruleset-protected, the shape 12 of 16 CCG-Labs repos are in. The ruleset
 # body below is a real `GET /repos/{o}/{r}/rulesets/{id}` response with its

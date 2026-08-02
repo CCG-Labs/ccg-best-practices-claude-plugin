@@ -100,6 +100,13 @@ esac
 # not tidiness: an expanded {owner_repo} is interpolated into a `command`
 # check's shell string, so a slug carrying a quote or a `$(` would be code
 # rather than data.
+#
+# The character set alone is not enough, because it admits `.` and `..`, and
+# a slug of `../..` is a path traversal rather than a repository: `gh api
+# "repos/../.."` is normalised server-side to `GET /`, which answers 200. A
+# rule pointed at it would score that 200 as a finding about the repository
+# under audit. GitHub has no owner or repository named `.` or `..`, so
+# rejecting those two segments costs nothing real.
 _ccg_slug_from_url() {
   local url="$1"
   case "$url" in
@@ -110,6 +117,8 @@ _ccg_slug_from_url() {
   esac
   url="${url%.git}"
   [[ "$url" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || return 0
+  case "${url%%/*}" in . | ..) return 0 ;; esac
+  case "${url#*/}" in . | ..) return 0 ;; esac
   printf '%s\n' "$url"
 }
 
@@ -230,14 +239,21 @@ if jq -e 'any(.[]; .applies_when.visibility != null)' <<<"$rules" >/dev/null; th
 fi
 
 # The default branch is resolved on exactly the same terms, and the gate
-# tests for the same token the substitution consumes — `{default_branch}`, in
-# the two fields _ccg_expand_placeholders expands. Deriving both from one
-# string is what keeps them from drifting: a rule the gate misses would be a
-# rule that skips for an unknown branch on every run, and a rule the gate
-# over-matches would be a network call nothing uses.
+# tests for the same token the substitution consumes — `{default_branch}` —
+# in exactly the fields _ccg_expand_placeholders expands, which means
+# `check.path` on a `gh_api` rule and `check.cmd` on a `command` rule and
+# nowhere else. The check.type test is not pedantry: `path` is also a
+# file_exists/file_matches field, where nothing is substituted, so an
+# unscoped gate paid for a network round trip on behalf of a rule that then
+# went on to test a repo-relative path with a literal `{default_branch}` in
+# it. Under-matching is the worse direction — a rule the gate missed would
+# skip for an unknown branch on every run — but over-matching is a call
+# nothing uses.
 default_branch=""
-if jq -e 'any(.[]; ((.check.path // "") + (.check.cmd // ""))
-                   | contains("{default_branch}"))' <<<"$rules" >/dev/null; then
+if jq -e 'any(.[];
+              (if .check.type == "gh_api" then (.check.path // "") else "" end)
+              + (if .check.type == "command" then (.check.cmd // "") else "" end)
+              | contains("{default_branch}"))' <<<"$rules" >/dev/null; then
   default_branch="$(_ccg_default_branch "$slug")"
 fi
 

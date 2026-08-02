@@ -468,6 +468,29 @@ git -C "$hostile_repo" remote add origin 'https://github.com/o/r";id;"x'
 assert_eq "a slug outside GitHub's character set is not accepted" "null" \
   "$(jq -r .repo <<<"$(run_audit "$hostile_repo" || true)")"
 
+# ...and the character set alone is not the whole test, because it admits
+# `.` and `..`. `gh api "repos/../.."` is normalised server-side to `GET /`,
+# which answers 200 — so a traversal slug does not fail loudly, it produces a
+# rule scoring the API root as a finding about the repository under audit.
+for traversal in "https://github.com/../.." "https://github.com/owner/.." \
+  "https://github.com/./repo"; do
+  d="$(mktemp -d)"
+  TMP_DIRS+=("$d")
+  git -C "$d" init -q
+  git -C "$d" remote add origin "$traversal"
+  assert_eq "a path-traversal slug is not accepted ($traversal)" "null" \
+    "$(jq -r .repo <<<"$(run_audit "$d" || true)")"
+done
+# The guard rejects the segments `.` and `..`, not every dot: GitHub repo
+# names contain them constantly, and a rule that skipped `owner/repo.js`
+# would be worse than the hole it closed.
+dotted_repo="$(mktemp -d)"
+TMP_DIRS+=("$dotted_repo")
+git -C "$dotted_repo" init -q
+git -C "$dotted_repo" remote add origin "https://github.com/o.rg/re.po.js"
+assert_eq "a slug with dots inside its segments is still accepted" "o.rg/re.po.js" \
+  "$(jq -r .repo <<<"$(run_audit "$dotted_repo" || true)")"
+
 # --- {default_branch} -----------------------------------------------------
 #
 # The same guarantee applies_when.visibility carries, for the same reasons:
@@ -535,6 +558,32 @@ PATH="$db_bin:$PATH" "$AUDIT" --repo "$db_repo" \
   --baseline "$vis_no_gate_baseline" --format json >/dev/null
 assert_eq "no gh call at all when no loaded rule uses {default_branch}" "0" \
   "$(db_resolutions)"
+
+# The gate must match the substitution exactly, and the substitution only
+# touches a gh_api check.path and a command check.cmd. `path` is also a
+# file_exists/file_matches field, where nothing is expanded — so a gate that
+# read `.check.path` for every type bought a network round trip for a rule
+# that then went on to test a repo-relative path with the literal token
+# still in it.
+db_wrong_field_baseline="$(mktemp -d)"
+TMP_DIRS+=("$db_wrong_field_baseline")
+cat >"$db_wrong_field_baseline/core.yaml" <<'EOF'
+version: 1
+rules:
+  - id: db.not-a-placeholder-field
+    category: docs
+    severity: recommended
+    check: {type: file_exists, path: "docs/{default_branch}.md"}
+    rationale: "the token in a field no substitution reaches"
+EOF
+: >"$db_calls"
+db_wrong_field="$(PATH="$db_bin:$PATH" "$AUDIT" --repo "$db_repo" \
+  --baseline "$db_wrong_field_baseline" --format json || true)"
+assert_eq "no gh call for a token in a field that is never substituted" "0" \
+  "$(db_resolutions)"
+assert_eq "...and that rule is still evaluated, against the literal path" \
+  "docs/{default_branch}.md is missing" \
+  "$(jq -r '.results[0].detail' <<<"$db_wrong_field")"
 
 : >"$db_calls"
 PATH="$db_bin:$PATH" "$AUDIT" --repo "$db_repo" \

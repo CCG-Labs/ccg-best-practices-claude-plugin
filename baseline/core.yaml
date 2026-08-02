@@ -1014,9 +1014,9 @@ rules:
     remedy:
       type: manual
       text: >-
-        Protect main. With classic protection, tick "Do not allow bypassing
-        the above settings" (enforce_admins); with a ruleset, leave the
-        bypass list empty. See references/github.md.
+        Protect the default branch. With classic protection, tick "Do not
+        allow bypassing the above settings" (enforce_admins); with a ruleset,
+        leave the bypass list empty. See references/github.md.
     rationale: >-
       Branch protection that anyone can bypass is advisory: admins skip
       required reviews and required status checks, so the CI gate is theater
@@ -1050,9 +1050,9 @@ rules:
     remedy:
       type: manual
       text: >-
-        Require linear history on main — "Require linear history" on a
-        classic protection rule, or a `required_linear_history` rule in the
-        ruleset that targets main.
+        Require linear history on the default branch — "Require linear
+        history" on a classic protection rule, or a `required_linear_history`
+        rule in the ruleset that targets it.
     rationale: >-
       Disabling merge commits in the repository settings is a preference a
       contributor can route around; requiring linear history on the branch is
@@ -1086,9 +1086,9 @@ rules:
     remedy:
       type: manual
       text: >-
-        Block force pushes to main — untick "Allow force pushes" on a classic
-        protection rule, or add a `non_fast_forward` rule to the ruleset that
-        targets main.
+        Block force pushes to the default branch — untick "Allow force
+        pushes" on a classic protection rule, or add a `non_fast_forward`
+        rule to the ruleset that targets it.
     rationale: >-
       A force push to main destroys commits that other clones already have
       and that no PR records — the one class of git mistake that is not
