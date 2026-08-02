@@ -75,6 +75,29 @@ Both triggers, not either one. A workflow wired to `push` only never sees a
 pull request from a fork branch — the one class of change that arrives from
 outside the team.
 
+**And it has two residuals of its own**, in both directions. Its parse is
+exact; what "exact" does not buy is any knowledge of the world the triggers
+describe. Both are measured in `tests/baseline-core.test.sh`, in the trigger
+matrix beside the rule's other assertions.
+
+- **Passes anyway: a trigger that can never fire.** `push:` and
+  `pull_request:` both filtered to `branches: [no-such-branch]` is a
+  `required` **green** over CI that will never run. Whether a branch or path
+  filter can ever match is no more decidable here than it is for the
+  companion rule.
+- **Fails anyway: a pull-request-shaped event that is not spelt
+  `pull_request`.** `push:` plus `pull_request_target:`, and `push:` plus
+  `merge_group:`, both **fail**. For `pull_request_target` that is
+  defensible rather than accidental — it runs with the base repository's
+  secrets and read-write token, so accepting it as a substitute would bless
+  the riskier of the two events; the fix is to add `pull_request:` alongside
+  it. For `merge_group:` it is a genuine gap: a repository using a merge
+  queue takes a `required` red for a configuration that does check every
+  change. Adding it is a one-token edit to the `jq` expression plus a line in
+  the trigger matrix, and it is recorded rather than done because widening
+  what a `required` rule accepts is the change this whole rule spent five
+  rounds learning to make deliberately.
+
 #### What `quality.ci-runs-precommit` is for
 
 `.pre-commit-config.yaml` is itself part of this baseline — gitleaks,
@@ -572,10 +595,16 @@ exist." Neither survives `quality.ci-workflow` becoming `required` with a
   is created — and the `pre-commit` ecosystem watches
   `.pre-commit-config.yaml`, which this baseline also scaffolds;
 - an audited repo with **no** workflows already fails `quality.ci-workflow`,
-  which is `required`. So does one whose workflows do not run pre-commit —
-  and that repo has Actions, so the watcher would have real scope. There is
-  no repository state in which promoting `quality.dependabot` newly blocks a
-  CI gate that was otherwise green over an empty watcher.
+  which is `required`, so its gate is already red. There is no repository
+  state in which promoting `quality.dependabot` newly blocks a CI gate that
+  was otherwise green over an empty watcher.
+
+  Note what does **not** support that, because this page used to claim it
+  did: a repo whose workflows exist but never run pre-commit **passes**
+  `quality.ci-workflow`. The split left that rule asserting triggers only, so
+  such a repo fails just the `recommended` `quality.ci-runs-precommit`. It
+  has Actions either way, so the watcher has real scope — and the conclusion
+  above stands on the first clause alone.
 
 What is left is ecosystem coverage, and it is the reason that was always
 doing the real work: `assets/core/dependabot.yml` watches `github-actions`

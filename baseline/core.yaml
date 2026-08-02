@@ -205,10 +205,16 @@ rules:
   #     assets/core/dependabot.yml watches pre-commit as well as
   #     github-actions, so both ecosystems have scope on day one;
   #   - a repo with no workflows already fails quality.ci-workflow, which is
-  #     `required`. So does one whose workflows never run pre-commit — and
-  #     that repo has Actions, so the watcher is not empty. There is no
-  #     repository state where promoting this rule newly blocks an otherwise
-  #     green CI gate over a watcher with nothing to do.
+  #     `required`, so its gate is already red. There is no repository state
+  #     where promoting this rule newly blocks an otherwise-green CI gate
+  #     over a watcher with nothing to do.
+  #
+  #     Note what does NOT support that, since it used to be claimed here: a
+  #     repo whose workflows exist but never run pre-commit PASSES
+  #     quality.ci-workflow — the split left that rule asserting triggers
+  #     only — and fails just the `recommended` quality.ci-runs-precommit.
+  #     Such a repo has Actions, so the watcher has real scope either way,
+  #     and the conclusion above stands on the first clause alone.
   #
   # What is left is ecosystem coverage, which is the reason that was always
   # doing the work: both ecosystems this asset declares watch the baseline's
@@ -227,20 +233,23 @@ rules:
       src: core/dependabot.yml
       dest: .github/dependabot.yml
     rationale: >-
-      Nothing in this baseline re-checks a SHA once quality.actions-sha-pinned
-      has pinned it, so without Dependabot a pinned action with a disclosed
-      CVE stays pinned to the vulnerable SHA indefinitely. It is
-      `recommended` rather than `required` because the config this baseline
-      ships watches github-actions and nothing else: on a repo with no
-      workflows it would be a CI-blocking demand for a watcher with nothing
-      to watch. Per-stack manifests add the ecosystems that make it bite.
+      Nothing in this baseline re-checks a pin once quality.actions-sha-pinned
+      and the pre-commit config have set one, so without Dependabot a pinned
+      action or hook with a disclosed CVE stays pinned to the vulnerable
+      revision indefinitely. It is `recommended` rather than `required`
+      because the config this baseline ships watches only what the baseline
+      itself pins — the github-actions and pre-commit ecosystems — and not
+      the project's own npm or pip manifests, which is where a disclosed CVE
+      usually lands. Per-stack manifests add those ecosystems, and it can be
+      required there.
 
   # No applies_when: this is the rule that notices .github/workflows/ is
-  # missing entirely. The three rules below inspect what a workflow
-  # contains and are gated on path_exists so a CI-less repo collects this
-  # one finding instead of three more about content that does not exist.
+  # missing entirely. The four rules below inspect what a workflow contains
+  # — quality.ci-runs-precommit and the three security ones — and are gated
+  # on path_exists so a CI-less repo collects this one finding instead of
+  # four more about content that does not exist.
   #
-  # All four rules in this group scope their `find` to -maxdepth 1 and
+  # All five rules in this group scope their `find` to -maxdepth 1 and
   # *.yml/*.yaml: GitHub itself only ever runs top-level workflow files
   # under .github/workflows/, never a nested path and never a non-YAML
   # file. An earlier version used a bare `grep -r`/`find -type f` over the

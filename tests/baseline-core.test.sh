@@ -160,6 +160,67 @@ assert_eq "quality.ci-workflow passes a workflow that runs tests but not pre-com
 assert_eq "quality.ci-workflow fails a workflow that omits pull_request" "fail" \
   "$(cached_status "$DATA/ci-precommit-push-only" quality.ci-workflow)"
 
+# The required rule has residuals of its own, and they are not the matcher's.
+# Its parse is exact; what it cannot do is know anything about the world the
+# triggers describe. Both directions are measured here rather than left to
+# the section in references/quality.md that describes them.
+CI_TRIGGER_CMD="$(yq -r '.rules[] | select(.id == "quality.ci-workflow") | .check.cmd' \
+  "$BASELINE/core.yaml")"
+readonly CI_TRIGGER_CMD
+
+# ci_workflow_on_triggers <whole `on:` declaration>: the required rule's
+# verdict on a workflow carrying exactly that trigger block and a real step.
+ci_workflow_on_triggers() {
+  local dir
+  dir="$(mktemp -d "$WORK/triggers.XXXXXX")"
+  mkdir -p "$dir/.github/workflows"
+  {
+    printf 'name: CI\n%s\n' "$1"
+    printf 'permissions:\n  contents: read\njobs:\n  hooks:\n'
+    printf '    runs-on: ubuntu-latest\n    steps:\n      - run: pre-commit run --all-files\n'
+  } >"$dir/.github/workflows/ci.yml"
+  if (cd "$dir" && bash -c "$CI_TRIGGER_CMD" >/dev/null 2>&1); then
+    echo pass
+  else
+    echo fail
+  fi
+}
+
+# The two shapes the `on:` parse accepts, and the one it rejects. The
+# sequence form had no case at all until now — every fixture uses the mapping
+# form, so the `elif $ty == "array"` branch was unexercised.
+assert_eq "quality.ci-workflow accepts the sequence trigger form" "pass" \
+  "$(ci_workflow_on_triggers 'on: [push, pull_request]')"
+assert_eq "quality.ci-workflow rejects a bare string trigger" "fail" \
+  "$(ci_workflow_on_triggers 'on: push')"
+
+# PASSES ANYWAY: a trigger that can never fire. Both events present, both
+# filtered to a branch that does not exist — a `required` green over CI that
+# will never run. No more decidable here than the `paths:` filter is for the
+# companion rule.
+assert_eq "quality.ci-workflow passes triggers filtered to a nonexistent branch (known gap)" \
+  "pass" \
+  "$(ci_workflow_on_triggers 'on:
+  push:
+    branches: [no-such-branch]
+  pull_request:
+    branches: [no-such-branch]')"
+
+# FAILS ANYWAY: a pull-request-shaped event that is not spelt
+# `pull_request`. pull_request_target failing is defensible — it runs with
+# the base repository's secrets and is not a safe substitute — but
+# merge_group is a real gap for a repository using a merge queue.
+assert_eq "quality.ci-workflow fails push + pull_request_target (known false negative)" \
+  "fail" \
+  "$(ci_workflow_on_triggers 'on:
+  push:
+  pull_request_target:')"
+assert_eq "quality.ci-workflow fails push + merge_group (known false negative)" \
+  "fail" \
+  "$(ci_workflow_on_triggers 'on:
+  push:
+  merge_group:')"
+
 # ...and the recommended rule is the one that reads the content. The same two
 # fixtures, opposite answers, which is what makes the split visible rather
 # than merely declared.
@@ -475,14 +536,14 @@ assert_contains "ci-workflow says what is missing" \
   "$(cached_detail "$DATA/bare" quality.ci-workflow)" \
   ".github/workflows/"
 
-# All four workflow-content rules restrict their search to *.yml/*.yaml
-# files directly under .github/workflows/, so a README or a colocated
-# helper script cannot be misread as a workflow. Two shapes worth pinning
-# down: a workflows/ directory holding only documentation (must still fail
-# quality.ci-workflow — there is no real workflow — while the three content
+# All five workflow rules restrict their search to *.yml/*.yaml files
+# directly under .github/workflows/, so a README or a colocated helper
+# script cannot be misread as a workflow. Two shapes worth pinning down: a
+# workflows/ directory holding only documentation (must still fail
+# quality.ci-workflow — there is no real workflow — while the four content
 # rules pass vacuously, since there is nothing of theirs to inspect), and a
 # real, compliant workflow sitting alongside a README and a nested script
-# that would have tripped the old bare `grep -r` (must pass all four).
+# that would have tripped the old bare `grep -r` (must pass all five).
 assert_eq "ci-workflow fails when the directory holds only a README" "fail" \
   "$(cached_status "$DATA/workflows-readme-only" quality.ci-workflow)"
 for id in quality.ci-runs-precommit quality.ci-permissions quality.actions-sha-pinned \

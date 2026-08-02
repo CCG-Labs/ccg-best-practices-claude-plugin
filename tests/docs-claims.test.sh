@@ -198,6 +198,39 @@ ci_step_repo() {
 
 echo_only="$(ci_step_repo echo-only '- run: echo hello')"
 
+# ci_trigger_repo <name> <whole `on:` declaration>: a scratch repo whose
+# single workflow carries exactly that trigger block and a real hook step.
+# The required rule's residuals are about the triggers, not the step, so they
+# need the block varied rather than the command.
+ci_trigger_repo() {
+  local dir="$WORK/ci-trigger-$1"
+  mkdir -p "$dir/.github/workflows"
+  {
+    printf 'name: CI\n%s\n' "$2"
+    printf 'permissions:\n  contents: read\njobs:\n  hooks:\n'
+    printf '    runs-on: ubuntu-latest\n    steps:\n      - run: pre-commit run --all-files\n'
+  } >"$dir/.github/workflows/ci.yml"
+  printf '%s' "$dir"
+}
+trig_unreachable="$(ci_trigger_repo unreachable 'on:
+  push:
+    branches: [no-such-branch]
+  pull_request:
+    branches: [no-such-branch]')"
+trig_pr_target="$(ci_trigger_repo pr-target 'on:
+  push:
+  pull_request_target:')"
+trig_merge_group="$(ci_trigger_repo merge-group 'on:
+  push:
+  merge_group:')"
+
+# Both directions of the required rule's own residuals, in one expectation:
+# a green over CI that can never fire, and a red on two pull-request-shaped
+# events it does not recognise.
+claim references/quality.md '**And it has two residuals of its own**, in both directions. Its parse is' \
+  "pass fail fail" \
+  "$(status_of "$trig_unreachable" quality.ci-workflow) $(status_of "$trig_pr_target" quality.ci-workflow) $(status_of "$trig_merge_group" quality.ci-workflow)"
+
 # The required rule is satisfied by a workflow that does nothing this
 # baseline cares about; the recommended one is what says otherwise. Three
 # measurements in one expectation, because the split IS the claim.
@@ -354,14 +387,30 @@ claim references/quality.md 'so **`assets/core/dependabot.yml` declares the `pre
 assert_eq "[references/quality.md] ...and this repo's own dependabot.yml declares both too" \
   "github-actions pre-commit" "$(ecosystems_of .github/dependabot.yml)"
 
+# The RATIONALE too, not only the prose page. This string is emitted verbatim
+# in the JSON report, it is what an operator reads next to the finding, and it
+# said "watches github-actions and nothing else" for as long as the asset had
+# two ecosystems — reverting it changed no assertion in the suite. A rationale
+# is a documented claim like any other.
+claim baseline/core.yaml 'the github-actions and pre-commit ecosystems' \
+  "github-actions pre-commit" "$(ecosystems_of assets/core/dependabot.yml)"
+
 # The restated demotion argument. The old one claimed a promoted
 # quality.dependabot would block CI on a repo with no workflows for a watcher
 # with nothing in scope; that repo already fails `required`
 # quality.ci-workflow, so there is no such state. Measured rather than
 # reasoned, because it was reasoned last time and it was wrong.
+# Both clauses, not just the first. The second used to read "so does one
+# whose workflows do not run pre-commit", which the split made false — that
+# repo PASSES the required rule — and the claim measured only the first
+# clause, so the false half sat unguarded. The corrected sentence says which
+# rule each repo state fails, and this measures all of it.
 claim references/quality.md '- an audited repo with **no** workflows already fails `quality.ci-workflow`,' \
-  "fail required" \
-  "$(status_of "$DATA/bare" quality.ci-workflow) $(severity_of quality.ci-workflow)"
+  "fail required pass fail" \
+  "$(status_of "$DATA/bare" quality.ci-workflow) $(severity_of quality.ci-workflow) $(status_of "$DATA/ci-tests-only" quality.ci-workflow) $(status_of "$DATA/ci-tests-only" quality.ci-runs-precommit)"
+claim references/quality.md '  did: a repo whose workflows exist but never run pre-commit **passes**' \
+  "pass fail recommended" \
+  "$(status_of "$DATA/ci-tests-only" quality.ci-workflow) $(status_of "$DATA/ci-tests-only" quality.ci-runs-precommit) $(severity_of quality.ci-runs-precommit)"
 
 echo "Testing documented claims — agent.settings-local-ignored"
 
@@ -1139,7 +1188,7 @@ assert_eq "every guardable document has at least one registered claim" "" \
 # edit with a number attached, which a reviewer sees. Bump it when you add a
 # claim; if you are bumping it downward, say in the commit message why the
 # claim stopped being measurable.
-readonly REGISTERED_CLAIMS=61
+readonly REGISTERED_CLAIMS=64
 assert_eq "this file registers $REGISTERED_CLAIMS documented claims (bump this when you add one)" \
   "$REGISTERED_CLAIMS" "$(grep -cE '^claim +[A-Za-z0-9_./-]+' "$SELF")"
 
