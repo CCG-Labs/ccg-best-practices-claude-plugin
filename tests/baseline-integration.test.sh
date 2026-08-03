@@ -17,16 +17,17 @@
 #      reasons differ per stack.
 #   4. Does detection still discriminate with four stacks in play?
 #   5. And the question the first four were all asked of a GREENFIELD tree:
-#      where does a repository that ALREADY HAS THE FILE come to rest? Two
-#      brownfield fixtures answer it — see seed_own_cfnlintrc and
-#      seed_own_pyproject — because `copy_asset` never overwrites, and until
-#      those fixtures existed nothing in this suite scaffolded a repository
-#      with a destination already in place.
+#      where does a repository that ALREADY HAS THE FILE come to rest?
+#      Three brownfield fixtures answer it — see seed_own_cfnlintrc,
+#      seed_own_pyproject and seed_symlinked_cfnlintrc — because `copy_asset`
+#      never overwrites and refuses a symlink outright, and until those
+#      fixtures existed nothing in this suite scaffolded a repository with a
+#      destination already in place.
 #
 # Always --offline: nothing here reaches the network, and the suite must
 # never need it.
 #
-# Runtime note: this file scaffolds eight repositories to their fixed point,
+# Runtime note: this file scaffolds nine repositories to their fixed point,
 # which is the expensive thing it does. Every scaffold is done exactly once,
 # up front, and every later assertion reads a cached audit of the result.
 set -euo pipefail
@@ -75,11 +76,11 @@ seed_cloudformation() {
     >"$1/cloudformation/vpc.yaml"
 }
 
-# THE TWO BROWNFIELD SEEDS, and they are the case the four above cannot
+# THE THREE BROWNFIELD SEEDS, and they are the case the four above cannot
 # produce. Every seed_* so far writes a marker file and nothing else, so every
 # fixture built from them is greenfield: each `copy_asset` remedy finds its
 # destination absent and lands. A REPOSITORY THAT ALREADY HAS THE FILE is
-# every repository this plugin is pointed at, and until these two seeds
+# every repository this plugin is pointed at, and until these three seeds
 # existed no fixture in the suite exercised it — which is how a `copy_asset`
 # that returned 0 while writing nothing survived to the final review.
 #
@@ -99,10 +100,21 @@ seed_own_cfnlintrc() {
 seed_own_pyproject() {
   printf '[project]\nname = "acme"\nversion = "0.1.0"\n' >"$1/pyproject.toml"
 }
+# THE OTHER GUARD copy_asset has, and the one the never-overwrite check cannot
+# see. A DANGLING symlink at the destination reads as missing to the check — so
+# the rule fails and `-e` is false — while the remedy refuses it outright, and
+# `--force` does not lift a symlink refusal the way it lifts never-overwrite.
+# Modelling only never-overwrite left this shape reporting a reachable remedy
+# on every pass while `ccg: refusing to write through a symlink` went to stderr
+# every time. This is a plausible repository, not a contrivance: a dotfile
+# farm, stow, or a checkout of a config repo whose target moved.
+seed_symlinked_cfnlintrc() {
+  ln -s /nonexistent/ccg-fixture-target/cfnlintrc "$1/.cfnlintrc"
+}
 
 # repo_of <name> <seed...> → the directory. Each argument names a seed_*
 # function above, which for the four stacks is the stack's own name and for
-# the two brownfield seeds is the file they plant. A git repository, because
+# the three brownfield seeds is the file they plant. A git repository, because
 # core's agent.settings-local-ignored is `required` and gated on
 # applies_when.path_exists: .git — on a plain directory it skips, and every
 # scaffold-to-green claim below would be one required rule weaker than it reads.
@@ -282,9 +294,10 @@ mono_py="$(repo_of mono-py python)"
 # greenfield ones so the difference between them is the seed and nothing else.
 brown_cfn="$(repo_of brown-cfn cloudformation own_cfnlintrc)"
 brown_py="$(repo_of brown-py own_pyproject)"
+brown_link="$(repo_of brown-link cloudformation symlinked_cfnlintrc)"
 
 declare -A PASSES=()
-for name in bash cfn ts py poly poly4 browncfn brownpy; do
+for name in bash cfn ts py poly poly4 browncfn brownpy brownlink; do
   case "$name" in
     bash) dir="$mono_bash" ;;
     cfn) dir="$mono_cfn" ;;
@@ -294,6 +307,7 @@ for name in bash cfn ts py poly poly4 browncfn brownpy; do
     poly4) dir="$poly4" ;;
     browncfn) dir="$brown_cfn" ;;
     brownpy) dir="$brown_py" ;;
+    brownlink) dir="$brown_link" ;;
   esac
   PASSES["$name"]="$(converge "$name" "$dir")"
 done
@@ -308,8 +322,8 @@ assert_eq "every stack alone, and both polyglot fixtures, converge in two ccg-ap
 # state with `required` rules still red. Two, not one, because the
 # CloudFormation remedy still writes a *.sh on pass one and still loads the
 # whole bash manifest for pass two.
-assert_eq "...and so do both brownfield fixtures, in two passes and not one" "2 2" \
-  "${PASSES[browncfn]} ${PASSES[brownpy]}"
+assert_eq "...and so do all three brownfield fixtures, in two passes and not one" "2 2 2" \
+  "${PASSES[browncfn]} ${PASSES[brownpy]} ${PASSES[brownlink]}"
 
 # THE PROBE BEFORE THE CLAIM IT CARRIES. tree_hash is the sole empirical
 # backstop for the convergence proof below, and it had no control: replacing
@@ -551,7 +565,7 @@ resting_dishonest() { # <dir> → required failures that claim a remedy, or have
      | .id] | join(" ")'
 }
 readonly GREENFIELD=("$mono_bash" "$mono_cfn" "$mono_ts" "$mono_py" "$poly" "$poly4")
-readonly BROWNFIELD=("$brown_cfn" "$brown_py")
+readonly BROWNFIELD=("$brown_cfn" "$brown_py" "$brown_link")
 
 assert_eq "greenfield bash, cloudformation and python reach zero required failures" "  " \
   "$(resting_required "$mono_bash") $(resting_required "$mono_cfn") $(resting_required "$mono_py")"
@@ -582,6 +596,12 @@ assert_eq "a cloudformation repo that brought its own .cfnlintrc rests at that o
   "cfn.lintrc" "$(resting_required "$brown_cfn")"
 assert_eq "a python repo that brought its own pyproject.toml rests at two, not zero" \
   "py.ruff-config py.test-runner" "$(resting_required "$brown_py")"
+# The third brownfield shape: the destination is a DANGLING SYMLINK. Same
+# resting rule as $brown_cfn and a different guard behind it — `-e` is false for
+# a dangling link, so the never-overwrite check cannot see this at all, and
+# copy_asset's symlink refusal is what makes the remedy unreachable.
+assert_eq "a cloudformation repo whose .cfnlintrc is a dangling symlink rests at the same one rule" \
+  "cfn.lintrc" "$(resting_required "$brown_link")"
 # ...and the same stack seeded the greenfield way rests at zero, which is what
 # makes the line above a statement about the repository rather than the stack.
 assert_eq "...and the same python stack seeded with a *.py rests at zero, so the seed is the difference" \
@@ -591,7 +611,7 @@ assert_eq "...and the same python stack seeded with a *.py rests at zero, so the
 # `remedy_available: true` after convergence would mean ccg-apply declined to
 # run a remedy it says it has.
 assert_eq "no remaining required failure claims an unattended remedy or an empty detail" \
-  "       " \
+  "        " \
   "$(for d in "${GREENFIELD[@]}" "${BROWNFIELD[@]}"; do
     printf '%s ' "$(resting_dishonest "$d")"
   done | sed 's/ $//')"
@@ -673,6 +693,51 @@ assert_eq "...and a plain re-run leaves it byte-for-byte as the repository wrote
   "fail same" \
   "$(cached_audit "$plain_cfn" | jq -r '.results[] | select(.id == "cfn.lintrc") | .status') $(cmp -s "$brown_cfn/.cfnlintrc" "$plain_cfn/.cfnlintrc" && echo same || echo differs)"
 
+# ...and `--force` is NOT what clears the symlink shape, which is the whole
+# reason it needs a guard of its own rather than sharing never-overwrite's.
+# copy_asset refuses a symlinked dest whether or not --force was passed, so a
+# forced pass over $brown_link leaves the rule red and the link in place, and
+# the refusal names the symlink.
+force_link="$WORK/brown-link-forced"
+cp -a "$brown_link" "$force_link"
+force_link_out="$("$APPLY" --repo "$force_link" --baseline "$BASELINE" --assets "$ASSETS" \
+  --offline --force 2>&1 || true)"
+assert_eq "ccg-apply --force does NOT clear a symlinked .cfnlintrc, and says why" \
+  "fail link yes" \
+  "$(cached_audit "$force_link" | jq -r '.results[] | select(.id == "cfn.lintrc") | .status') $([ -L "$force_link/.cfnlintrc" ] && echo link || echo file) $(grep -qF 'refusing to write through a symlink: .cfnlintrc' <<<"$force_link_out" && echo yes || echo no)"
+# THE ASSERTION THAT PLACES THE -L CHECK, and the only one that can tell the two
+# guards apart. Under CCG_FORCE the never-overwrite guard lifts and the
+# pre-existing-destination fixture reports a reachable remedy again; the symlink
+# refusal does not lift, so that fixture must still report false. Moving the -L
+# check after the CCG_FORCE conjunct — the plausible way to write it — passes
+# every other assertion here and fails this one.
+#
+# Run through $AUDIT directly rather than cached_audit: the cache key is
+# (repo, args) and does not include the environment, so a cached read would
+# serve the un-forced entry these fixtures already have.
+forced_reach() { # <dir> → cfn.lintrc's remedy_available under CCG_FORCE=1
+  CCG_FORCE=1 "$AUDIT" --repo "$1" --baseline "$BASELINE" --offline --format json 2>/dev/null |
+    jq -r '.results[] | select(.id == "cfn.lintrc") | .remedy_available' || true
+}
+assert_eq "--force makes the never-overwrite guard reachable again, and never the symlink refusal" \
+  "true false" \
+  "$(forced_reach "$brown_cfn") $(forced_reach "$brown_link")"
+# ...and a LIVE symlink is refused too, so the guard is about the symlink and
+# not about the target being absent. `-e` is true here, which means the
+# never-overwrite guard would also catch it — this is the reading that would
+# stay green if -L were dropped entirely, so it is asserted alongside the
+# dangling case rather than instead of it.
+live_link="$WORK/live-link-cfn"
+mkdir -p "$live_link/cloudformation"
+git -C "$live_link" init -q
+printf 'AWSTemplateFormatVersion: "2010-09-09"\nResources: {}\n' \
+  >"$live_link/cloudformation/vpc.yaml"
+printf 'ignore_checks:\n  - W3011\n' >"$live_link/cfnlintrc.shared"
+ln -s cfnlintrc.shared "$live_link/.cfnlintrc"
+assert_eq "a live symlinked .cfnlintrc is unreachable too, and forcing does not change it" \
+  "fail false false" \
+  "$(cached_audit "$live_link" | jq -r '.results[] | select(.id == "cfn.lintrc") | "\(.status) \(.remedy_available)"') $(forced_reach "$live_link")"
+
 # The recommended residue, per fixture, so a stack that starts leaving new
 # findings behind has to say so here. These are the four core placeholders
 # every scaffold leaves, plus each stack's own.
@@ -708,6 +773,8 @@ assert_eq "the polyglot resting state is the union of its stacks', and nothing n
 # repository's own pyproject.toml is not the scaffold's placeholder.
 assert_eq "the brownfield cloudformation resting recommended set matches its greenfield twin" \
   "$(resting_recommended "$mono_cfn")" "$(resting_recommended "$brown_cfn")"
+assert_eq "...and so does the symlinked one, so only the required rule moved" \
+  "$(resting_recommended "$mono_cfn")" "$(resting_recommended "$brown_link")"
 assert_eq "the brownfield python resting state adds the three findings the scaffold's own file cleared" \
   "$(sorted "${CORE_RESIDUE[@]}" py.lockfile py.mypy-config py.mypy-strict py.requires-python)" \
   "$(resting_recommended "$brown_py")"

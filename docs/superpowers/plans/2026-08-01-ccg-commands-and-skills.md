@@ -106,6 +106,8 @@ For validator 2, note that a fenced block may legitimately be an example of *out
 | `command` | **Confirm first** for anything that changes org-visible GitHub state |
 | `manual` | Report the instruction. Never act. `remedy_available` is `false` |
 
+**`remedy_available` means reachable, not non-`manual`.** Plan 3 changed this: it is `false` for a `manual` remedy, and also for a `copy_asset` whose destination already exists or is a symlink, because `copy_asset` never overwrites and refuses symlinks — so the remedy would decline to act. It therefore depends on whether `--force` was passed. Branch on it directly rather than on `remedy.type`, and do not assert the old equivalence.
+
 `remedy.type` and `remedy.dest` are in the contract precisely so this command does not have to re-parse the manifest. Use them.
 
 **Three properties to get right, each learned the hard way:**
@@ -114,7 +116,7 @@ For validator 2, note that a fenced block may legitimately be an example of *out
 - **`--dry-run` exists and this command should offer it.** Presenting the plan before applying is the point.
 - **A failed remedy must be visible.** `ccg-apply` continues past individual failures by design; the command must surface which ones failed rather than reporting a clean run because the process exited 0.
 
-- [ ] **Step 1: Assertions** — extend the validators; add a contract assertion that `remedy.type` and `remedy.dest` are present and that `remedy_available` is `false` for exactly the `manual` remedies.
+- [ ] **Step 1: Assertions** — extend the validators; add a contract assertion that `remedy.type` and `remedy.dest` are present, and that `remedy_available` is `false` for a `manual` remedy and for a `copy_asset` whose destination already exists. Do **not** assert it is false for exactly the `manual` remedies — plan 3 made the field mean reachability, and that assertion would fail.
 - [ ] **Step 2: Run; confirm failure.**
 - [ ] **Step 3: Write the command.**
 - [ ] **Step 4: Mutation-test the contract assertion** — remove `remedy` from `bin/ccg-audit`'s output; confirm red.

@@ -240,6 +240,23 @@ _ccg_rule_applies() {
 #
 # merge_asset is deliberately NOT treated this way: an existing destination is
 # the case it is built for.
+#
+# TWO GUARDS, NOT ONE, and the second is the reason this function models the
+# remedy rather than paraphrasing it. `copy_asset` refuses to write through a
+# symlink at all, and `--force` does NOT lift that refusal — see the -L check in
+# _ccg_remedy_copy_asset and the assertion at tests/apply.test.sh that pins the
+# forced direction. A `.cfnlintrc` that is a DANGLING symlink therefore reads as
+# missing to the check (so the rule fails) and as unwritable to the remedy (so
+# nothing is ever written), and modelling only the never-overwrite guard put
+# that shape back exactly where the pre-existing-destination shape was:
+# `fail` + `remedy_available: true`, "run ccg-apply again" on every pass,
+# `ccg: refusing to write through a symlink` every time. Measured over five.
+#
+# -L before -e on purpose: -e follows the link and is FALSE for a dangling one,
+# so the never-overwrite guard cannot see this shape at all. And -L before the
+# CCG_FORCE conjunct, because a symlink is refused whether or not --force was
+# passed — putting it after would report a reachable remedy under --force that
+# is still refused.
 _ccg_remedy_reachable() {
   local rule="$1" repo="$2" type dest
   type="$(jq -r '.remedy.type // "none"' <<<"$rule")"
@@ -247,7 +264,9 @@ _ccg_remedy_reachable() {
     none | manual) return 1 ;;
     copy_asset)
       dest="$(jq -r '.remedy.dest // ""' <<<"$rule")"
-      if [ -n "$dest" ] && [ -e "$repo/$dest" ] && [ "${CCG_FORCE:-0}" != "1" ]; then
+      [ -n "$dest" ] || return 0
+      if [ -L "$repo/$dest" ]; then return 1; fi
+      if [ -e "$repo/$dest" ] && [ "${CCG_FORCE:-0}" != "1" ]; then
         return 1
       fi
       ;;

@@ -3,7 +3,11 @@
 #
 # Provides:
 #   apply_remedy <rule_json> <repo_dir> <assets_dir> <dry_run>
-#     Prints a one-line description of the action. Returns 1 on failure.
+#     Prints a one-line description of the action. Returns 0 on success,
+#     1 on failure, and 2 when the remedy declined to act because the
+#     destination already exists — a distinct status because "nothing was
+#     written" is not "nothing needed writing", and ccg-audit's
+#     remedy_available depends on the difference.
 
 # Rejects a dest that is absolute, contains a newline, or has a ".."
 # component, so a malicious or malformed manifest entry cannot write
