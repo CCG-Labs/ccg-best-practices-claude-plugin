@@ -1,0 +1,33 @@
+# Merged into the target repo's .github/dependabot.yml by py.dependabot, with
+# strategy append_unique over .updates keyed on `package-ecosystem`. Core's
+# assets/core/dependabot.yml ships the `github-actions` and `pre-commit`
+# ecosystems — the two things the core baseline itself pins — and this adds
+# the one that watches the repository's own dependencies.
+#
+# `uv` RATHER THAN `pip`, and the rule accepts either. Dependabot's `pip`
+# ecosystem reads requirements files, Pipenv, PDM and Poetry; `uv` is a
+# separate ecosystem that updates `uv.lock`. This stack scaffolds a uv-based
+# project, so the fragment declares `uv` — but a Poetry or requirements-based
+# repository wants `pip`, and py.dependabot passes on either rather than
+# telling a working setup it picked the wrong word. Both values are in
+# Dependabot's own schema.
+#
+# THERE IS NO `version: 2` LINE HERE, and its absence is required rather than
+# an oversight. append_unique reads one array and writes one array; a
+# fragment carrying a key outside `path` is refused outright by the engine,
+# because the alternative is dropping that key in silence and reporting
+# success. See baseline/SCHEMA.md.
+#
+# The consequence is that this fragment is not a valid Dependabot config on
+# its own, and the engine copies a fragment verbatim when the destination
+# does not exist. That is why py.dependabot carries
+# `applies_when: {path_exists: .github/dependabot.yml}`: the rule does not
+# apply until the file exists, so this fragment is only ever appended to a
+# document that already has its `version:`. Core's quality.dependabot is the
+# rule that notices the file is missing.
+updates:
+  - package-ecosystem: uv
+    directory: "/"
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 5

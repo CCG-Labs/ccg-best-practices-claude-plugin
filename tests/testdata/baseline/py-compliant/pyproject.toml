@@ -1,0 +1,87 @@
+# Scaffolded by py.pyproject, and it is the ONLY file this stack writes into
+# the repository root. Every other Python rule reads this file rather than a
+# tool-specific one, because `pyproject.toml` is the one location every tool
+# here already looks in and a repository with four config files has four
+# places for a setting to disagree with itself.
+#
+# copy_asset NEVER OVERWRITES, which is what makes that safe: a repository
+# that already has a pyproject.toml keeps it, and the rules that read
+# individual keys out of it report `manual` remedies instead. That is not a
+# limitation of this asset, it is a limitation of the engine measured in
+# references/python.md — `merge_asset` cannot write a TOML destination at all
+# on the yq version this project's CI pins, so there is no supported way to
+# add a `[tool.ruff]` table to a file that already exists.
+#
+# THERE IS NO `[build-system]` TABLE, deliberately. uv reads a `[project]`
+# with no build backend as an application rather than a distributable
+# package, which is what most repositories are; a repository that publishes
+# to PyPI adds the four lines its backend wants. Declaring a backend here
+# would make `uv sync` try to build and install the project itself, which
+# fails on a repository whose source is not laid out as an importable
+# package — i.e. on most of the repositories this scaffold lands in.
+#
+# `name` is a placeholder and no rule asserts otherwise. See
+# references/python.md, which records a placeholder rule as a candidate
+# rather than pretending one exists.
+[project]
+name = "changeme"
+version = "0.0.0"
+description = "TODO: describe this project"
+
+# py.requires-python. Not a formality: without it every tool here has to
+# guess which Python this code targets, and they guess differently — ruff
+# picks its own default target-version, mypy assumes the interpreter running
+# it, and a resolver will happily pick a wheel that cannot import.
+requires-python = ">=3.11"
+
+dependencies = []
+
+# PEP 735, which is the interoperable spelling — uv, pdm and pip 25.1+ all
+# read `[dependency-groups]`, whereas `[tool.uv.dev-dependencies]` is uv's
+# own and `[tool.poetry.group.dev.dependencies]` is Poetry's. py.test-runner
+# accepts all of them, because a rule that accepted only this one would
+# redden every Poetry and PDM repository in existence; the scaffold uses the
+# portable one.
+[dependency-groups]
+dev = [
+  "mypy>=1.11",
+  "pytest>=8.0",
+  "ruff>=0.6",
+]
+
+# py.ruff-config. line-length 100 rather than ruff's default 88: 88 comes
+# from Black and it costs a wrapped line on most type-annotated signatures.
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+# The conventional starter set, and deliberately not more. E and F are
+# pycodestyle and Pyflakes — the errors every Python linter has always
+# reported. I is isort, UP is pyupgrade, B is flake8-bugbear. Each of those
+# three replaces a separate tool a repository would otherwise install and
+# configure, which is the whole argument for ruff over a flake8 stack.
+#
+# Nothing opinionated about style beyond that. A gate that fires constantly
+# is a gate people learn to delete, and this set lands in repositories that
+# had no linter at all.
+select = ["E", "F", "I", "UP", "B"]
+
+# py.ruff-format. Declared explicitly even though these are ruff's defaults,
+# because the table's presence is what says "ruff formats this repository"
+# to the next person who opens the file and wonders whether to add Black.
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+
+# py.mypy-config and py.mypy-strict. `strict` is one key that turns on about
+# a dozen others; see references/python.md for what it costs to enable later.
+[tool.mypy]
+strict = true
+
+# py.test-runner ships pytest; this is the configuration that makes it
+# useful. `--strict-markers` and `--strict-config` turn a typo in a marker
+# name or an unknown ini key from a silent no-op into an error, which is the
+# same class of defect this whole baseline exists to prevent.
+[tool.pytest.ini_options]
+addopts = "-ra --strict-markers --strict-config"
+testpaths = ["tests"]

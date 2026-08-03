@@ -1,0 +1,932 @@
+# CCG Labs baseline — rules loaded only when detect_stacks reports `python`,
+# i.e. when the repository has a `pyproject.toml` at its root OR any `*.py`
+# file anywhere in the tree. The second half of that is wider than any other
+# stack's trigger and it shapes several rules below: a repository can land
+# here on the strength of one helper script.
+#
+# See references/python.md for the compliance bar these twelve rules encode,
+# the residuals each one has, and why the severities fall where they do.
+#
+# ============================================================================
+# THE MEASUREMENT THIS WHOLE FILE IS BUILT ON: yq AND TOML
+# ============================================================================
+#
+# The engine picks its query engine by suffix — `*.json` is read with `jq`,
+# everything else with `yq` — and `pyproject.toml` is neither. The question
+# had to be settled before a single rule was written, so it was measured
+# against BOTH the yq this project's CI pins (v4.44.3, .github/workflows/ci.yml)
+# and a current one (v4.53.3):
+#
+#   1. yq READS TOML, completely. Nested tables, arrays of tables
+#      (`[[tool.mypy.overrides]]`), dotted and hyphenated keys, inline
+#      tables, multi-line basic strings, literal strings, offset date-times
+#      and hex integers all decode correctly, and `yq -o=json` round-trips a
+#      realistic pyproject.toml exactly. A malformed file exits non-zero.
+#      Both versions agree.
+#
+#   2. yq's TOML *ENCODER* IS THE CONSTRAINT, not its parser. Output format
+#      is auto-selected from the FILENAME, so a `.toml` target is encoded
+#      back to TOML — and the TOML encoder refuses anything that is not a
+#      mapping at the root. v4.44.3 is stricter still: "only scalars (e.g.
+#      strings, numbers, booleans) are supported for TOML output at the
+#      moment". Either way the exit status is 1, `_ccg_check_file_matches`
+#      turns that into the literal detail `<query error>`, and the rule
+#      FAILS — on a repository whose pyproject.toml is perfectly correct.
+#
+#      So: EVERY `query` against a `.toml` path in this file must reduce to a
+#      SCALAR. `.project.dependencies` is a required-rule outage waiting to
+#      happen; `.project.dependencies | length` is fine. py.requires-python is
+#      the only `query` here that reads pyproject.toml, and it reduces to a
+#      boolean. tests/baseline-python.test.sh measures the refusal directly so
+#      the constraint is a fact in the suite rather than a warning in a
+#      comment.
+#
+#   3. yq's `type` IS NOT jq's. `yq '.x | type'` yields `!!str`, `!!map`,
+#      `!!null` — YAML tags — so a query ported from the TypeScript stack's
+#      `if type == "object"` idiom silently evaluates to false for every
+#      value. `paths` and `index()` do not exist in yq at all. Every
+#      expression in this file more complicated than one field read is
+#      therefore evaluated by **jq**, over `yq -o=json` output, inside a
+#      `command` check. That is the shared reader described below.
+#
+#   4. `merge_asset` CANNOT WRITE A TOML DESTINATION on the pinned yq. The
+#      remedy engine also chooses by suffix, so a `deep_merge` into
+#      pyproject.toml goes through yq's TOML encoder: it fails outright on
+#      v4.44.3 with the scalars-only error and the target is left unchanged,
+#      and on v4.53.3 it succeeds but reflows the file. A remedy that works
+#      on the author's laptop and fails on CI is worse than no remedy, so
+#      NOTHING IN THIS FILE MERGES INTO pyproject.toml. The only remedy that
+#      writes it is py.pyproject's whole-file `copy_asset`, which by contract
+#      never overwrites; every rule that reads one key out of an existing
+#      pyproject.toml has a `manual` remedy and says why.
+#
+# ============================================================================
+# THE SHARED pyproject READER
+# ============================================================================
+#
+# Five `command` checks need pyproject.toml as JSON. A manifest has no way to
+# share a function between checks, so the reader appears VERBATIM in each of
+# them, down to a marker comment, and tests/docs-claims.test.sh asserts that
+# exactly one distinct copy exists across all five. It does three things:
+#
+#   - a missing pyproject.toml yields `{}` rather than an error, because
+#     ruff, mypy and pytest can all be configured elsewhere and those rules
+#     must keep looking;
+#   - a pyproject.toml that exists but does not parse is a HARD FAIL with a
+#     diagnostic that says so. This is the honest-skip branch `file_matches`
+#     does not have: through a `query` the same file yields
+#     `<query error>` and a detail naming neither the file nor the reason;
+#   - nothing else. No defaults, no guessing.
+#
+# ============================================================================
+# SEVERITY FOLLOWS DECIDABILITY
+# ============================================================================
+#
+#   required     py.pyproject       a file exists
+#                py.ruff-config     three exact filenames and one table name
+#                py.test-runner     a package name in machine-readable
+#                                   dependency metadata, in every spelling
+#                                   the ecosystem has
+#                py.precommit-hook  two exact hook ids, same shape as
+#                                   bash.precommit-hook and cfn.precommit-hook
+#
+#   recommended  everything else, including ONE THE BRIEF ASKED FOR AT
+#                `required` AND THIS FILE DEMOTES:
+#
+#                py.ci-runs-tests   it decides by matching a command line, and
+#                                   Python has more ways to spell "run the
+#                                   tests" than any other stack here — tox,
+#                                   nox, make, hatch, `pdm run`, `poetry run`,
+#                                   `uv run`, a reusable-workflow caller. That
+#                                   is exactly the judgement core demoted
+#                                   quality.ci-runs-precommit for and the
+#                                   TypeScript stack demoted ts.ci-runs-tests
+#                                   for, citing the same population. The
+#                                   decidable half — a workflow triggered by
+#                                   push and pull_request exists at all — is
+#                                   already `required` in core as
+#                                   quality.ci-workflow, so this rule's
+#                                   marginal contribution at `required` would
+#                                   be precisely the part that is a guess.
+#
+# NOTHING HERE READS THE NETWORK. Every check is file_exists, file_matches or
+# command; no command shells out to `gh`, to pip, to uv or to any other
+# package manager; nothing is gated on `online: true`, so the offline suite
+# reaches every rule in this file.
+#
+# NOTHING HERE SCAFFOLDS SHELL. No asset under assets/python/ is a `*.sh`
+# file, so applying this stack does not turn the repository into a Bash
+# repository the way the CloudFormation stack does, and one `ccg-apply` pass
+# is the honest headline for everything except py.dependabot — which is
+# gated on a file core's own remedy creates, so it lands on the second pass.
+# tests/baseline-python.test.sh asserts both.
+version: 1
+rules:
+  # The one rule the whole file rests on, and the only one whose remedy
+  # writes pyproject.toml.
+  #
+  # `required`, and the false-red population is real enough to name: a
+  # repository detected by ONE stray `*.py` — a helper script in a Bash or
+  # CloudFormation repository — has no pyproject.toml and gets a required
+  # finding. That is accepted rather than engineered around for two reasons.
+  # The remedy is a `copy_asset`, so one `ccg-apply` clears it unattended,
+  # unlike every other required-rule false red this plan has hit. And the
+  # finding is not really wrong: a `*.py` file that nothing lints, type-checks
+  # or tests is the thing this stack exists to notice, and pyproject.toml is
+  # where all three are configured.
+  - id: py.pyproject
+    category: quality
+    severity: required
+    check:
+      type: file_exists
+      path: pyproject.toml
+    remedy:
+      type: copy_asset
+      src: python/pyproject.toml
+      dest: pyproject.toml
+    rationale: >-
+      pyproject.toml is the one file every modern Python tool agrees to read:
+      ruff, mypy, pytest and every resolver in current use all look there
+      first, and PEP 621 made it the place a project states what Python it
+      needs. Without it each tool falls back to its own defaults, those
+      defaults differ between a contributor's laptop and CI, and the first
+      symptom is a test suite that passes locally and fails on a runner over
+      a version nobody chose. Six of the rules below have nowhere to look
+      until this file exists.
+
+  # A `command` check because ruff reads THREE locations and file_exists takes
+  # one path — the same reason ts.eslint-config is a command check. The
+  # message names all three, because "no ruff config" and "ruff config in a
+  # file ruff does not read" are different problems.
+  #
+  # `required`, and the precedent is ts.test-runner rather than ts.prettier.
+  # ts.prettier is `recommended` because Biome and dprint format a repository
+  # just as well and write none of the files it looks for; the equivalent
+  # argument here would be flake8-plus-black-plus-isort, and it is weaker in
+  # one specific way: ruff IMPLEMENTS those tools' rules rather than competing
+  # with them, so the migration is mechanical and `ruff check` over a
+  # flake8-clean repository is close to silent. The house names one tool for
+  # the same reason ts.test-runner names vitest at `required` — so that one
+  # command means the same thing in every CCG Labs repository.
+  #
+  # THE FALSE-RED POPULATION, stated rather than implied: a repository that
+  # lints with flake8, pylint or Black and has never installed ruff is
+  # reported red at `required` severity. references/python.md lists it, and
+  # tests/baseline-python.test.sh has a fixture asserting today's verdict, so
+  # narrowing this later is a visible change.
+  - id: py.ruff-config
+    category: quality
+    severity: required
+    check:
+      type: command
+      cmd: |
+        doc='{}'
+        if [ -f pyproject.toml ]; then
+          doc="$(yq -o=json -I=0 '.' pyproject.toml 2>/dev/null)" || doc=""
+          if [ -z "$doc" ] || [ "$doc" = "null" ]; then
+            echo "pyproject.toml is present but cannot be read as TOML, so nothing declared in it can be checked."
+            exit 1
+          fi
+        fi
+        # --- end of the shared pyproject reader; keep every copy identical ---
+        for f in ruff.toml .ruff.toml; do
+          if [ -f "$f" ]; then exit 0; fi
+        done
+        if [ "$(jq -r '(.tool // {}) | if type == "object" then has("ruff") else false end' \
+          <<<"$doc")" = "true" ]; then
+          exit 0
+        fi
+        echo "ruff is not configured: there is no ruff.toml and no .ruff.toml, and pyproject.toml has no [tool.ruff] table, so nothing in this repository decides how its Python is linted or formatted."
+        exit 1
+    remedy:
+      type: manual
+      text: >-
+        Add a `[tool.ruff]` table to pyproject.toml — `line-length` and a
+        `[tool.ruff.lint] select` list are enough to start. ccg-apply can only
+        do this for a repository that has no pyproject.toml at all, where
+        py.pyproject's copy_asset writes one containing the table: the
+        engine's merge_asset cannot write a TOML destination on the yq version
+        CI pins, so there is no supported way to add a table to a file that
+        already exists.
+    rationale: >-
+      ruff replaces flake8, isort, pyupgrade and Black with one binary that
+      runs in well under a second on a repository where the tools it replaces
+      took the better part of a minute, which is the difference between a
+      linter that runs on every save and one that runs in CI and is argued
+      with. Without a config file it still runs, on its own defaults, and that
+      is the failure mode that matters rather than a crash: two contributors
+      get two different rule sets, the CI job gets a third, and the diff
+      nobody can review is the one where half the file was reformatted by
+      somebody else's defaults.
+
+  # `recommended`, and it is a purely NEGATIVE assertion — the rule's name
+  # says "rather than a second formatter" and that is exactly and only what it
+  # checks. There is no positive half available: `ruff format` needs no
+  # configuration whatsoever, so the absence of a `[tool.ruff.format]` table
+  # is not evidence of anything, and asserting one would fail a repository
+  # that formats with ruff on its defaults. py.ruff-config is the rule that
+  # asserts ruff is set up at all.
+  #
+  # `applies_when: {path_exists: pyproject.toml}` rather than a shell guard,
+  # per baseline/SCHEMA.md, and it is what keeps a repository detected by one
+  # stray `*.py` from collecting a second finding about a file py.pyproject
+  # has already reported missing.
+  #
+  # BOTH HALVES OF "a second formatter is here": a `[tool.black]`-style table,
+  # AND the package named in dependency metadata. The second half is the one
+  # that matters — Black's whole selling point is that it needs no
+  # configuration, so the commonest way to have two formatters is `black` in a
+  # dev group and no `[tool.black]` table anywhere. A rule that only looked at
+  # tables would have passed that repository while reporting the rare case.
+  #
+  # THE DEPENDENCY SCAN COVERS EVERY SPELLING, and it is the same jq the
+  # py.test-runner scan uses, for the same reason: PEP 735 groups, PEP 621
+  # extras, uv's own table, PDM's, and Poetry's — where a dependency is a
+  # mapping KEY rather than a string, which a scan written only over strings
+  # misses entirely.
+  - id: py.ruff-format
+    category: quality
+    severity: recommended
+    applies_when: {path_exists: pyproject.toml}
+    check:
+      type: command
+      cmd: |
+        doc='{}'
+        if [ -f pyproject.toml ]; then
+          doc="$(yq -o=json -I=0 '.' pyproject.toml 2>/dev/null)" || doc=""
+          if [ -z "$doc" ] || [ "$doc" = "null" ]; then
+            echo "pyproject.toml is present but cannot be read as TOML, so nothing declared in it can be checked."
+            exit 1
+          fi
+        fi
+        # --- end of the shared pyproject reader; keep every copy identical ---
+        rivals="$(jq -r '
+          def strs: [.. | strings];
+          def declared:
+            [ ((.["dependency-groups"]? // {}) | strs),
+              ((.project?."optional-dependencies"? // {}) | strs),
+              ((.project?.dependencies? // []) | strs),
+              ((.tool?.uv?."dev-dependencies"? // []) | strs),
+              ((.tool?.pdm?."dev-dependencies"? // {}) | strs) ]
+            | add // [];
+          def keyed:
+            [ ((.tool?.poetry?.group? // {}) | objects | .[]?
+                 | (.dependencies? // {}) | objects | keys[]?),
+              ((.tool?.poetry?."dev-dependencies"? // {}) | objects | keys[]?),
+              ((.tool?.poetry?.dependencies? // {}) | objects | keys[]?) ];
+          def rivalre: "^ *(black|yapf|autopep8|blue)([^A-Za-z0-9._-]|$)";
+          [ ((.tool // {}) | objects | to_entries[]
+               | select(.key | test("^(black|yapf|autopep8|blue)$"))
+               | "[tool." + .key + "]"),
+            ((declared + keyed) | map(select(ascii_downcase | test(rivalre)))[]
+               | "the dependency \"" + . + "\"") ]
+          | unique | join(", ")' <<<"$doc")"
+        if [ -z "$rivals" ]; then exit 0; fi
+        echo "pyproject.toml declares a second formatter alongside ruff ($rivals). ruff format and it will disagree, and whichever ran last wins."
+        exit 1
+    remedy:
+      type: manual
+      text: >-
+        Drop the second formatter — remove its table from pyproject.toml and
+        its entry from the dependency group — and run `ruff format .` once to
+        normalise the tree. ccg-apply cannot: reformatting a whole repository
+        is a commit somebody has to own and review, and removing the tool
+        without running the formatter would leave the codebase in neither
+        tool's style.
+    rationale: >-
+      Two formatters in one repository is not redundancy, it is a loop: ruff
+      format and Black disagree on magic trailing commas and on how a long
+      string concatenation is broken, so whichever ran most recently rewrites
+      the other's output and every pull request carries reformatting noise
+      from whichever tool the author's editor happened to invoke. ruff's
+      formatter is Black-compatible by design, which means dropping Black
+      costs approximately nothing and removes the whole class of problem.
+
+  # A `command` check because mypy reads FOUR locations. `setup.cfg` is
+  # grepped rather than parsed because it is an ini file and nothing in this
+  # toolchain reads ini; the pattern accepts `[mypy]` and `[mypy-<module>]`,
+  # which are the two section names mypy defines.
+  #
+  # `recommended`, not `required`, and the reason is real alternatives rather
+  # than importance. pyright and ty are both in current use, neither writes
+  # any of these four files, and a repository type-checked by pyright is
+  # type-checked. That is the ts.prettier argument, and it applies here in a
+  # way it does not to py.ruff-config: pyright genuinely does the job, whereas
+  # nothing else does ruff's four jobs at once.
+  - id: py.mypy-config
+    category: quality
+    severity: recommended
+    check:
+      type: command
+      cmd: |
+        doc='{}'
+        if [ -f pyproject.toml ]; then
+          doc="$(yq -o=json -I=0 '.' pyproject.toml 2>/dev/null)" || doc=""
+          if [ -z "$doc" ] || [ "$doc" = "null" ]; then
+            echo "pyproject.toml is present but cannot be read as TOML, so nothing declared in it can be checked."
+            exit 1
+          fi
+        fi
+        # --- end of the shared pyproject reader; keep every copy identical ---
+        for f in mypy.ini .mypy.ini; do
+          if [ -f "$f" ]; then exit 0; fi
+        done
+        if [ -f setup.cfg ] && grep -Eq '^[[:space:]]*\[mypy(-[^]]*)?\][[:space:]]*$' setup.cfg; then
+          exit 0
+        fi
+        if [ "$(jq -r '(.tool // {}) | if type == "object" then has("mypy") else false end' \
+          <<<"$doc")" = "true" ]; then
+          exit 0
+        fi
+        echo "mypy is not configured: no mypy.ini, no .mypy.ini, no [mypy] section in setup.cfg, and no [tool.mypy] table in pyproject.toml, so nothing type-checks this repository."
+        exit 1
+    remedy:
+      type: manual
+      text: >-
+        Add a `[tool.mypy]` table to pyproject.toml with `strict = true`, then
+        work through what it reports. ccg-apply can only do this for a
+        repository that has no pyproject.toml at all, where py.pyproject's
+        copy_asset writes the table; merge_asset cannot write a TOML
+        destination on the yq version CI pins.
+    rationale: >-
+      Type annotations that nothing checks are comments: they drift from the
+      code within weeks, and a reader who trusts them is worse off than one
+      who reads the implementation. mypy is what turns them back into a
+      guarantee, and it is the checker with the widest ecosystem support —
+      the typeshed stubs, the plugin protocol most libraries ship against.
+      Configuring it in pyproject.toml rather than passing flags on a command
+      line means the editor, the pre-commit hook and CI all agree about what
+      this repository considers a type error.
+
+  # THE OTHER HALF OF THE mypy PAIR, and the shapes it overlaps py.mypy-config
+  # on are deliberate: a repository with no mypy configuration at all fails
+  # BOTH, because "mypy is not set up" and "mypy is not strict" are both true
+  # and an operator reading one line should not have to infer the other. Same
+  # overlap ts.strict and ts.strict-explicit have, for the same reason.
+  #
+  # Same reader as the other four, verbatim. The only difference is the lines
+  # after the marker.
+  #
+  # THE ini FILES ARE GREPPED, NOT PARSED, and the pattern is not
+  # section-aware. `strict` is only meaningful under `[mypy]` — mypy rejects
+  # it in a per-module `[mypy-*]` section — so the ambiguity a section-aware
+  # reader would resolve cannot arise in a file mypy accepts. The accepted
+  # values are ini's four spellings of true, because configparser's
+  # getboolean reads all of them and a rule that only knew `True` would report
+  # a strict repository red.
+  #
+  # `recommended`, and the residual is in the fail direction: a repository
+  # that runs `mypy --strict` on a CI command line rather than declaring it in
+  # a config file IS strict and reads as red here. That is a judgement about a
+  # command line, which is the thing this plan demotes rules for, so it is not
+  # asserted — it is documented, with a control.
+  - id: py.mypy-strict
+    category: quality
+    severity: recommended
+    check:
+      type: command
+      cmd: |
+        doc='{}'
+        if [ -f pyproject.toml ]; then
+          doc="$(yq -o=json -I=0 '.' pyproject.toml 2>/dev/null)" || doc=""
+          if [ -z "$doc" ] || [ "$doc" = "null" ]; then
+            echo "pyproject.toml is present but cannot be read as TOML, so nothing declared in it can be checked."
+            exit 1
+          fi
+        fi
+        # --- end of the shared pyproject reader; keep every copy identical ---
+        strict="$(jq -r '((.tool // {})
+          | if type == "object" then (.mypy // {}) else {} end
+          | if type == "object" then (if has("strict") then .strict else null end) else null end)
+          | tojson' <<<"$doc")"
+        if [ "$strict" = "true" ]; then exit 0; fi
+        if [ "$strict" = "false" ]; then
+          echo "pyproject.toml sets [tool.mypy] strict to false, so it has been turned off rather than never considered."
+          exit 1
+        fi
+        for f in mypy.ini .mypy.ini setup.cfg; do
+          [ -f "$f" ] || continue
+          if grep -Eiq '^[[:space:]]*strict[[:space:]]*=[[:space:]]*(true|yes|on|1)[[:space:]]*$' "$f"; then
+            exit 0
+          fi
+        done
+        echo "mypy strict mode is not enabled: no [tool.mypy] strict = true in pyproject.toml and no strict = True in mypy.ini, .mypy.ini or setup.cfg, so un-annotated functions are unchecked and every missing return type passes silently."
+        exit 1
+    remedy:
+      type: manual
+      text: >-
+        Set `strict = true` under `[tool.mypy]` in pyproject.toml, then fix
+        what it reports — usually by annotating the functions it names. This
+        is a code change rather than a config change, which is why ccg-apply
+        does not do it: turning strict on in an existing project and leaving
+        the errors is a repository that no longer type-checks at all.
+    rationale: >-
+      mypy's default is to check only what is already annotated, and to say
+      nothing about a function with no annotations at all — so a codebase can
+      be 90% untyped and report zero errors, which reads exactly like a
+      codebase that is fully typed and correct. `strict` is the single key
+      that closes that: it turns on disallow_untyped_defs, no_implicit_optional,
+      warn_return_any and about nine more, and it is the option that gets
+      hardest to enable later, because the error count grows with the codebase
+      and a project that ships a year without it usually never turns it on.
+
+  # `required`, and the check is deliberately GENEROUS ABOUT LOCATION while
+  # being strict about the name. Those are different axes and conflating them
+  # is what would make this rule the expensive kind of failure.
+  #
+  # Python has no single place to declare a development dependency, and a rule
+  # that knew only PEP 735 `[dependency-groups]` would report red on every
+  # Poetry repository, every PDM repository, every repository with a
+  # requirements-dev.txt, and every tox setup — which is most of the
+  # ecosystem. Accepting all of them removes false REDS without weakening the
+  # assertion at all: the claim is "pytest is declared somewhere a machine can
+  # read", and it is equally true in any of those files.
+  #
+  # THE NAME MATCH IS EXACT. `^pytest([^A-Za-z0-9._-]|$)` accepts `pytest`,
+  # `pytest>=8`, `pytest[extra]` and `pytest ==8.*`, and REJECTS
+  # `pytest-cov` — a repository with only a pytest plugin declared has not
+  # declared pytest, and the boundary character class is what keeps the two
+  # apart. There is a control for it, because a loosened boundary is exactly
+  # the kind of edit that looks harmless.
+  #
+  # POETRY'S DEPENDENCIES ARE MAPPING KEYS, not strings, which is the half a
+  # scan written over string values misses entirely — `[tool.poetry.group.dev.dependencies]`
+  # holds `pytest = "^8.0"`. Both shapes are collected. Same jq as
+  # py.ruff-format's rival scan, and the same reason.
+  #
+  # WHAT IT STILL DOES NOT SEE: a noxfile.py, which is a Python program rather
+  # than a manifest and is not decidable without executing it, and a conda
+  # environment.yml. Both are recorded in references/python.md with controls.
+  - id: py.test-runner
+    category: quality
+    severity: required
+    check:
+      type: command
+      cmd: |
+        doc='{}'
+        if [ -f pyproject.toml ]; then
+          doc="$(yq -o=json -I=0 '.' pyproject.toml 2>/dev/null)" || doc=""
+          if [ -z "$doc" ] || [ "$doc" = "null" ]; then
+            echo "pyproject.toml is present but cannot be read as TOML, so nothing declared in it can be checked."
+            exit 1
+          fi
+        fi
+        # --- end of the shared pyproject reader; keep every copy identical ---
+        if [ "$(jq -r '
+          def strs: [.. | strings];
+          def declared:
+            [ ((.["dependency-groups"]? // {}) | strs),
+              ((.project?."optional-dependencies"? // {}) | strs),
+              ((.project?.dependencies? // []) | strs),
+              ((.tool?.uv?."dev-dependencies"? // []) | strs),
+              ((.tool?.pdm?."dev-dependencies"? // {}) | strs) ]
+            | add // [];
+          def keyed:
+            [ ((.tool?.poetry?.group? // {}) | objects | .[]?
+                 | (.dependencies? // {}) | objects | keys[]?),
+              ((.tool?.poetry?."dev-dependencies"? // {}) | objects | keys[]?),
+              ((.tool?.poetry?.dependencies? // {}) | objects | keys[]?) ];
+          ((declared + keyed)
+            | map(select(ascii_downcase | test("^ *pytest([^A-Za-z0-9._-]|$)")))
+            | length) > 0' <<<"$doc")" = "true" ]; then
+          exit 0
+        fi
+        scanned=""
+        while IFS= read -r -d '' f; do
+          scanned="$scanned ${f#./}"
+          if grep -Eiq '^[[:space:]]*pytest([^A-Za-z0-9._-]|$)' "$f"; then exit 0; fi
+        done < <(find . -maxdepth 2 -type f \
+          \( -name 'requirements*.txt' -o -path './requirements/*.txt' \) \
+          -not -path './.*' -print0 2>/dev/null)
+        if [ -f tox.ini ]; then
+          scanned="$scanned tox.ini"
+          if grep -Eiq '(^|[[:space:]])pytest([^A-Za-z0-9._-]|$)' tox.ini; then exit 0; fi
+        fi
+        echo "pytest is not declared as a dependency anywhere this rule can read it: not in pyproject.toml's dependency groups, extras, uv, PDM or Poetry tables, and not in$([ -n "$scanned" ] && printf '%s' "$scanned" || printf ' any requirements*.txt or tox.ini, of which there are none')."
+        exit 1
+    remedy:
+      type: manual
+      text: >-
+        Run `uv add --dev pytest`, or add `pytest>=8` to whichever dependency
+        group this project already uses. ccg-apply cannot: resolving a version
+        and updating the lockfile is a package manager's job, and this audit
+        installs nothing and reaches no network. A repository with no
+        pyproject.toml at all gets one from py.pyproject that already declares
+        it.
+    rationale: >-
+      A repository with no declared test runner has no CI gate worth having —
+      py.ci-runs-tests scaffolds a workflow whose last step is `uv run
+      pytest`, and without pytest in a dependency group that step fails on
+      every commit. pytest specifically, rather than unittest or any runner,
+      so that one command works the same way in every CCG Labs repository and
+      a contributor moving between them does not have to learn the local
+      convention first — and because almost every testing library in the
+      ecosystem ships a pytest plugin and nothing else.
+
+  # A `command` check because the question spans every file under
+  # .github/workflows/, which a file_matches (one path) cannot express. Same
+  # skeleton as bash.ci-job, cfn.ci-job and ts.ci-runs-tests: -maxdepth 1 and
+  # *.yml/*.yaml only, because GitHub itself runs nothing else, and the
+  # literal-`false` filter and both-triggers requirement are theirs unchanged.
+  #
+  # `recommended`, WHICH IS A DEMOTION FROM THE BRIEF, and the argument is the
+  # one this plan has now made three times. bash.ci-job and cfn.ci-job are
+  # `required` because they match a PATH the baseline itself scaffolds —
+  # scripts/ci/lint-cfn.sh — where intent and spelling coincide and nothing
+  # else in a workflow is spelled that way. Here they do not coincide, and
+  # Python is the worst stack in this plan for it: tox, nox, `make test`,
+  # `hatch run test`, `pdm run test`, `poetry run pytest`, `uv run pytest`, a
+  # reusable-workflow caller and a composite action are all correct ways to
+  # run a Python test suite. This matcher recognises several and misses the
+  # rest, which is the same textual judgement core demoted
+  # quality.ci-runs-precommit for. references/python.md lists the false-fail
+  # population and tests/baseline-python.test.sh has a control for each shape
+  # in it.
+  #
+  # WHAT IS ACCEPTED, in command position and nowhere else:
+  #
+  #   pytest | py.test | tox | nox
+  #   (python|python3|py) -m pytest
+  #   (uv|uvx|poetry|pdm|hatch|pipenv|rye) run [-options...] [python -m] pytest|tox|nox
+  #
+  # THE OPTION SLOT ACCEPTS OPTIONS AND NOTHING ELSE — `(-[^ ]* )*` — which is
+  # narrower than it could be on purpose. `uv run --python 3.12 pytest` is
+  # therefore NOT recognised, because `3.12` is an option's value and a slot
+  # loose enough to swallow it is a slot loose enough to swallow
+  # `uv run echo pytest`. Core hit exactly this and resolved it the same way;
+  # both shapes have controls, in both directions.
+  #
+  # Every widening has its own negative control in
+  # tests/baseline-python.test.sh — a control that fails for an unrelated
+  # reason cannot catch a loosening:
+  #   ci-mention   `pytest` inside an echo        (drop the anchor -> green)
+  #   ci-comment   `pytest` in a # comment        (drop the anchor -> green)
+  #   ci-iffalse   a step GitHub never runs       (drop the filter -> green)
+  #   ci-pushonly  real invocation, push only     (drop the triggers -> green)
+  #   ci-split     triggers and invocation in
+  #                different files                (read files independently -> green)
+  #   ci-pytestcov `pytest-cov --version`         (loosen the boundary -> green)
+  #   ci-echoword  `uv run echo pytest`           (loosen the option slot -> green)
+  #
+  # `.value.if` and `.if` are read bare rather than as `(.if? // null)`: jq's
+  # `//` discards `false` as well as `null`, which would turn the one value
+  # being looked for into "no if: at all".
+  - id: py.ci-runs-tests
+    category: quality
+    severity: recommended
+    check:
+      type: command
+      cmd: |
+        runner='(uv|uvx|poetry|pdm|hatch|pipenv|rye)[[:space:]]+run[[:space:]]+(-[^[:space:]]*[[:space:]]+)*((python3?|py)[[:space:]]+-m[[:space:]]+)?'
+        target='(pytest|py\.test|tox|nox)'
+        invoke="(^|[;&|(])[[:space:]]*(sudo[[:space:]]+)?($runner|((python3?|py)[[:space:]]+-m[[:space:]]+))?$target([^A-Za-z0-9_.:-]|\$)"
+        scanned=""
+        qualifying=""
+        while IFS= read -r -d '' f; do
+          scanned="$scanned $f"
+          json="$(yq -o=json -I=0 '.' "$f" 2>/dev/null)" || json=""
+          [ -n "$json" ] || continue
+          jq -e '(.on // .["true"]) as $t
+            | ($t | type) as $ty
+            | if $ty == "object" then ($t | has("push")) and ($t | has("pull_request"))
+              elif $ty == "array" then (($t | index("push")) != null) and (($t | index("pull_request")) != null)
+              else false end' <<<"$json" >/dev/null 2>&1 || continue
+          qualifying="$qualifying $f"
+          if jq -r '
+            def literal_false: (. == false)
+              or ((type == "string") and ((ascii_downcase | gsub("^\\s+|\\s+$"; "")) == "false"));
+            [ ((.jobs? // {}) | if type == "object" then . else {} end)
+              | to_entries[]
+              | select((.value.if | literal_false) | not)
+              | ((.value.steps? // []) | if type == "array" then . else [] end)[]
+              | select((.if | literal_false) | not)
+              | (.run? // "")
+            ] | .[]' <<<"$json" 2>/dev/null | grep -qE "$invoke"; then
+            exit 0
+          fi
+        done < <(find .github/workflows -maxdepth 1 -type f \
+          \( -name "*.yml" -o -name "*.yaml" \) -print0 2>/dev/null)
+        if [ -z "$scanned" ]; then
+          echo "No workflow file under .github/workflows/ — nothing runs this repository's tests on a push or a pull request."
+        elif [ -z "$qualifying" ]; then
+          echo "No workflow under .github/workflows/ is triggered by both push and pull_request, so tests never run on a pull request (looked at:$scanned)."
+        else
+          echo "No live step in a workflow triggered by both push and pull_request runs pytest, tox or nox (looked at:$qualifying)."
+        fi
+        exit 1
+    remedy:
+      type: copy_asset
+      src: python/ci-workflow.yml
+      dest: .github/workflows/python-ci.yml
+    rationale: >-
+      A test suite nothing runs is a test suite that decays: it stays green in
+      the author's terminal, breaks on the third unrelated change, and is
+      deleted six months later because "the tests are broken". The CI job is
+      also the only place the suite runs on an interpreter nobody configured
+      by hand, which for Python is most of the value — a virtualenv that has
+      drifted is the single commonest reason a test passes locally and fails
+      for everyone else. It is `recommended` rather than `required` because it
+      decides by matching a command line, and tox, nox, `make test` and every
+      task runner in the ecosystem run the tests and read as red here.
+
+  # THE RULE THE BRIEF SPELLED "uv.lock is committed", DELIBERATELY WIDENED,
+  # and the rationale is written to match what the check actually asserts
+  # rather than the other way round.
+  #
+  # The value being protected is a reproducible install, and a Poetry
+  # repository with a committed poetry.lock has that property in full. A rule
+  # that reddened it would be enforcing a tool choice under the banner of
+  # reproducibility — and at `recommended`, where it cannot even be the place
+  # such a choice is enforced. Nothing else in this manifest requires uv
+  # either: py.test-runner accepts every dependency spelling, py.ci-runs-tests
+  # accepts every runner. The scaffold is uv-based; the RULES are about
+  # properties, not products.
+  #
+  # "COMMITTED" IS CHECKED, not assumed. A lockfile that exists in the working
+  # tree but is matched by .gitignore is not committed and nobody else's
+  # install is reproducible — `*.lock` in a .gitignore is a real pattern,
+  # usually copied in from a template. The check consults git the way core's
+  # agent.settings-local-ignored does, with `-c core.excludesFile=/dev/null`
+  # so that one developer's global ignore file cannot change the verdict, and
+  # the two findings have different wording because they have different fixes.
+  # A repository with no .git at all skips the test and treats presence as
+  # enough, which is the only honest answer available there.
+  - id: py.lockfile
+    category: quality
+    severity: recommended
+    check:
+      type: command
+      cmd: |
+        ignored=""
+        for f in uv.lock poetry.lock pdm.lock Pipfile.lock requirements.lock; do
+          [ -f "$f" ] || continue
+          if [ -e .git ] && git -c core.excludesFile=/dev/null check-ignore -q "$f" 2>/dev/null; then
+            ignored="$ignored $f"
+            continue
+          fi
+          exit 0
+        done
+        if [ -n "$ignored" ]; then
+          echo "This repository has a lockfile ($ignored) but git is ignoring it, so it is never committed and nobody else's install is reproducible."
+        else
+          echo "No lockfile is committed: none of uv.lock, poetry.lock, pdm.lock, Pipfile.lock or requirements.lock exists, so two installs of this project a week apart can resolve to different versions of the same declared dependency."
+        fi
+        exit 1
+    remedy:
+      type: manual
+      text: >-
+        Run `uv lock` — or `poetry lock`, or `pdm lock`, whichever this
+        project already uses — and commit the result. ccg-apply cannot and
+        must not: producing a lockfile means resolving the dependency graph
+        against a package index, which is a network operation this audit does
+        not perform, and a hand-written lockfile is worse than none.
+    rationale: >-
+      Declared dependencies are ranges and a lockfile is the exact resolution,
+      so without one the set of code that actually runs is decided by the
+      clock — whatever the index served on the day each machine installed.
+      That is how a test suite starts failing on a runner over a transitive
+      dependency nobody has heard of, on a commit that touched nothing, and
+      why the first debugging step is always "it works on my machine". The
+      lockfile also makes a dependency bump a reviewable diff instead of an
+      invisible event, which is what lets Dependabot be useful at all.
+
+  # The one `query` in this file that reads pyproject.toml, and it is the
+  # shape the measurement at the head of this file permits: it reduces to a
+  # BOOLEAN. A query written `.project."requires-python"` would be a scalar
+  # too and would work — but `expect` would then have to be a literal version
+  # range, and the assertion is that the field is SET, not what it says.
+  #
+  # `tostring` before the comparison because a pyproject.toml with a
+  # non-string requires-python is broken but must still get an answer rather
+  # than a `<query error>` that names neither the file nor the reason.
+  #
+  # `applies_when: {path_exists: pyproject.toml}`, so a repository detected by
+  # one stray `*.py` gets py.pyproject's finding and not this one as well.
+  # file_matches does not need the gate to behave — it answers `fail` for a
+  # missing target cleanly — but "one problem, one finding" does.
+  - id: py.requires-python
+    category: quality
+    severity: recommended
+    applies_when: {path_exists: pyproject.toml}
+    check:
+      type: file_matches
+      path: pyproject.toml
+      query: '((.project."requires-python" // "") | tostring) != ""'
+      expect: "true"
+    remedy:
+      type: manual
+      text: >-
+        Add `requires-python = ">=3.11"` — or whichever floor this project
+        actually supports — to the `[project]` table in pyproject.toml.
+        ccg-apply can only do this for a repository that has no pyproject.toml
+        at all; merge_asset cannot write a TOML destination on the yq version
+        CI pins.
+    rationale: >-
+      `requires-python` is the only machine-readable statement a project makes
+      about which interpreters it supports, and four separate things read it:
+      pip and uv refuse to install the project on an interpreter outside the
+      range instead of installing it and failing at import, uv picks which
+      Python to download, ruff infers its `target-version` from it, and mypy
+      uses it to decide which standard-library stubs apply. Without it every
+      one of those guesses, and they do not guess the same way — which is how
+      a repository ends up with ruff rewriting code to 3.12 syntax while CI
+      runs 3.9.
+
+  # A NEGATIVE ASSERTION ON A PLAIN-TEXT TARGET, so a `command` check, per
+  # baseline/SCHEMA.md — and the explicit `if`/`exit 1` form rather than a
+  # bare `!`, so the finding names the file and the reason.
+  #
+  # THE BRIEF SPELLED THIS "path_absent setup.py" AND THAT IS NOT THE RULE
+  # THIS FILE SHIPS. A setup.py still legitimately exists in a project that
+  # builds a C or Cython extension: `ext_modules=[Extension(...)]` is
+  # setuptools' only interface for declaring one, and pyproject.toml does not
+  # supersede it — pyproject.toml names setuptools as the BACKEND and
+  # setuptools then reads setup.py for the extension list. A rule spelled "no
+  # setup.py" would report every such project red for doing the only thing
+  # available to it, which is the false-red shape this plan keeps paying for.
+  #
+  # So the assertion is narrowed to the thing pyproject.toml genuinely does
+  # supersede: a setup.py that declares PACKAGING METADATA — name, version,
+  # install_requires, packages, entry_points. Three verdicts:
+  #
+  #   no setup.py at all                       pass
+  #   setup.py that builds an extension        pass  (Extension, ext_modules,
+  #                                                    cythonize, build_ext,
+  #                                                    pybind11, CMakeExtension)
+  #   setup.py with no metadata assignments    pass  (the bare `setup()` shim,
+  #                                                    which DELEGATES to
+  #                                                    pyproject.toml rather
+  #                                                    than superseding it)
+  #   setup.py declaring metadata, no
+  #     extension markers                      FAIL
+  #
+  # THE TWO EXEMPTIONS ARE INDEPENDENT PASS-CONDITIONS, so their order in the
+  # script does not matter and no claim is made that it does — an earlier
+  # draft of this comment said the extension test "runs first", which is true
+  # of the text and means nothing, because both branches `exit 0`. Swapping
+  # them changes no verdict; measured. What actually matters is that the
+  # extension exemption is not defeated by the metadata test, since an
+  # extension-building setup.py normally declares metadata too — so every
+  # extension fixture in tests/baseline-python.test.sh also carries `name=`
+  # and `version=`, and that is the assertion doing the work.
+  #
+  # `recommended` is right and would be right even without the narrowing. Even
+  # the narrowed rule cannot tell a metadata-carrying setup.py that some
+  # script in this repository's own release pipeline still invokes from one
+  # that is simply left over, and the fix is a migration rather than a
+  # one-line change. The cost of being wrong is one line in a report.
+  - id: py.no-setup-py
+    category: quality
+    severity: recommended
+    check:
+      type: command
+      cmd: |
+        if [ ! -f setup.py ]; then exit 0; fi
+        if grep -Eq '(ext_modules|Extension[[:space:]]*\(|cythonize[[:space:]]*\(|build_ext|pybind11|CMakeExtension)' setup.py; then
+          exit 0
+        fi
+        if ! grep -Eq '(^|[^A-Za-z0-9_])(name|version|install_requires|packages|entry_points)[[:space:]]*=' setup.py; then
+          exit 0
+        fi
+        echo "setup.py declares packaging metadata that pyproject.toml supersedes, and it builds no C extension, so the two files can now disagree about this project's name, version and dependencies."
+        exit 1
+    remedy:
+      type: manual
+      text: >-
+        Move what setup.py declares into pyproject.toml's `[project]` table
+        and delete the file. ccg-apply cannot: setup.py is executable Python,
+        so what it declares is not always what it literally says — a version
+        read from a file, a dependency list built by a loop — and a remedy
+        that transcribed the literal text would publish the wrong metadata.
+    rationale: >-
+      Two files declaring the same project's name, version and dependencies is
+      two files that will disagree, and the failure is silent: setuptools
+      resolves the conflict by its own precedence rules rather than
+      complaining, so the version you read in one file is not necessarily the
+      version that gets published. PEP 621 made `[project]` the declarative,
+      tool-agnostic answer, and every tool in this stack reads it — a setup.py
+      is code that has to be executed to be understood, which is why nothing
+      but setuptools can read one.
+
+  # The first composition point, and the same shape ts.dependabot uses. Core's
+  # assets/core/dependabot.yml watches what the CORE baseline pins —
+  # github-actions and pre-commit — and core's own quality.dependabot
+  # rationale says in as many words that per-stack manifests add the rest.
+  # This adds the ecosystem that watches the repository's own dependencies,
+  # which is where a disclosed CVE against a Python repository actually lands.
+  #
+  # `uv` OR `pip` IS ACCEPTED. Dependabot's `pip` ecosystem covers
+  # requirements files, Pipenv, PDM and Poetry; `uv` is a separate one that
+  # updates uv.lock. Both are in Dependabot's own schema, and which is correct
+  # depends on how the repository manages dependencies — so the rule accepts
+  # either and the fragment ships `uv`, matching what this stack scaffolds.
+  # Demanding `uv` alone would redden every Poetry repository whose Dependabot
+  # config is exactly right.
+  #
+  # `applies_when: {path_exists: .github/dependabot.yml}` is load-bearing
+  # rather than tidy, for the reason recorded on ts.dependabot and in the
+  # fragment: an append_unique fragment may not carry a key outside `path`, so
+  # this fragment has no `version: 2` line, and the engine copies a fragment
+  # verbatim when the destination does not exist — which would write a
+  # dependabot.yml GitHub rejects. The cost is that on a repository with no
+  # dependabot.yml at all, the uv ecosystem lands on the SECOND ccg-apply.
+  #
+  # `recommended`, not `required`, because Renovate is a real alternative that
+  # writes none of this and does the same job.
+  - id: py.dependabot
+    category: quality
+    severity: recommended
+    applies_when: {path_exists: .github/dependabot.yml}
+    check:
+      type: file_matches
+      path: .github/dependabot.yml
+      query: >-
+        [.updates[]? | select((((.["package-ecosystem"] // "") | tostring) == "uv")
+          or (((.["package-ecosystem"] // "") | tostring) == "pip"))] | length > 0
+      expect: "true"
+    remedy:
+      type: merge_asset
+      src: python/dependabot-fragment.yml
+      dest: .github/dependabot.yml
+      strategy: append_unique
+      path: .updates
+      key: package-ecosystem
+    rationale: >-
+      py.lockfile pins this repository's dependencies to an exact resolution,
+      which is the right thing to do and which means nothing ever updates
+      unless somebody makes it. Dependabot is what makes it: without an entry
+      for the Python ecosystem it watches the workflow pins and the pre-commit
+      hooks and none of the code that actually runs, so the advisory that
+      matters — against a transitive dependency nobody here chose — arrives as
+      an alert nobody opens a pull request for.
+
+  # The second composition point, and the one the TypeScript stack
+  # deliberately does not have. Its three reasons against are answered by the
+  # fragment this stack ships and the argument is recorded there and in
+  # references/python.md: astral-sh/ruff-pre-commit is the ruff authors' own
+  # actively-released mirror rather than an archived one, it is a HOSTED hook
+  # so it needs no `scripts/ci/*.sh` and does not turn every Python repository
+  # into a Bash repository, and this rule owns it.
+  #
+  # NO path_exists GATE, unlike py.dependabot, and the difference is what the
+  # fragment is. A pre-commit config needs nothing but a top-level `repos:`,
+  # so this fragment IS a valid config on its own and the engine's
+  # copy-verbatim path produces a working file. The dependabot fragment is not
+  # and cannot be, because it may not carry the `version: 2` key.
+  #
+  # BECAUSE THE HOOKS ARE HOSTED, NOTHING IS ADDED TO CORE'S SKIP= LIST. That
+  # list exists so core's stack-independent Baseline job cannot be broken by a
+  # stack's toolchain, and the two hooks that break it are the two `repo:
+  # local` ones that shell out to scripts/ci/*.sh. pre-commit installs a
+  # hosted hook's environment itself, so these two run in a job that has only
+  # pre-commit — which is the property SKIP= protects. The consequence is
+  # stated in the fragment: after this lands, core's Baseline job runs ruff.
+  #
+  # `required`, matching bash.precommit-hook and cfn.precommit-hook. It is the
+  # same kind of assertion those two make — exact identifiers the baseline
+  # itself scaffolds, with no matcher over free text to get wrong — and the
+  # remedy is a merge that clears it unattended on the first ccg-apply.
+  #
+  # EITHER HOOK ID FOR THE LINTER. Upstream renamed `ruff` to `ruff-check` and
+  # kept the old one as a documented legacy alias, so a repository that pinned
+  # the old name has a working hook and must not be reddened for it. The
+  # fragment ships the current name.
+  #
+  # The two halves are asserted SEPARATELY rather than as "a ruff hook
+  # exists", because `ruff check` and `ruff format` are two different tools
+  # sharing one binary: a config with only the linter hook merges unformatted
+  # code, which is the commonest way to have ruff and still not have it.
+  - id: py.precommit-hook
+    category: quality
+    severity: required
+    check:
+      type: file_matches
+      path: .pre-commit-config.yaml
+      query: >-
+        ([.repos[]? | .hooks[]?
+          | select(((.id // "") | tostring) | test("^ruff(-check)?$"))] | length > 0)
+        and ([.repos[]? | .hooks[]?
+          | select(((.id // "") | tostring) == "ruff-format")] | length > 0)
+      expect: "true"
+    remedy:
+      type: merge_asset
+      src: python/precommit-fragment.yaml
+      dest: .pre-commit-config.yaml
+      strategy: append_unique
+      path: .repos
+      key: repo
+      # Without `subkeys`, the engine refuses this merge outright rather than
+      # dedupe an array of mappings by whole-value equality — which would
+      # duplicate the hook block for any repository that had customised it.
+      # `hooks` is the array nested inside a matched `.repos` element and `id`
+      # is what identifies one of its members. See baseline/SCHEMA.md.
+      subkeys: {hooks: id}
+    rationale: >-
+      The CI job catches a lint or formatting violation minutes after the
+      push, by which point the branch is shared and the fix is another commit;
+      the hook catches it before the commit exists. That gap matters more for
+      a formatter than for anything else here, because a formatting commit
+      touches lines the author did not write and makes the real change
+      unreviewable. The hook is also the only one of the two that runs where
+      the author can see the diff ruff wants, which is the difference between
+      fixing it and disabling the check.

@@ -1,0 +1,10 @@
+# A minimal, hand-written uv.lock. py.lockfile asserts that a lockfile is
+# committed, not that it resolves anything, and nothing in this suite may run
+# `uv lock` — the tests are offline and install nothing.
+version = 1
+requires-python = ">=3.11"
+
+[[package]]
+name = "changeme"
+version = "0.0.0"
+source = { virtual = "." }

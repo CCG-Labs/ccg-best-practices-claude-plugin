@@ -1,0 +1,51 @@
+# Merged into the target repo's .pre-commit-config.yaml by py.precommit-hook,
+# with strategy append_unique over .repos keyed on `repo` and
+# `subkeys: {hooks: id}`. If no such file exists yet, this fragment IS the
+# file — and unlike this stack's dependabot fragment, that is fine: a
+# pre-commit config needs nothing but a top-level `repos:`, so the fragment
+# is a valid config on its own and py.precommit-hook needs no path_exists
+# gate.
+#
+# A HOSTED HOOK, NOT `repo: local`, and that is the whole reason this stack
+# has a pre-commit composition point when the TypeScript stack deliberately
+# does not. references/typescript.md gives three reasons against one there
+# and this fragment answers all three: astral-sh/ruff-pre-commit is the
+# ruff authors' own mirror and is actively released, so it is not an archived
+# pin; it needs no `scripts/ci/*.sh`, so it does not turn every Python
+# repository into a Bash repository or add an id to core's SKIP= list; and
+# py.precommit-hook owns it, so the remedy has a rule to hang off.
+#
+# THE CONSEQUENCE OF NOT BEING IN SKIP= is worth stating plainly, because it
+# is the cost of the hosted form. Core's Baseline workflow runs
+# `SKIP=lint-bash,lint-cfn pre-commit run --all-files`, and these two hooks
+# are not in that list, so after this fragment lands core's own job runs ruff
+# over the repository. That is the hook doing its job — core already ships
+# gitleaks on exactly those terms — and it is why the ruff config this stack
+# scaffolds selects a conventional starter rule set rather than an
+# opinionated one. pre-commit installs each hook's environment itself, so the
+# job needs no toolchain beyond pre-commit, which is the property SKIP=
+# exists to protect and which a `repo: local` hook would have broken.
+#
+# `ruff-check` RATHER THAN `ruff`: upstream renamed the linting hook and
+# keeps `ruff` as a legacy alias. py.precommit-hook accepts either id, so a
+# repository that pinned the old name is not reddened for it, but the
+# fragment ships the current one.
+#
+# NO `args: [--fix]`, deliberately, though upstream's own example uses it. A
+# fragment is merged into somebody else's config, and a hook that rewrites
+# source files is not a default to hand a repository unasked. A repository
+# that wants it adds it, and the merge preserves it: nothing in the target is
+# ever removed, so the fragment's hook entry merges INTO the existing one
+# rather than replacing its `args`.
+#
+# `rev:` is a full commit SHA with the tag in a trailing comment, for the
+# same reason assets/core/pre-commit-config.yaml pins its three that way — a
+# tag is a mutable pointer the hook repository's owner can move at any time,
+# and pre-commit resolves it into code that runs on every contributor's
+# machine. `pre-commit autoupdate --freeze` writes and maintains this form.
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: 39d9ac5938dadb73df0564a45f163e25ff9fa6e2 # frozen: v0.16.1
+    hooks:
+      - id: ruff-check
+      - id: ruff-format

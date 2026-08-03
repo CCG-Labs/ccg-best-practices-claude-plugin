@@ -575,7 +575,17 @@ claim baseline/SCHEMA.md 'detail: "exit 1, want 0: "' \
 #               `online: true`, so it reaches a verdict here and nowhere else
 #               offline.
 #
-# Those eight reach every `command` rule that can produce a verdict in an
+#   py-commands a repo detect_stacks reports as `python`, built to drive all
+#               eight of baseline/stacks/python.yaml's `command` rules to a
+#               fail at once: a pyproject.toml carrying a rival formatter's
+#               table and no ruff, mypy, pytest or requires-python, a setup.py
+#               carrying packaging metadata, and no workflow and no lockfile.
+#               Two of those rules are gated on pyproject.toml existing, so a
+#               bare *.py file would have left them skipped rather than red,
+#               and py.no-setup-py passes vacuously on every other fixture
+#               here.
+#
+# Those nine reach every `command` rule that can produce a verdict in an
 # offline suite. The remaining three are the branch rules, gated on
 # `online: true`, and the coverage assertion below derives its expectation
 # from EVERY manifest rather than listing them, so a new `command` rule that
@@ -609,10 +619,23 @@ printf '{"name": "x", "repository": {"url": "https://github.com/ccg/some-other-r
   >"$bare_detail_ts/package.json"
 printf '{"compilerOptions": {"target": "es2022"}}\n' >"$bare_detail_ts/tsconfig.json"
 
+# Every python `command` rule at once. The [tool.black] table is what drives
+# py.ruff-format — which is gated on pyproject.toml, so the file has to exist
+# even though its absence is what fails py.ruff-config's siblings — and the
+# setup.py is what drives py.no-setup-py, which passes vacuously everywhere
+# else in this file.
+bare_detail_py="$WORK/bare-detail-py"
+mkdir -p "$bare_detail_py"
+printf 'def main() -> None:\n    pass\n' >"$bare_detail_py/main.py"
+printf '[project]\nname = "x"\n\n[tool.black]\nline-length = 88\n' \
+  >"$bare_detail_py/pyproject.toml"
+printf 'from setuptools import setup\n\nsetup(name="x", version="1.0")\n' \
+  >"$bare_detail_py/setup.py"
+
 bare_detail_reached=""
 for fixture in "$DATA/bad-ci" "$DATA/bare" "$DATA/ci-tests-only" \
   "$bare_detail_scaffolded" "$bare_detail_gitonly" "$bare_detail_bash" \
-  "$DATA/cfn-bare" "$bare_detail_ts"; do
+  "$DATA/cfn-bare" "$bare_detail_ts" "$bare_detail_py"; do
   bare_detail_report="$(cached_audit "$fixture")"
   assert_eq "no shipped rule reports a bare '$BARE_DETAIL' on the $(basename "$fixture") fixture" "" \
     "$(jq -r --arg d "$BARE_DETAIL" \
@@ -632,7 +655,7 @@ yq -r '.rules[] | select(.check.type == "command" and .applies_when.online != tr
   "${MANIFESTS[@]}" | grep -v '^---$' | sort >"$OFFLINE_COMMAND_IDS"
 bare_detail_covered="$(printf '%s' "$bare_detail_reached" | sort -u |
   grep -Fxf "$OFFLINE_COMMAND_IDS" | tr '\n' ' ')" || true
-assert_eq "every command rule that can fail offline is driven to a fail by one of those eight fixtures" \
+assert_eq "every command rule that can fail offline is driven to a fail by one of those nine fixtures" \
   "$(tr '\n' ' ' <"$OFFLINE_COMMAND_IDS")" "$bare_detail_covered"
 
 echo "Testing documented claims — the resting state after one ccg-apply"
@@ -659,6 +682,24 @@ claim README.md 'takes an empty git repository to zero' \
 
 claim README.md 'What remains after a scaffold is four findings' \
   "4" "$(cached_audit "$RESTING" | jq '[.results[] | select(.status == "fail")] | length')"
+
+# README.md used to promise that the per-stack manifests are "where 'CI runs
+# the tests' becomes a required rule", and both stacks that have such a rule
+# ship it at `recommended`. The sentence was already false when
+# ts.ci-runs-tests was demoted and nothing measured it; it says the true thing
+# now, and this is what keeps it saying so. Every stack manifest is walked, so
+# a fifth stack promoting its own copy goes red here.
+claim README.md '"CI runs the tests" is **not** `required` in either stack that has such a' \
+  "" \
+  "$(yq -r '[.rules[] | select((.id | test("\\.ci-runs-tests$")) and .severity == "required") | .id] | join(", ")' \
+    "$BASELINE"/stacks/*.yaml | grep -v '^---$' | tr -d '\n')"
+assert_eq "[README.md] ...and there are two such rules to have demoted" "2" \
+  "$(yq -r '[.rules[] | select(.id | test("\\.ci-runs-tests$"))] | length' \
+    "$BASELINE"/stacks/*.yaml | grep -v '^---$' | awk '{s+=$1} END {print s}')"
+assert_eq "[README.md] ...and every stack reference page it now links to exists" "" \
+  "$(for f in bash cloudformation typescript python; do
+    [ -f "$ROOT/references/$f.md" ] || printf '%s ' "$f"
+  done)"
 
 echo "Testing documented claims — placeholders"
 
@@ -1948,7 +1989,7 @@ claim references/cloudformation.md '`SKIP=lint-bash,lint-cfn pre-commit run --al
   "lint-cfn" \
   "$(yq -r '.repos[] | select(.repo == "local") | .hooks[].id' \
     "$ASSETS/cloudformation/precommit-fragment.yaml")"
-assert_eq "[references/cloudformation.md] ...and the SKIP guard now walks two stack fragments" "2" \
+assert_eq "[references/cloudformation.md] ...and the SKIP guard now walks three stack fragments" "3" \
   "$(find "$ASSETS" -maxdepth 2 -name precommit-fragment.yaml | wc -l)"
 
 echo "Testing documented claims — the typescript stack"
@@ -2112,11 +2153,197 @@ claim references/typescript.md '### `ts.publish-access` has no unattended remedy
   "manual merge_asset no" \
   "$(id=ts.publish-access yq -r '.rules[] | select(.id == strenv(id)) | .remedy.type' "$TS_MANIFEST") $(id=ts.publish-provenance yq -r '.rules[] | select(.id == strenv(id)) | .remedy.type' "$TS_MANIFEST") $([ -f "$ASSETS/typescript/publish-access-fragment.json" ] && echo yes || echo no)"
 
-# No pre-commit composition point, so core's SKIP list gains nothing and the
-# completeness guard in the bash section still walks the same two fragments.
+# No pre-commit composition point for THIS stack, so core's SKIP list gains
+# nothing from it. The fragment count is three because the python stack ships
+# one — a hosted hook rather than a `repo: local` one, so it adds nothing to
+# SKIP either, which references/python.md states and the guard below measures.
 claim references/typescript.md 'There is **no `assets/typescript/precommit-fragment.yaml`**' \
-  "no 2" \
+  "no 3" \
   "$([ -f "$ASSETS/typescript/precommit-fragment.yaml" ] && echo yes || echo no) $(find "$ASSETS" -maxdepth 2 -name precommit-fragment.yaml | wc -l)"
+
+echo "Testing documented claims — the python stack"
+
+# Every sentence below is one references/python.md states about behaviour. The
+# stack's own fixture assertions live in tests/baseline-python.test.sh; what is
+# registered here is the PROSE.
+readonly PY_MANIFEST="$BASELINE/stacks/python.yaml"
+
+# A python repo built at run time: one *.py file plus whatever the claim needs,
+# and no package.json, no *.sh and no CloudFormation, so no other stack's rule
+# can be the thing a claim below is measuring.
+py_claim_repo() { # <name> [pyproject.toml body] → dir
+  local dir="$WORK/pyclaim-$1"
+  mkdir -p "$dir"
+  printf 'def main() -> None:\n    pass\n' >"$dir/main.py"
+  [ "$#" -ge 2 ] && printf '%s\n' "$2" >"$dir/pyproject.toml"
+  printf '%s' "$dir"
+}
+
+# THE MEASUREMENT THE WHOLE MANIFEST IS BUILT ON. yq reads TOML but re-encodes
+# a .toml target as TOML, and that encoder refuses a root-level sequence — so a
+# `query` returning one fails closed on a correct pyproject.toml. Both halves
+# in one expectation: the refusal is only interesting beside the scalar that
+# works, and the scalar is only interesting beside the refusal.
+py_toml="$WORK/pyclaim-toml.toml"
+printf '[project]\nname = "x"\nrequires-python = ">=3.11"\ndependencies = ["httpx"]\n' \
+  >"$py_toml"
+py_rc() { # <cmd...> → its exit status
+  local rc=0
+  "$@" >/dev/null 2>&1 || rc=$?
+  printf '%s' "$rc"
+}
+claim references/python.md '**Every `query` against a `.toml` path must therefore reduce to a scalar.**' \
+  "x 0 1 0" \
+  "$(yq -r '.project.name' "$py_toml" 2>/dev/null) $(py_rc yq -r '.project.name' "$py_toml") $(py_rc yq -r '.project.dependencies' "$py_toml") $(py_rc yq -r '.project.dependencies | length' "$py_toml")"
+# ...and the one query rule in the manifest obeys it, measured by running its
+# own query rather than by reading the manifest.
+py_q="$(id=py.requires-python yq -r '.rules[] | select(.id == strenv(id)) | .check.query' \
+  "$PY_MANIFEST")"
+assert_eq "[references/python.md] ...and py.requires-python's own query is scalar-valued" "0 true" \
+  "$(py_rc yq -r "$py_q" "$py_toml") $(yq -r "$py_q" "$py_toml" 2>/dev/null)"
+
+# yq's `type` is a YAML tag, not a jq type name, which is why every non-trivial
+# expression here is jq over `yq -o=json`. A query ported from the TypeScript
+# stack's idiom is silently false rather than an error, which is the worst of
+# the two.
+# The expression is held in a variable so that ONE string is handed to both
+# engines: a second copy typed out for jq could differ from the one given to
+# yq, and then the claim would be comparing two different questions.
+readonly PY_TYPE_TEST='.project | type == "object"'
+claim references/python.md 'A query ported' \
+  "!!map false true" \
+  "$(yq -r '.project | type' "$py_toml" 2>/dev/null) $(yq -r "$PY_TYPE_TEST" "$py_toml" 2>/dev/null) $(yq -o=json -I=0 '.' "$py_toml" | jq -r "$PY_TYPE_TEST")"
+
+# No rule merges into pyproject.toml, because the remedy engine writes a .toml
+# destination through that same encoder. Derived from the manifest so a rule
+# added later joins the guard on the commit that adds it.
+claim references/python.md '**Nothing in this manifest merges into `pyproject.toml`.**' \
+  " py.pyproject copy_asset" \
+  "$(yq -r '[.rules[] | select(.remedy.type == "merge_asset" and .remedy.dest == "pyproject.toml") | .id] | join(", ")' "$PY_MANIFEST") $(yq -r '[.rules[] | select(.remedy.dest == "pyproject.toml") | .id + " " + .remedy.type] | join(", ")' "$PY_MANIFEST")"
+
+# The duplicated reader. `${cmd%%<marker>*}` yields the WHOLE cmd when the
+# marker is absent, so deleting the marker from one rule makes the prefixes
+# differ rather than both collapse to nothing.
+py_reader_of() {
+  local cmd
+  cmd="$(id="$1" yq -r '.rules[] | select(.id == strenv(id)) | .check.cmd' "$PY_MANIFEST")"
+  printf '%s' "${cmd%%# --- end of the shared pyproject reader*}"
+}
+py_distinct="$(for id in py.ruff-config py.ruff-format py.mypy-config py.mypy-strict \
+  py.test-runner; do py_reader_of "$id" | md5sum; done | sort -u | grep -c .)"
+claim references/python.md '**The five copies are identical, and something enforces that.**' \
+  "1 5" \
+  "$py_distinct $(yq -r '[.rules[] | select((.check.cmd // "") | test("end of the shared pyproject reader"))] | length' "$PY_MANIFEST")"
+# ...and there is a reader there to compare. Two empty strings are identical.
+assert_eq "[references/python.md] ...and the shared prefix is a real reader" "yes" \
+  "$([ "$(py_reader_of py.ruff-config | wc -c)" -gt 200 ] && echo yes || echo no)"
+
+# The honest diagnostic file_matches structurally cannot produce, beside the
+# one it does. Both, because the first is only a claim in the presence of the
+# second.
+py_broken="$(py_claim_repo broken '[project')"
+py_detail_has() { # <repo> <rule id> <needle> → yes|no
+  if [[ "$(detail_of "$1" "$2")" == *"$3"* ]]; then echo yes; else echo no; fi
+}
+claim references/python.md 'That is still true' \
+  "fail yes fail yes" \
+  "$(status_of "$py_broken" py.ruff-config) $(py_detail_has "$py_broken" py.ruff-config 'cannot be read as TOML') $(status_of "$py_broken" py.requires-python) $(py_detail_has "$py_broken" py.requires-python '<query error>')"
+
+# THE DEMOTION, and the two precedents it rests on, in one expectation.
+py_make="$(py_claim_repo cimake)"
+mkdir -p "$py_make/.github/workflows"
+printf 'name: CI\non:\n  push:\n  pull_request:\npermissions:\n  contents: read\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - run: make test\n' \
+  >"$py_make/.github/workflows/ci.yml"
+claim references/python.md 'This is the one place this manifest departs from its brief' \
+  "recommended fail recommended recommended" \
+  "$(severity_of py.ci-runs-tests) $(status_of "$py_make" py.ci-runs-tests) $(severity_of ts.ci-runs-tests) $(severity_of quality.ci-runs-precommit)"
+
+# py.test-runner: generous about WHERE, exact about WHAT. Both axes in one
+# expectation, because either alone is satisfied by a rule that is simply
+# loose.
+py_poetry="$(py_claim_repo poetry '[tool.poetry.group.dev.dependencies]
+pytest = "^8.0"')"
+py_plugin="$(py_claim_repo plugin '[dependency-groups]
+dev = ["pytest-cov>=5"]')"
+claim references/python.md '**The name match is exact.**' \
+  "pass fail required" \
+  "$(status_of "$py_poetry" py.test-runner) $(status_of "$py_plugin" py.test-runner) $(severity_of py.test-runner)"
+
+# py.lockfile is about a lockfile, not about uv — the judgement the brief did
+# not ask for. A Poetry repository satisfies it, and a gitignored lockfile does
+# not, which is the other half of the same sentence's promise.
+py_lock_poetry="$(py_claim_repo lockpoetry)"
+printf 'x\n' >"$py_lock_poetry/poetry.lock"
+py_lock_ignored="$(py_claim_repo lockignored)"
+git -C "$py_lock_ignored" init -q
+printf 'x\n' >"$py_lock_ignored/uv.lock"
+printf '*.lock\n' >"$py_lock_ignored/.gitignore"
+claim references/python.md 'It ships as *a lockfile is committed*, accepting `uv.lock`,' \
+  "pass recommended" \
+  "$(status_of "$py_lock_poetry" py.lockfile) $(severity_of py.lockfile)"
+claim references/python.md 'is checked, not assumed.' \
+  "fail" "$(status_of "$py_lock_ignored" py.lockfile)"
+
+# py.no-setup-py is narrower than its name, and the extension case is why.
+py_setup_meta="$(py_claim_repo setupmeta '[project]
+name = "x"')"
+printf 'from setuptools import setup\n\nsetup(name="x", version="1.0")\n' \
+  >"$py_setup_meta/setup.py"
+py_setup_ext="$(py_claim_repo setupext '[project]
+name = "x"')"
+printf 'from setuptools import setup, Extension\n\nsetup(name="x", version="1.0", ext_modules=[Extension("x", ["x.c"])])\n' \
+  >"$py_setup_ext/setup.py"
+py_setup_shim="$(py_claim_repo setupshim '[project]
+name = "x"')"
+printf 'from setuptools import setup\n\nsetup()\n' >"$py_setup_shim/setup.py"
+claim references/python.md 'A `setup.py` **still legitimately exists in a project that builds a C or' \
+  "fail pass pass" \
+  "$(status_of "$py_setup_meta" py.no-setup-py) $(status_of "$py_setup_ext" py.no-setup-py) $(status_of "$py_setup_shim" py.no-setup-py)"
+
+# The pre-commit composition point this stack has and the TypeScript one does
+# not, and the property that makes it possible: a hosted hook, so nothing joins
+# core's SKIP list.
+claim references/python.md '**It is a hosted hook, not `repo: local`.**' \
+  " SKIP=lint-bash,lint-cfn" \
+  "$(yq -r '[.repos[] | select(.repo == "local") | .hooks[].id] | join(",")' "$ASSETS/python/precommit-fragment.yaml") $(skip_of "$ASSETS/core/baseline.yml" | awk '{print $1}')"
+# ...and it needs no path_exists gate, unlike the dependabot fragment, because
+# a fragment that is a valid config on its own survives the copy-verbatim path.
+py_fresh="$WORK/pyclaim-fresh"
+mkdir -p "$py_fresh"
+py_pch_rule="$(id=py.precommit-hook yq -o=json -I=0 \
+  '.rules[] | select(.id == strenv(id))' "$PY_MANIFEST" | jq -c '{id, remedy}')"
+(
+  # shellcheck source=bin/lib/remedies.sh
+  source "$SCRIPT_DIR/../bin/lib/remedies.sh"
+  apply_remedy "$py_pch_rule" "$py_fresh" "$ASSETS" 0 >/dev/null 2>&1
+) || true
+claim references/python.md '**No `path_exists` gate here, unlike Dependabot**' \
+  "null true" \
+  "$(id=py.precommit-hook yq -r '.rules[] | select(.id == strenv(id)) | .applies_when.path_exists' "$PY_MANIFEST") $(yq -r "$(id=py.precommit-hook yq -r '.rules[] | select(.id == strenv(id)) | .check.query' "$PY_MANIFEST")" "$py_fresh/.pre-commit-config.yaml" 2>/dev/null)"
+
+# The resting state, measured end to end rather than argued, plus the claim it
+# rests on — that no asset here is shell, so one pass is the honest headline
+# for everything but the gated dependabot rule.
+py_scaffold="$(py_claim_repo scaffold)"
+"$APPLY" --repo "$py_scaffold" --baseline "$BASELINE" --assets "$ASSETS" \
+  --offline >/dev/null 2>&1 || true
+cache_reset
+py_after_one="$(cached_audit "$py_scaffold" |
+  jq -r '"\(.stacks | join(",")) \([.results[] | select(.stack == "python" and .severity == "required" and .status == "fail")] | length) \(.results[] | select(.id == "py.dependabot") | .status)"')"
+"$APPLY" --repo "$py_scaffold" --baseline "$BASELINE" --assets "$ASSETS" \
+  --offline >/dev/null 2>&1 || true
+cache_reset
+claim references/python.md '**Nothing in `assets/python/` is a shell script**' \
+  "0 python" \
+  "$(find "$ASSETS/python" -name '*.sh' | grep -c . || true) $(cached_audit "$py_scaffold" | jq -r '.stacks | join(",")')"
+claim references/python.md '**One pass clears every `required` Python rule.**' \
+  "python 0 fail" "$py_after_one"
+claim references/python.md 'lands on the *second* `ccg-apply`.**' \
+  "pass" "$(status_of "$py_scaffold" py.dependabot)"
+# ...and py.lockfile is the recommended one it deliberately cannot clear.
+claim references/python.md '`remedy_available: false`' \
+  "fail manual false" \
+  "$(status_of "$py_scaffold" py.lockfile) $(cached_audit "$py_scaffold" | jq -r '.results[] | select(.id == "py.lockfile") | "\(.remedy.type) \(.remedy_available)"')"
 
 echo "Testing documented claims — append_unique's merge into a matched element"
 
@@ -2771,7 +2998,7 @@ assert_eq "every guardable document has at least one registered claim" "" \
 # edit with a number attached, which a reviewer sees. Bump it when you add a
 # claim; if you are bumping it downward, say in the commit message why the
 # claim stopped being measurable.
-readonly REGISTERED_CLAIMS=147
+readonly REGISTERED_CLAIMS=164
 assert_eq "this file registers $REGISTERED_CLAIMS documented claims (bump this when you add one)" \
   "$REGISTERED_CLAIMS" "$(grep -cE "$CLAIM_RE" "$SELF")"
 

@@ -1,0 +1,76 @@
+# Installs the project's dependencies with uv and runs ruff, mypy and pytest
+# on every push and every pull request. Scaffolded by py.ci-runs-tests.
+#
+# NOT named ci.yml, and the reason is copy_asset's contract rather than
+# taste: a remedy never overwrites an existing file, so a repository that
+# already has .github/workflows/ci.yml would get `skip ci.yml (already
+# exists)` and stay red with no indication why. `ci.yml` is the commonest
+# workflow filename there is. Not baseline.yml either — that name belongs to
+# the core baseline's own workflow.
+#
+# This file is evaluated by four `required` core rules the moment it lands
+# (quality.ci-workflow, quality.ci-permissions, quality.actions-sha-pinned,
+# quality.no-static-aws-keys), so both triggers are present, `permissions:`
+# is declared and scoped, every `uses:` is a full commit SHA with the tag in
+# a trailing comment, and no static AWS credential is named.
+#
+# Neither trigger carries a branch filter, on purpose: `branches: [main]` is
+# silently inert on a repository whose default branch is not main.
+#
+# `uv sync` RATHER THAN `uv sync --locked`, and this is the one place this
+# file is deliberately less strict than its TypeScript counterpart. `npm ci`
+# fails outright without a package-lock.json; `--locked` would do the same
+# without a uv.lock, and py.lockfile's remedy is `manual` because running
+# `uv lock` is a package manager's job this audit must not do. So a
+# repository scaffolded by ccg-apply has a green pipeline on the first push
+# and one `recommended` finding telling it to commit a lockfile — rather than
+# a red pipeline about a file the scaffold could not create. Once uv.lock is
+# committed, change this to `uv sync --locked` and the job becomes
+# reproducible; references/python.md says so too.
+#
+# NO python-version INPUT. uv reads `requires-python` out of pyproject.toml
+# and downloads a matching interpreter itself, so the version lives in one
+# place instead of two that can disagree. py.requires-python is the rule that
+# makes sure that one place is filled in.
+name: Python CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --dev
+
+      # ruff twice, because `ruff check` and `ruff format` are two different
+      # tools sharing one binary: the first reports lint violations and says
+      # nothing about layout, the second reports layout and says nothing about
+      # lint. A pipeline running only the first is the commonest way to have
+      # ruff installed and still merge unformatted code.
+      - name: Lint
+        run: uv run ruff check .
+
+      - name: Format check
+        run: uv run ruff format --check .
+
+      - name: Type check
+        run: uv run mypy .
+
+      # This is the step py.ci-runs-tests matches. It is last because it is
+      # the slowest, and a lint failure that takes ten seconds should not wait
+      # behind a test suite.
+      - name: Test
+        run: uv run pytest

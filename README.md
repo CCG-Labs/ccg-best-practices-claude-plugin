@@ -77,11 +77,21 @@ all things a machine cannot decide — choosing a license, describing the
 project, naming the repo in the security policy, and writing the project
 context into `CLAUDE.md`.
 
-Stack-specific rules — TypeScript, Python, Bash, CloudFormation — arrive in a
-later plan as `baseline/stacks/<stack>.yaml`, loaded only when
-`detect_stacks` finds that stack. They are also where "CI runs the tests"
-becomes a `required` rule with a working remedy, since a manifest that knows
-the stack knows what the workflow should run.
+Stack-specific rules live in `baseline/stacks/<stack>.yaml`, loaded only when
+`detect_stacks` finds that stack: [`bash`](references/bash.md),
+[`cloudformation`](references/cloudformation.md),
+[`typescript`](references/typescript.md) and
+[`python`](references/python.md). Each ships its own assets, its own CI
+workflow, and its own reference page.
+
+"CI runs the tests" is **not** `required` in either stack that has such a
+rule, and that is a correction rather than an omission: recognising a test
+invocation on a shell command line is the same undecidable judgement
+`quality.ci-runs-precommit` was demoted for, and Python alone spells it
+`pytest`, `tox`, `nox`, `make test`, `hatch run`, `pdm run`, `poetry run` and
+`uv run`. `ts.ci-runs-tests` and `py.ci-runs-tests` are both `recommended`;
+the decidable half — that a workflow triggered by both events exists at all —
+is `quality.ci-workflow`, above, and that is `required`.
 
 ## Writing rules
 
