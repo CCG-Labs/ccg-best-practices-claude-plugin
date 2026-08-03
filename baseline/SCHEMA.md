@@ -271,7 +271,20 @@ Omit `remedy` when there is nothing to apply. `remedy.type` is a closed set.
 
 Never overwrites an existing file unless `ccg-apply --force` is passed, and
 refuses outright to write through a symlink or to any path that resolves
-outside the repo.
+outside the repo. An existing `dest` makes the remedy **decline**: it prints
+`skip <dest> (already exists…)` and returns 2, and the audit reports
+`remedy_available: false` for the rule.
+
+**Weigh that before pairing a `copy_asset` with a check that tests the file's
+CONTENT.** Such a rule is unfixable on any repository that brought its own
+copy of the file, and the only escapes are `--force`, editing by hand, or
+choosing a `dest` the ecosystem does not already occupy — which is why core's
+workflow is `baseline.yml` and the stack workflows are `bash-lint.yml`,
+`cfn-lint.yml`, `node-ci.yml` and `python-ci.yml` rather than `ci.yml`. Ten
+rules in this baseline are in that position, six of them `required`, and for
+`.cfnlintrc`, `.semgrep.yml` and `eslint.config.mjs` the rename is not
+available: those are the names the tools read. A rule whose remedy must be
+able to change a file the repository already has wants `merge_asset`.
 
 ```yaml
 remedy: {type: copy_asset, src: core/gitignore, dest: .gitignore}
@@ -499,7 +512,9 @@ remedy: {type: command, cmd: "gh repo edit --enable-issues"}
 |---|---|---|
 | `text` | yes | Instruction printed for a human. |
 
-Applies nothing. `remedy_available` is `false` for a `manual` remedy.
+Applies nothing. `remedy_available` is `false` for a `manual` remedy — though
+`manual` is not the only way it comes out `false`; see the JSON contract table
+below.
 
 ```yaml
 remedy: {type: manual, text: "Add a LICENSE file. MIT unless the contract says otherwise."}
@@ -680,10 +695,10 @@ every value in yq, silently, and the rule then asserts nothing. `paths` and
 **So any expression more complicated than one field read belongs in `jq` over
 `yq -o=json`, inside a `command` check.** That is a deliberate departure from
 "reach for a `query` before writing shell" above, and it applies to TOML
-targets specifically, on measurement rather than taste. Eight of
-`baseline/stacks/python.yaml`'s twelve rules are `command` for this reason;
-its three `query` rules are the exceptions, and each is a single scalar or a
-YAML target.
+targets specifically, on measurement rather than taste. Of
+`baseline/stacks/python.yaml`'s rules, eight are `command` for this reason and
+its four `query` rules are the exceptions, each a single scalar or a YAML
+target — thirteen in all.
 
 **3. `merge_asset` cannot write a `.toml` destination on the pinned yq.** The
 remedy engine chooses by suffix too. Measured by running `apply_remedy` with a
@@ -802,7 +817,7 @@ command consumes this and nothing else.
 | `results[].status` | `pass` \| `fail` \| `skip` \| `manual` \| `error`. `error` is defensive: `run_check` emits it for an unknown check type and for a `file_matches` with neither `pattern` nor `query`, and `validate_rules` rejects both when the manifest loads, so no manifest can currently produce one. |
 | `results[].stack` | `core`, or the stack file the rule came from. |
 | `results[].remedy` | `{type, dest}`, or `null` when the rule has no remedy. `dest` is `null` for `command` and `manual` remedies. |
-| `results[].remedy_available` | `true` only when `ccg-apply` can carry the remedy out unattended — i.e. any type but `manual`. |
+| `results[].remedy_available` | `true` only when `ccg-apply` can carry the remedy out unattended **on this repository**. That is reachability, not the manifest's `remedy.type`: `manual` and a missing `remedy` are `false`, and so is a `copy_asset` whose `dest` already exists, because it never overwrites and would write nothing. Under `ccg-apply --force` (`CCG_FORCE=1`) that last case is `true` again, since `--force` is what lifts the guard. |
 
 `remedy` is the descriptor to branch on. `/ccg:fix-repo` must confirm before
 any `merge_asset` into a file it did not author, and `remedy.type` plus

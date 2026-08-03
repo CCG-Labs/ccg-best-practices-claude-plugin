@@ -2,7 +2,7 @@
 # Multi-stack integration. Every other baseline-*.test.sh measures one stack
 # in isolation; this file measures what happens when they meet.
 #
-# Four questions, and none of them can be answered by a single-stack file:
+# Five questions, and none of them can be answered by a single-stack file:
 #
 #   1. Does a polyglot repository load core plus exactly the detected stacks,
 #      with no id collision and no rule from a stack that is not there?
@@ -16,11 +16,17 @@
 #      come to rest? Convergence is NOT one pass for any stack, and the
 #      reasons differ per stack.
 #   4. Does detection still discriminate with four stacks in play?
+#   5. And the question the first four were all asked of a GREENFIELD tree:
+#      where does a repository that ALREADY HAS THE FILE come to rest? Two
+#      brownfield fixtures answer it — see seed_own_cfnlintrc and
+#      seed_own_pyproject — because `copy_asset` never overwrites, and until
+#      those fixtures existed nothing in this suite scaffolded a repository
+#      with a destination already in place.
 #
 # Always --offline: nothing here reaches the network, and the suite must
 # never need it.
 #
-# Runtime note: this file scaffolds six repositories to their fixed point,
+# Runtime note: this file scaffolds eight repositories to their fixed point,
 # which is the expensive thing it does. Every scaffold is done exactly once,
 # up front, and every later assertion reads a cached audit of the result.
 set -euo pipefail
@@ -69,7 +75,34 @@ seed_cloudformation() {
     >"$1/cloudformation/vpc.yaml"
 }
 
-# repo_of <name> <stack...> → the directory. A git repository, because
+# THE TWO BROWNFIELD SEEDS, and they are the case the four above cannot
+# produce. Every seed_* so far writes a marker file and nothing else, so every
+# fixture built from them is greenfield: each `copy_asset` remedy finds its
+# destination absent and lands. A REPOSITORY THAT ALREADY HAS THE FILE is
+# every repository this plugin is pointed at, and until these two seeds
+# existed no fixture in the suite exercised it — which is how a `copy_asset`
+# that returned 0 while writing nothing survived to the final review.
+#
+# A cfn-lint config the repository wrote itself: valid YAML, no `regions:`, so
+# cfn.lintrc FAILS and its copy_asset remedy is inert. `.cfnlintrc` is the
+# name cfn-lint reads, so the rename that saved core's `baseline.yml` and both
+# `*-ci.yml` assets is not available here.
+seed_own_cfnlintrc() {
+  printf '# our own cfn-lint config\nignore_checks:\n  - W3011\n' >"$1/.cfnlintrc"
+}
+# A Python repository that brought its own `pyproject.toml` — the majority
+# shape for any existing Python project, and NOT what seed_python produces.
+# seed_python writes a `main.py`, detection goes via the `*.py` fallback, and
+# py.pyproject's WHOLE-FILE copy_asset lands, satisfying py.ruff-config and
+# py.test-runner as a side effect. A repository that already has the file gets
+# neither, and both are `required`.
+seed_own_pyproject() {
+  printf '[project]\nname = "acme"\nversion = "0.1.0"\n' >"$1/pyproject.toml"
+}
+
+# repo_of <name> <seed...> → the directory. Each argument names a seed_*
+# function above, which for the four stacks is the stack's own name and for
+# the two brownfield seeds is the file they plant. A git repository, because
 # core's agent.settings-local-ignored is `required` and gated on
 # applies_when.path_exists: .git — on a plain directory it skips, and every
 # scaffold-to-green claim below would be one required rule weaker than it reads.
@@ -245,9 +278,13 @@ mono_bash="$(repo_of mono-bash bash)"
 mono_cfn="$(repo_of mono-cfn cloudformation)"
 mono_ts="$(repo_of mono-ts typescript)"
 mono_py="$(repo_of mono-py python)"
+# The two brownfield fixtures, scaffolded on exactly the same terms as the six
+# greenfield ones so the difference between them is the seed and nothing else.
+brown_cfn="$(repo_of brown-cfn cloudformation own_cfnlintrc)"
+brown_py="$(repo_of brown-py own_pyproject)"
 
 declare -A PASSES=()
-for name in bash cfn ts py poly poly4; do
+for name in bash cfn ts py poly poly4 browncfn brownpy; do
   case "$name" in
     bash) dir="$mono_bash" ;;
     cfn) dir="$mono_cfn" ;;
@@ -255,6 +292,8 @@ for name in bash cfn ts py poly poly4; do
     py) dir="$mono_py" ;;
     poly) dir="$poly" ;;
     poly4) dir="$poly4" ;;
+    browncfn) dir="$brown_cfn" ;;
+    brownpy) dir="$brown_py" ;;
   esac
   PASSES["$name"]="$(converge "$name" "$dir")"
 done
@@ -263,6 +302,38 @@ cache_reset
 assert_eq "every stack alone, and both polyglot fixtures, converge in two ccg-apply passes" \
   "2 2 2 2 2 2" \
   "${PASSES[bash]} ${PASSES[cfn]} ${PASSES[ts]} ${PASSES[py]} ${PASSES[poly]} ${PASSES[poly4]}"
+# ...and so do the two brownfield fixtures, which is worth measuring rather
+# than assuming: converge() stops when no failing rule has a REACHABLE remedy,
+# and a repository whose copy_asset destinations already exist reaches that
+# state with `required` rules still red. Two, not one, because the
+# CloudFormation remedy still writes a *.sh on pass one and still loads the
+# whole bash manifest for pass two.
+assert_eq "...and so do both brownfield fixtures, in two passes and not one" "2 2" \
+  "${PASSES[browncfn]} ${PASSES[brownpy]}"
+
+# THE PROBE BEFORE THE CLAIM IT CARRIES. tree_hash is the sole empirical
+# backstop for the convergence proof below, and it had no control: replacing
+# its whole body with `printf 'constant'` left this file green, so "a third
+# pass writes nothing at all" passed for a reason other than the one it names.
+# Both directions a remedy can move a tree — an edited file and an added one —
+# because a hash over a FIXED file list would see the first and miss the
+# second, and the pass being probed writes new files.
+th_control="$WORK/tree-hash-control"
+mkdir -p "$th_control/sub"
+printf 'a\n' >"$th_control/sub/f"
+th_base="$(tree_hash "$th_control")"
+printf 'b\n' >>"$th_control/sub/f"
+th_edited="$(tree_hash "$th_control")"
+printf 'c\n' >"$th_control/sub/g"
+th_added="$(tree_hash "$th_control")"
+assert_eq "tree_hash sees a file's contents change, and a file being added" \
+  "differs differs" \
+  "$([ "$th_base" = "$th_edited" ] && echo same || echo differs) $([ "$th_edited" = "$th_added" ] && echo same || echo differs)"
+# ...and it reads an untouched tree as unchanged, or "differs differs" above is
+# satisfied by a probe that never reports `same` at all — which is the other
+# way to pass this pair for the wrong reason.
+assert_eq "...and reads an untouched tree as unchanged" "same" \
+  "$([ "$th_added" = "$(tree_hash "$th_control")" ] && echo same || echo differs)"
 
 # The empirical form of the same claim, on the hardest fixture. converge()
 # stops on a proof — no failing rule has a remedy left to apply — and this is
@@ -290,12 +361,22 @@ assert_eq "python needs one for the same reason" \
   "py.dependabot" "$(fixed_by_pass_two py)"
 assert_eq "the polyglot needs one for the union of those reasons, and no more" \
   "bash.editorconfig-sh py.dependabot ts.dependabot" "$(fixed_by_pass_two poly)"
+# The brownfield pair, on the same terms. The cloudformation one needs its
+# second pass for the same reason its greenfield twin does — the *.sh the remedy
+# wrote loads the bash manifest — and `cfn.lintrc` is conspicuously NOT in the
+# list, because no pass clears it. The Python one needs one for the dependabot
+# file core's first pass created, exactly like the greenfield fixture.
+assert_eq "the brownfield cloudformation fixture's second pass clears the bash manifest, and not cfn.lintrc" \
+  "bash.ci-job bash.editorconfig-sh bash.lint-script bash.precommit-hook bash.semgrep-config" \
+  "$(fixed_by_pass_two browncfn)"
+assert_eq "the brownfield python fixture's second pass clears the dependabot merge" \
+  "py.dependabot" "$(fixed_by_pass_two brownpy)"
 # ...and the first pass really did leave work behind, or every line above is
 # comparing two empty sets. The cloudformation fixture is the extreme case:
 # five rules from a manifest that was not even loaded on pass one.
 assert_eq "the first pass left a non-empty failing set on every fixture" \
-  "yes yes yes yes yes" \
-  "$(for n in bash cfn ts py poly; do
+  "yes yes yes yes yes yes yes" \
+  "$(for n in bash cfn ts py poly browncfn brownpy; do
     printf '%s ' "$([ -n "$(failing_after "$n" 1)" ] && echo yes || echo no)"
   done | sed 's/ $//')"
 
@@ -469,43 +550,128 @@ resting_dishonest() { # <dir> → required failures that claim a remedy, or have
      | select(.remedy_available or ((.detail // "") == ""))
      | .id] | join(" ")'
 }
-assert_eq "bash, cloudformation and python reach zero required failures" "  " \
+readonly GREENFIELD=("$mono_bash" "$mono_cfn" "$mono_ts" "$mono_py" "$poly" "$poly4")
+readonly BROWNFIELD=("$brown_cfn" "$brown_py")
+
+assert_eq "greenfield bash, cloudformation and python reach zero required failures" "  " \
   "$(resting_required "$mono_bash") $(resting_required "$mono_cfn") $(resting_required "$mono_py")"
-assert_eq "typescript rests at one, and it is ts.test-runner" "ts.test-runner" \
+assert_eq "greenfield typescript rests at one, and it is ts.test-runner" "ts.test-runner" \
   "$(resting_required "$mono_ts")"
 assert_eq "the three-stack polyglot inherits exactly that one" "ts.test-runner" \
   "$(resting_required "$poly")"
 assert_eq "...and so does the four-stack one, so no stack breaks another" "ts.test-runner" \
   "$(resting_required "$poly4")"
+
+# THE RESTING STATE OF A REPOSITORY THAT BROUGHT ITS OWN FILE, which is a
+# different and larger number, and the reason differs between the two fixtures.
+#
+# cfn.lintrc: `copy_asset` never overwrites, so the remedy is INERT — it prints
+# skip and writes nothing, on this pass and on every future one. `--force` is
+# the only thing that clears it.
+#
+# py.ruff-config and py.test-runner: both are satisfied by py.pyproject's
+# whole-file copy_asset on a greenfield repository, and neither has a remedy of
+# its own that can write into a `pyproject.toml` that already exists —
+# merge_asset cannot write TOML on the yq CI pins, which assets/python/
+# pyproject.toml states, so their remedies are `manual` and honestly so.
+#
+# The two are NOT the same defect. Python's is an artefact of the ecosystem's
+# file format; CloudFormation's was an engine defect, and this fixture is what
+# pins the fix.
+assert_eq "a cloudformation repo that brought its own .cfnlintrc rests at that one rule" \
+  "cfn.lintrc" "$(resting_required "$brown_cfn")"
+assert_eq "a python repo that brought its own pyproject.toml rests at two, not zero" \
+  "py.ruff-config py.test-runner" "$(resting_required "$brown_py")"
+# ...and the same stack seeded the greenfield way rests at zero, which is what
+# makes the line above a statement about the repository rather than the stack.
+assert_eq "...and the same python stack seeded with a *.py rests at zero, so the seed is the difference" \
+  "" "$(resting_required "$mono_py")"
+
 # The honesty half, over every fixture at once. A required failure carrying
 # `remedy_available: true` after convergence would mean ccg-apply declined to
 # run a remedy it says it has.
 assert_eq "no remaining required failure claims an unattended remedy or an empty detail" \
-  "     " \
-  "$(resting_dishonest "$mono_bash") $(resting_dishonest "$mono_cfn") $(resting_dishonest "$mono_ts") $(resting_dishonest "$mono_py") $(resting_dishonest "$poly") $(resting_dishonest "$poly4")"
-# ...and the honesty assertion can fire. Nothing above proves resting_dishonest
-# sees anything, because its expected value is empty on every fixture: the
-# control asks it about a repository BEFORE any remedy has run, where required
-# failures with working remedies are the normal state.
+  "       " \
+  "$(for d in "${GREENFIELD[@]}" "${BROWNFIELD[@]}"; do
+    printf '%s ' "$(resting_dishonest "$d")"
+  done | sed 's/ $//')"
+
+# THE HONESTY PROBE'S TWO CONTROLS, one per direction, because its expected
+# value is empty on every fixture above and an empty expectation proves nothing
+# on its own.
+#
+# Direction one, which is the one that already existed: a repository BEFORE any
+# remedy has run, where required failures with working remedies are normal.
 fresh_ts="$(repo_of fresh-ts typescript)"
 assert_eq "the honesty probe does report required failures that do have a remedy" "yes" \
   "$([ -n "$(resting_dishonest "$fresh_ts")" ] && echo yes || echo no)"
+# Direction two, which is the one the six greenfield fixtures could not
+# exercise and which the final review found open: a remedy that will NEVER run,
+# because its destination is already there. The probe reads `remedy_available`,
+# and until that field answered reachability rather than the manifest's
+# `remedy.type`, cfn.lintrc on $brown_cfn came back `true` — a `required` rule
+# at rest, claiming an unattended fix, five passes running.
+#
+# The control is the OLD predicate, spelled out here, applied to the same
+# converged fixture: it selects cfn.lintrc and the current one does not.
+manifest_only_dishonest() { # <dir> → required failures whose remedy type is merely not "manual"
+  cached_audit "$1" | jq -r '
+    [.results[]
+     | select(.severity == "required" and .status == "fail")
+     | select(((.remedy // null) != null) and .remedy.type != "manual")
+     | .id] | sort | join(" ")'
+}
+assert_eq "the pre-existing-destination fixture is exactly what the old manifest-only rule got wrong" \
+  "cfn.lintrc " \
+  "$(manifest_only_dishonest "$brown_cfn") $(resting_dishonest "$brown_cfn")"
+# ...and the field really is reachability: the same rule, on the same manifest,
+# reports `true` on a repository that has no `.cfnlintrc` and `false` on one
+# that has. Read from two fixtures rather than by re-deriving the predicate, so
+# a `remedy_available` hard-coded either way fails one of the two.
+assert_eq "remedy_available follows the destination, not the manifest's remedy type" \
+  "copy_asset false copy_asset true" \
+  "$(cached_audit "$brown_cfn" | jq -r '.results[] | select(.id == "cfn.lintrc") | "\(.remedy.type) \(.remedy_available)"') $(cached_audit "$(repo_of fresh-cfn cloudformation)" | jq -r '.results[] | select(.id == "cfn.lintrc") | "\(.remedy.type) \(.remedy_available)"')"
 
 # ts.test-runner is `required` with a `manual` remedy, and that is the single
-# rule in the whole tree a scaffold cannot clear. Pinned by name and by shape,
+# rule a GREENFIELD scaffold cannot clear. Pinned by name and by shape,
 # because promoting or demoting anything nearby changes the headline claim in
 # README.md.
 assert_eq "ts.test-runner is required, its remedy is manual, and no asset satisfies it" \
   "required manual false" \
   "$(id=ts.test-runner yq -r '.rules[] | select(.id == strenv(id)) | .severity' "$BASELINE/stacks/typescript.yaml") $(id=ts.test-runner yq -r '.rules[] | select(.id == strenv(id)) | .remedy.type' "$BASELINE/stacks/typescript.yaml") $(cached_audit "$mono_ts" | jq -r '.results[] | select(.id == "ts.test-runner") | .remedy_available')"
-# ...and it is the ONLY such rule, derived from every manifest rather than
-# asserted about one. A second required rule with no reachable remedy would be
-# a second hole in the scaffold-to-green promise, and it would be invisible
-# until somebody scaffolded that stack.
-assert_eq "no other required rule survives convergence on any fixture here" "ts.test-runner" \
-  "$(for d in "$mono_bash" "$mono_cfn" "$mono_ts" "$mono_py" "$poly" "$poly4"; do
-    resting_required "$d"
-  done | tr ' ' '\n' | sort -u | grep -v '^$' | tr '\n' ' ' | sed 's/ $//')"
+# ...and on a greenfield fixture it is the only one, derived from every fixture
+# rather than asserted about one.
+assert_eq "no other required rule survives convergence on any greenfield fixture" "ts.test-runner" \
+  "$(for d in "${GREENFIELD[@]}"; do resting_required "$d"; done |
+    tr ' ' '\n' | sort -u | grep -v '^$' | tr '\n' ' ' | sed 's/ $//')"
+# THE CORRECTED UNIVERSAL. Restricted to greenfield above, because it is false
+# of a repository that brings its own files and the six greenfield fixtures
+# were the only evidence for it. Over every fixture here the set is four, and
+# the three additions are all `copy_asset`-never-overwrites rules — which is
+# the sentence README.md now carries.
+assert_eq "over every fixture, greenfield and brownfield, the surviving set is these four" \
+  "cfn.lintrc py.ruff-config py.test-runner ts.test-runner" \
+  "$(for d in "${GREENFIELD[@]}" "${BROWNFIELD[@]}"; do resting_required "$d"; done |
+    tr ' ' '\n' | sort -u | grep -v '^$' | tr '\n' ' ' | sed 's/ $//')"
+# ...and `--force` is what clears the one of those four that an engine flag can
+# clear, which is the claim references/quality.md used to deny. Measured on a
+# COPY, so the fixture the assertions above read stays as it was.
+force_cfn="$WORK/brown-cfn-forced"
+cp -r "$brown_cfn" "$force_cfn"
+"$APPLY" --repo "$force_cfn" --baseline "$BASELINE" --assets "$ASSETS" --offline \
+  --force >/dev/null 2>&1 || true
+assert_eq "ccg-apply --force rewrites the stuck .cfnlintrc and the rule goes green" \
+  "fail pass" \
+  "$(cached_audit "$brown_cfn" | jq -r '.results[] | select(.id == "cfn.lintrc") | .status') $(cached_audit "$force_cfn" | jq -r '.results[] | select(.id == "cfn.lintrc") | .status')"
+# ...and a plain re-run does not, or the line above is measuring a repository
+# that would have gone green anyway.
+plain_cfn="$WORK/brown-cfn-plain"
+cp -r "$brown_cfn" "$plain_cfn"
+"$APPLY" --repo "$plain_cfn" --baseline "$BASELINE" --assets "$ASSETS" --offline \
+  >/dev/null 2>&1 || true
+assert_eq "...and a plain re-run leaves it byte-for-byte as the repository wrote it" \
+  "fail same" \
+  "$(cached_audit "$plain_cfn" | jq -r '.results[] | select(.id == "cfn.lintrc") | .status') $(cmp -s "$brown_cfn/.cfnlintrc" "$plain_cfn/.cfnlintrc" && echo same || echo differs)"
 
 # The recommended residue, per fixture, so a stack that starts leaving new
 # findings behind has to say so here. These are the four core placeholders
@@ -534,6 +700,17 @@ assert_eq "the polyglot resting state is the union of its stacks', and nothing n
   "$(sorted "${CORE_RESIDUE[@]}" bash.lint-script-self-test py.lockfile \
     py.name-not-placeholder ts.exports-field ts.files-allowlist)" \
   "$(resting_recommended "$poly")"
+# The brownfield pair, on the same terms. The cloudformation one is IDENTICAL
+# to its greenfield twin — the file it brought only moves a `required` rule —
+# and the Python one is where the difference shows: three mypy and
+# requires-python findings that py.pyproject's whole-file copy cleared on the
+# greenfield fixture, and no py.name-not-placeholder, because the name in the
+# repository's own pyproject.toml is not the scaffold's placeholder.
+assert_eq "the brownfield cloudformation resting recommended set matches its greenfield twin" \
+  "$(resting_recommended "$mono_cfn")" "$(resting_recommended "$brown_cfn")"
+assert_eq "the brownfield python resting state adds the three findings the scaffold's own file cleared" \
+  "$(sorted "${CORE_RESIDUE[@]}" py.lockfile py.mypy-config py.mypy-strict py.requires-python)" \
+  "$(resting_recommended "$brown_py")"
 # ...and core's four are really core's, rather than four ids that happen to be
 # in every list above: measured on a repository with no stack at all.
 core_only="$(repo_of core-only)"
@@ -560,6 +737,27 @@ assert_eq "a productive ccg-apply pass tells the operator to run it again" "yes 
 # a pass that crashed before printing anything.
 assert_eq "...and the pass that stays quiet is the one that re-audited cleanly" "yes" \
   "$(grep -q 'Re-auditing' <<<"$hint_second" && echo yes || echo no)"
+
+# THE THIRD STATE THAT NOTE HAS, and the one that made it an actively false
+# instruction: a repository with `required` rules still FAILING and no remedy
+# that can reach them. Both fixtures above are converged-and-green or
+# has-work-to-do; this one is stuck. "Run ccg-apply again" was printed on every
+# one of five consecutive passes over exactly this repository, each of which
+# wrote nothing.
+# On a COPY, so the fixture every assertion above reads is not touched and no
+# cached report of it can go stale.
+stuck_cfn="$WORK/brown-cfn-stuck"
+cp -r "$brown_cfn" "$stuck_cfn"
+stuck_out="$("$APPLY" --repo "$stuck_cfn" --baseline "$BASELINE" --assets "$ASSETS" \
+  --offline 2>&1 || true)"
+assert_eq "a pass whose only remaining remedies are inert does not tell the operator to run it again" \
+  "no yes" \
+  "$(grep -q 'run ccg-apply again' <<<"$stuck_out" && echo yes || echo no) $(grep -q 'Re-auditing' <<<"$stuck_out" && echo yes || echo no)"
+# ...and it really was stuck rather than clean: a `required` rule is still red,
+# and the remedy it declined to run said why.
+assert_eq "...on a pass that still reports a required failure, and says why it declined" \
+  "yes yes" \
+  "$(grep -qE 'required: +[0-9]+ pass, 1 fail' <<<"$stuck_out" && echo yes || echo no) $(grep -qF 'skip .cfnlintrc (already exists, and copy_asset never overwrites' <<<"$stuck_out" && echo yes || echo no)"
 
 echo "Testing multi-stack integration — detection precision with four stacks"
 

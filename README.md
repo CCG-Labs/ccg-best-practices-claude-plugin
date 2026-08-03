@@ -110,30 +110,50 @@ decidability** throughout: two rules were split rather than softened for it
 (`quality.ci-workflow` / `quality.ci-runs-precommit`, and `ts.strict` /
 `ts.strict-explicit`).
 
-### Scaffolding a stack, and the one rule it cannot reach
+### Scaffolding a stack, and the rules it cannot reach
 
 **`ccg-apply` converges in two passes, not one**, for every stack and for a
-polyglot repository. The second pass exists because the first one changes
-what the audit can see: core writes the `.editorconfig` that
+polyglot repository, starting from an empty one. The second pass exists
+because the first one changes what the audit can see: core writes the
+`.editorconfig` that
 `bash.editorconfig-sh` needs before it will do anything but skip, core writes
 the `.github/dependabot.yml` that `ts.dependabot` and `py.dependabot` merge
 into, and the CloudFormation remedy writes a `*.sh`, which makes the
 repository a Bash repository and loads a whole second manifest. Run it twice.
 
-**`ccg-apply` now says so itself.** A pass that actually applied a remedy
-prints `run ccg-apply again — every stack converges in two passes` before the
-re-audit; a pass with nothing left to apply prints nothing. Until this note
-existed the two-pass rule was discoverable only by re-auditing and noticing
-that the answer had moved.
+**`ccg-apply` now says so itself.** A pass that applied a remedy prints
+`run ccg-apply again` before the re-audit and tells you to keep going until
+the note stops appearing; a pass with nothing left to apply prints nothing,
+and neither does a pass whose only remaining remedies cannot reach their
+destination. Until this note existed the two-pass rule was discoverable only
+by re-auditing and noticing that the answer had moved. The count is
+deliberately not in the printed note — see the next paragraph but one for why
+two is a statement about an empty repository.
 
-After those two passes, **`bash`, `cloudformation` and `python` reach zero
-`required` failures**, and so does a polyglot repository combining them.
-TypeScript does not: `ts.test-runner` is `required`, its remedy is `manual`,
-and no asset can satisfy it. That is deliberate — the remedy would be to write
-`vitest` into `devDependencies`, which desynchronises `package-lock.json` and
-breaks the `npm ci` in the workflow the same scaffold just installed — but it
-does mean **a scaffolded TypeScript repository rests at one required
-finding**, with `remedy_available: false` and a detail saying what is missing.
+After those two passes, **an empty repository seeded with `bash`,
+`cloudformation` or `python` reaches zero `required` failures**, and so does a
+polyglot repository combining them. TypeScript does not: `ts.test-runner` is
+`required`, its remedy is `manual`, and no asset can satisfy it. That is
+deliberate — the remedy would be to write `vitest` into `devDependencies`,
+which desynchronises `package-lock.json` and breaks the `npm ci` in the
+workflow the same scaffold just installed — but it does mean **a scaffolded
+TypeScript repository rests at one required finding**, with
+`remedy_available: false` and a detail saying what is missing.
+
+**Every sentence above is measured on an EMPTY repository, and a repository
+that brings its own `pyproject.toml` or `package.json` rests at required
+findings the scaffold cannot reach, because `copy_asset` never overwrites.**
+Two more fixtures in
+[`tests/baseline-integration.test.sh`](tests/baseline-integration.test.sh)
+measure that case. A Python repository holding its own `pyproject.toml` — the
+majority shape for any existing project — rests at `py.ruff-config` and
+`py.test-runner`, because on an empty repository both are satisfied as a side
+effect of `py.pyproject` copying a whole file in, and neither has a remedy
+that can edit a `pyproject.toml` that is already there. A CloudFormation
+repository holding its own `.cfnlintrc` rests at `cfn.lintrc`, and `--force`
+is the only thing that clears it. All of them report
+`remedy_available: false`, so `ccg-apply` neither claims a fix it does not
+have nor asks to be run again over a pass that would write nothing.
 
 ## Writing rules
 
@@ -171,7 +191,7 @@ will hit it:
 
 ## Known limitations
 
-Two, both engine-shaped, both recorded rather than worked around:
+Three, all engine-shaped, all recorded rather than worked around:
 
 - **Detection walks the tree; every check reads the root.** A monorepo whose
   `services/api/` is a fully compliant Python project detects as `python` and
@@ -182,18 +202,28 @@ Two, both engine-shaped, both recorded rather than worked around:
   directory, plus one run at the root for the `docs`/`agent`/`github` rules.
   SCHEMA.md states it in full.
 - **`copy_asset` never overwrites, so asset corrections do not propagate — and
-  `--force` does not change that.** A repository scaffolded before an asset
-  changed keeps its old copy forever. `ccg-apply` only applies the remedies of
-  **failing** rules, and the rule that owns a `copy_asset` typically asks only
-  whether the file *exists*, so it passes and its remedy is never reached;
-  `--force` lifts the never-overwrite guard but is never consulted, because
-  nothing tried to write. Measured against a stale `.github/workflows/
-  baseline.yml`: `quality.ci-workflow` passes, `ccg-apply --force` leaves the
-  file byte-for-byte unchanged. The migration is to **delete the file and
-  re-run `ccg-apply`**, which restores it byte-identical to the asset. This
-  matters most for `assets/core/baseline.yml`, whose `SKIP=` list has grown
-  twice as stacks landed: a repository scaffolded before those corrections
-  runs the old list. See [`references/quality.md`](references/quality.md).
+  where the rule still passes, `--force` does not change that.** A repository
+  scaffolded before an asset changed keeps its old copy forever. `ccg-apply`
+  only applies the remedies of **failing** rules, so when the rule that owns
+  the `copy_asset` asks only whether the file *exists* it passes and its remedy
+  is never reached; `--force` lifts the never-overwrite guard but is never
+  consulted, because nothing tried to write. Measured against a stale
+  `.github/workflows/baseline.yml`: `quality.ci-workflow` passes, `ccg-apply
+  --force` leaves the file byte-for-byte unchanged. The migration is to
+  **delete the file and re-run `ccg-apply`**, which restores it byte-identical
+  to the asset. This matters most for `assets/core/baseline.yml`, whose `SKIP=`
+  list has grown twice as stacks landed: a repository scaffolded before those
+  corrections runs the old list.
+- **Where the rule tests the file's *content*, the same guard makes the rule
+  unfixable, and there `--force` is the only fix.** Ten rules pair a
+  `copy_asset` remedy with a content check — six of them `required`, including
+  `cfn.lintrc`, `bash.semgrep-config` and `ts.eslint-config`, whose
+  destinations are the names cfn-lint, semgrep and ESLint read and so cannot be
+  renamed out of the way. On a repository that brought its own copy those rules
+  fail, the remedy is reached, and it declines. They report
+  `remedy_available: false` so nothing claims otherwise, but clearing them
+  needs `ccg-apply --force` or a hand edit. See
+  [`references/quality.md`](references/quality.md) for both directions.
 
 ## Development
 

@@ -4,9 +4,10 @@
 # NOT named ci.yml, and the reason is copy_asset's contract rather than
 # taste: a remedy never overwrites an existing file, so a repository that
 # already has .github/workflows/ci.yml would get `skip ci.yml (already
-# exists)` and stay red with no indication why. `ci.yml` is the commonest
-# workflow filename there is. Not baseline.yml either — that name belongs to
-# the core baseline's own workflow.
+# exists, and copy_asset never overwrites ...)` and stay red, with
+# `ccg-apply --force` or a hand edit as the only ways out. `ci.yml` is the
+# commonest workflow filename there is. Not baseline.yml either — that name
+# belongs to the core baseline's own workflow.
 #
 # This file is evaluated by four `required` core rules the moment it lands
 # (quality.ci-workflow, quality.ci-permissions, quality.actions-sha-pinned,

@@ -63,9 +63,31 @@ _ccg_remedy_copy_asset() {
     echo "ccg: asset not found: $assets/$src" >&2
     return 1
   fi
+  # A DESTINATION THAT ALREADY EXISTS IS A REMEDY THAT DID NOT RUN, and it
+  # must not report success. `copy_asset` never overwrites — that is what
+  # keeps scaffolding safe — so on a repository that brought its own copy of
+  # the file this function writes nothing, on this pass and on every future
+  # one.
+  #
+  # It returned 0 until this line, and the cost was not cosmetic. Ten rules
+  # pair a `copy_asset` remedy with a check that tests the file's CONTENT
+  # rather than its existence (cfn.lintrc, bash.semgrep-config,
+  # ts.eslint-config, quality.ci-workflow among them), so on such a repository
+  # they rest at `fail` permanently while ccg-apply reported the remedy as
+  # applied and told the operator to run it again. Renaming the destination is
+  # the escape core's `baseline.yml` and both `*-ci.yml` assets took; it is
+  # not available to `.cfnlintrc`, `.semgrep.yml` or `eslint.config.mjs`,
+  # because those are the names cfn-lint, semgrep and ESLint read.
+  #
+  # 2 rather than 1, so a caller can tell "declined, and re-running will
+  # decline again" from a real failure — an unsafe dest, a missing asset, a
+  # failed write. The one-line description still goes to stdout, because
+  # ccg-apply has already printed `<rule id>: ` and a bare id is worse than a
+  # wrong one.
   if [ -e "$repo/$dest" ] && [ "${CCG_FORCE:-0}" != "1" ]; then
-    echo "skip $dest (already exists; use --force to overwrite)"
-    return 0
+    echo "skip $dest (already exists, and copy_asset never overwrites —" \
+      "nothing was applied; use --force to replace it)"
+    return 2
   fi
   if [ "$dry" = "1" ]; then
     echo "would create $dest from $src"

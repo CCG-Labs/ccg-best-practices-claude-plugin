@@ -6,7 +6,7 @@ anywhere in the tree**. That second half makes this the widest trigger in the
 plan: a Bash repository with one helper script in `tools/` loads this
 manifest, and two severity arguments below turn on it.
 
-Twelve rules. Four are `required`; the rest are `recommended`.
+Thirteen rules. Four are `required`; the rest are `recommended`.
 
 | id | severity | asserts |
 |---|---|---|
@@ -642,9 +642,10 @@ baseline keeping its own scaffold honest.
 
 `assets/python/ci-workflow.yml` lands at `.github/workflows/python-ci.yml` —
 **not** `ci.yml`, because `copy_asset` never overwrites and a repository that
-already has that very common filename would get `skip ci.yml (already exists)`
-and stay red with no indication why; and not `baseline.yml`, which belongs to
-the core baseline.
+already has that very common filename would get
+`skip ci.yml (already exists, and copy_asset never overwrites ...)` and stay
+red until somebody passes `--force` or edits the file by hand; and not
+`baseline.yml`, which belongs to the core baseline.
 
 **`uv sync` rather than `uv sync --locked`**, and this is the one place the
 file is deliberately less strict than its TypeScript counterpart. `npm ci`

@@ -2999,6 +2999,60 @@ for cat in "${!CATEGORY_COUNTS[@]}"; do
     "$want" "$(count_by category "$cat")"
 done
 
+# EVERY SPELLED-OUT STACK RULE COUNT, DERIVED FROM THE MANIFEST THAT HOLDS IT.
+# This is the third count-drift occurrence on this plan and the first two were
+# each fixed one sentence at a time. Adding py.name-not-placeholder took
+# baseline/stacks/python.yaml from twelve rules to thirteen and left three
+# sentences behind — the manifest's own header, references/python.md's opening
+# line, and baseline/SCHEMA.md's `command`-versus-`query` breakdown — because
+# the guards above derive from core.yaml and the only stack count anything
+# derived was the README table's.
+#
+# Every stack manifest opens with "these <numeral> rules" and every reference
+# page opens with "<Numeral> rules.", so one loop over the filesystem covers
+# all eight and the next stack joins the guarded set on the commit that adds it.
+numeral() { # <n> → the English word this repo's prose spells it with
+  case "$1" in
+    1) echo one ;; 2) echo two ;; 3) echo three ;; 4) echo four ;;
+    5) echo five ;; 6) echo six ;; 7) echo seven ;; 8) echo eight ;;
+    9) echo nine ;; 10) echo ten ;; 11) echo eleven ;; 12) echo twelve ;;
+    13) echo thirteen ;; 14) echo fourteen ;; 15) echo fifteen ;;
+    16) echo sixteen ;; 17) echo seventeen ;; 18) echo eighteen ;;
+    # Loud rather than silent: an unmapped count must fail the assertion that
+    # reads it, not quietly match a doc that also says nothing.
+    *) echo "UNMAPPED-$1" ;;
+  esac
+}
+rules_of() { # <manifest> <jq filter over one rule> → how many rules satisfy it
+  yq -o=json '.rules' "$1" | jq "[.[] | select($2)] | length"
+}
+stack_pages_seen=0
+for _stack_file in "$BASELINE"/stacks/*.yaml; do
+  stack="$(basename "$_stack_file" .yaml)"
+  page="references/$stack.md"
+  total="$(yq -o=json '.rules' "$_stack_file" | jq 'length')"
+  word="$(numeral "$total")"
+  stack_pages_seen=$((stack_pages_seen + 1))
+  assert_contains "[baseline/stacks/$stack.yaml] its header still spells its own rule count \"$word\"" \
+    "$(<"$_stack_file")" "these $word rules"
+  assert_contains "[$page] still opens with \"${word^} rules.\"" \
+    "$(<"$ROOT/$page")" "${word^} rules."
+done
+# ...and the loop really walked every manifest, or an empty glob asserts
+# nothing at all. Both sides from the filesystem, independently.
+assert_eq "every stack manifest and its reference page were checked for a stale count" \
+  "$(find "$BASELINE/stacks" -maxdepth 1 -name '*.yaml' | wc -l)" "$stack_pages_seen"
+
+# The two finer-grained Python counts, which are the two that actually went
+# stale. SCHEMA.md's is a breakdown by check type, so it drifts on any rule
+# added — not only on one that changes the total.
+claim baseline/SCHEMA.md 'eight are `command` for this reason and' \
+  "eight thirteen four" \
+  "$(numeral "$(rules_of "$PY_MANIFEST" '.check.type == "command"')") $(numeral "$(yq -o=json '.rules' "$PY_MANIFEST" | jq 'length')") $(numeral "$(rules_of "$PY_MANIFEST" '.check.query != null')")"
+claim references/python.md 'Thirteen rules. Four are `required`' \
+  "thirteen four" \
+  "$(numeral "$(yq -o=json '.rules' "$PY_MANIFEST" | jq 'length')") $(numeral "$(rules_of "$PY_MANIFEST" '.severity == "required"')")"
+
 echo "Testing documented claims — what assets/core/gitignore actually ignores"
 
 # quality.gitignore's rationale is about "a local secrets file", and for a
@@ -3069,7 +3123,7 @@ claim README.md '**`ccg-apply` now says so itself.**' \
   "$(grep -q 'run ccg-apply again' <<<"$scaffold_out" && echo yes || echo no) $(grep -q 'run ccg-apply again' <<<"$mstack_quiet" && echo yes || echo no) $(grep -q 'Re-auditing' <<<"$mstack_quiet" && echo yes || echo no)"
 
 # The one required rule a scaffold cannot clear, anywhere in the tree.
-claim README.md 'does mean **a scaffolded TypeScript repository rests at one required' \
+claim README.md 'TypeScript repository rests at one required finding**' \
   "ts.test-runner false" \
   "$(cached_audit "$mstack" | jq -r '[.results[] | select(.severity == "required" and .status == "fail") | .id] | join(" ")') $(cached_audit "$mstack" | jq -r '.results[] | select(.id == "ts.test-runner") | .remedy_available')"
 
@@ -3124,7 +3178,7 @@ stale_status="$(status_of "$stale_repo" quality.ci-workflow)"
 "$APPLY" --repo "$stale_repo" --baseline "$BASELINE" --assets "$ASSETS" \
   --offline --force >/dev/null 2>&1 || true
 stale_after="$(sha256sum "$stale_wf" | cut -d' ' -f1)"
-claim README.md '`--force` does not change that.**' \
+claim README.md 'where the rule still passes, `--force` does not change that.**' \
   "pass same" \
   "$stale_status $([ "$stale_before" = "$stale_after" ] && echo same || echo differs)"
 claim references/quality.md '**`ccg-apply --force` does not fix this**' \
@@ -3137,6 +3191,99 @@ rm "$stale_wf"
 cache_reset
 claim references/quality.md '**The migration is to delete the file and re-run `ccg-apply`**' \
   "" "$(diff "$ROOT/assets/core/baseline.yml" "$stale_wf" || echo differs)"
+
+# THE OTHER DIRECTION, WHICH BOTH DOCUMENTS USED TO DENY. Everything above is
+# about a rule that PASSES over a stale asset, and both pages generalised from
+# it — references/quality.md said "the same applies to every other copy_asset
+# in this baseline". It does not. Where the check tests the file's CONTENT the
+# rule FAILS, the remedy IS reached, the never-overwrite guard IS consulted,
+# and `--force` is the only thing that lifts it.
+#
+# Measured on the case the review named: a CloudFormation repository whose only
+# fault is a `.cfnlintrc` with no `regions:`. Four readings, because the claim
+# has four parts — the rule fails, a plain pass leaves the file alone, the
+# report does not advertise a remedy it will not run, and `--force` clears it.
+force_repo="$WORK/force-cfnlintrc"
+mkdir -p "$force_repo/cloudformation"
+git -C "$force_repo" init -q
+printf 'AWSTemplateFormatVersion: "2010-09-09"\nResources: {}\n' \
+  >"$force_repo/cloudformation/vpc.yaml"
+printf '# our own cfn-lint config\nignore_checks:\n  - W3011\n' >"$force_repo/.cfnlintrc"
+force_before="$(sha256sum "$force_repo/.cfnlintrc" | cut -d' ' -f1)"
+"$APPLY" --repo "$force_repo" --baseline "$BASELINE" --assets "$ASSETS" --offline \
+  >/dev/null 2>&1 || true
+force_plain="$(sha256sum "$force_repo/.cfnlintrc" | cut -d' ' -f1)"
+cache_reset
+force_status="$(status_of "$force_repo" cfn.lintrc)"
+force_available="$(cached_audit "$force_repo" |
+  jq -r '.results[] | select(.id == "cfn.lintrc") | .remedy_available')"
+"$APPLY" --repo "$force_repo" --baseline "$BASELINE" --assets "$ASSETS" --offline \
+  --force >/dev/null 2>&1 || true
+cache_reset
+force_reading="$force_status $([ "$force_before" = "$force_plain" ] && echo same || echo differs) $force_available $(status_of "$force_repo" cfn.lintrc)"
+claim references/quality.md '**For those rules `--force` is not a refresh, it is' \
+  "fail same false pass" "$force_reading"
+claim README.md 'and there `--force` is the only fix.**' \
+  "fail same false pass" "$force_reading"
+
+# "Ten rules … six of them `required`" — derived from every manifest, because a
+# count in prose over a set nobody enumerates is the same defect as a stale
+# rule count, and this one spans five files. The set is: a `copy_asset` remedy
+# paired with a check that is not `file_exists`.
+content_copy_asset() { # <jq filter over one rule> → how many rules in the whole tree
+  local extra="$1" f total=0
+  for f in "${MANIFESTS[@]}"; do
+    total=$((total + $(yq -o=json '.rules' "$f" |
+      jq "[.[] | select(.remedy.type == \"copy_asset\" and .check.type != \"file_exists\" and ($extra))] | length")))
+  done
+  printf '%s' "$total"
+}
+claim references/quality.md 'this baseline pair a `copy_asset` remedy with a check that tests the file' \
+  "ten six" \
+  "$(numeral "$(content_copy_asset true)") $(numeral "$(content_copy_asset '.severity == "required"')")"
+claim README.md 'Ten rules pair a' \
+  "ten six" \
+  "$(numeral "$(content_copy_asset true)") $(numeral "$(content_copy_asset '.severity == "required"')")"
+# ...and the six required ones are named in both documents, so a promotion or
+# demotion cannot quietly falsify either list.
+for id in quality.ci-workflow bash.semgrep-config bash.ci-job cfn.lintrc \
+  cfn.ci-job ts.eslint-config; do
+  assert_eq "[references/quality.md] $id is one of the six, and is still required" \
+    "required" "$(severity_of "$id")"
+  assert_contains "[references/quality.md] ...and is still named there" \
+    "$(<"$ROOT/references/quality.md")" "\`$id\`"
+done
+
+# The JSON CONTRACT's own sentence about the field that carries all of this.
+# Two repositories differing in one file, so the same rule out of the same
+# manifest answers differently — which is what "reachability, not the
+# manifest's remedy.type" means, and what a `remedy_available` hard-coded
+# either way could not produce. Neither is scaffolded: the rule fails on both,
+# so `status` is held constant too and only the field under test moves.
+cfn_absent="$WORK/reach-cfn-absent"
+cfn_present="$WORK/reach-cfn-present"
+for d in "$cfn_absent" "$cfn_present"; do
+  mkdir -p "$d/cloudformation"
+  git -C "$d" init -q
+  printf 'AWSTemplateFormatVersion: "2010-09-09"\nResources: {}\n' \
+    >"$d/cloudformation/vpc.yaml"
+done
+printf '# our own cfn-lint config\nignore_checks:\n  - W3011\n' >"$cfn_present/.cfnlintrc"
+reach_of() { # <dir> → "<status> <remedy.type> <remedy_available>" for cfn.lintrc
+  cached_audit "$1" |
+    jq -r '.results[] | select(.id == "cfn.lintrc") | "\(.status) \(.remedy.type) \(.remedy_available)"'
+}
+claim baseline/SCHEMA.md 'so is a `copy_asset` whose `dest` already exists, because it never overwrites' \
+  "fail copy_asset true|fail copy_asset false" \
+  "$(reach_of "$cfn_absent")|$(reach_of "$cfn_present")"
+# ...and CCG_FORCE puts it back, which the same sentence goes on to say. Read
+# through $AUDIT directly rather than the cache: the key is (repo, args) and
+# does not include the environment, so a cached read here would be a hit on the
+# entry the line above just made.
+claim baseline/SCHEMA.md 'that last case is `true` again, since `--force` is what lifts the guard' \
+  "true" \
+  "$(CCG_FORCE=1 "$AUDIT" --repo "$cfn_present" --baseline "$BASELINE" --offline \
+    --format json 2>/dev/null | jq -r '.results[] | select(.id == "cfn.lintrc") | .remedy_available' || true)"
 
 echo "Testing documented claims — the monorepo root-only limitation"
 
@@ -3333,7 +3480,7 @@ assert_eq "every guardable document has at least one registered claim" "" \
 # edit with a number attached, which a reviewer sees. Bump it when you add a
 # claim; if you are bumping it downward, say in the commit message why the
 # claim stopped being measurable.
-readonly REGISTERED_CLAIMS=187
+readonly REGISTERED_CLAIMS=195
 assert_eq "this file registers $REGISTERED_CLAIMS documented claims (bump this when you add one)" \
   "$REGISTERED_CLAIMS" "$(grep -cE "$CLAIM_RE" "$SELF")"
 

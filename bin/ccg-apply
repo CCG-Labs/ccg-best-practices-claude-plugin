@@ -94,9 +94,16 @@ fi
 
 mapfile -t failing < <(jq -r '.results[] | select(.status == "fail") | .id' <<<"$report")
 
-# Whether this pass has any unattended remedy to run at all. Read from the
-# report already in hand, so it costs nothing, and used only to decide
-# whether the "run it again" note below is worth printing.
+# Whether this pass has any unattended remedy that can REACH its destination.
+# Read from the report already in hand, so it costs nothing, and used only to
+# decide whether the "run it again" note below is worth printing.
+#
+# `remedy_available` is what makes this correct rather than merely plausible:
+# it is false for a copy_asset whose destination already exists, because such
+# a remedy is inert on this repository and on every later pass (see
+# _ccg_remedy_reachable in bin/ccg-audit). A repository that brought its own
+# `.cfnlintrc` used to be told to run ccg-apply again after every pass, and
+# every pass wrote nothing — measured five times over, identical each time.
 applied_something="$(jq '[.results[] | select(.status == "fail" and .remedy_available)] | length' \
   <<<"$report")"
 
@@ -125,14 +132,23 @@ fi
 # .github/dependabot.yml for both stacks that merge into it), and the
 # CloudFormation remedy writes a *.sh, which makes the repository a Bash
 # repository and loads a whole manifest that was not even evaluated. Every
-# stack measured in tests/baseline-integration.test.sh converges in two.
+# greenfield stack scaffold measured in tests/baseline-integration.test.sh
+# converges in two passes.
 #
-# Printed only when this pass actually had a remedy to run, so a converged
-# repository does not get told to run again forever.
+# That count is NOT printed, deliberately. It is a measurement over six
+# greenfield fixtures, and this note is read by repositories that already have
+# files: a pre-existing destination makes several remedies inert, so "two" is
+# a promise the tool cannot keep in general. The stopping condition it can
+# state honestly is its own silence.
+#
+# Printed only when this pass had a remedy that can reach its destination, so
+# neither a converged repository nor one stuck on inert copy_asset remedies is
+# told to run again forever.
 if [ "$applied_something" -gt 0 ]; then
   echo ""
   echo "Remedies were applied. Some rules only become applicable once an earlier"
-  echo "remedy has run, so run ccg-apply again — every stack converges in two passes."
+  echo "remedy has run, so run ccg-apply again — and keep going until this note"
+  echo "stops appearing."
 fi
 
 echo ""

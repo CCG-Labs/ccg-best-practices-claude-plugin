@@ -43,9 +43,45 @@ assert_exit_code "copy_asset creates the file" 0 test -f "$WORK/copy/README.md"
 # copy_asset must not clobber existing content
 mkdir -p "$WORK/noclobber"
 printf 'mine\n' >"$WORK/noclobber/README.md"
-apply_remedy "$rule" "$WORK/noclobber" "$ASSETS" 0 >/dev/null || true
+noclobber_status=0
+noclobber_out="$(apply_remedy "$rule" "$WORK/noclobber" "$ASSETS" 0 2>&1)" ||
+  noclobber_status=$?
 assert_eq "copy_asset leaves an existing file alone" "mine" \
   "$(cat "$WORK/noclobber/README.md")"
+
+# ...AND IT MUST SAY SO IN ITS EXIT STATUS. This returned 0 until the final
+# whole-branch review, and the consequence was not cosmetic: ten rules in this
+# baseline pair a copy_asset remedy with a check that tests the file's CONTENT
+# rather than its existence, so on any repository that brought its own copy —
+# which is every client repository — those rules rest at `fail` forever while
+# ccg-apply reported the remedy applied and told the operator to run it again.
+#
+# 2 rather than 1, because "declined, and re-running will decline again" is a
+# different fact from "the write failed", and bin/ccg-audit's reachability
+# check and ccg-apply's "run me again" note both turn on the difference.
+assert_eq "copy_asset declines an existing dest with status 2, not 0" "2" \
+  "$noclobber_status"
+# The diagnostic is CLASSIFIED, not merely non-empty: a status alone leaves an
+# operator with a red rule and no idea that the file in the repository is what
+# is blocking it.
+assert_contains "...naming the file it declined to write" "$noclobber_out" "skip README.md"
+assert_contains "...saying copy_asset never overwrites, so re-running will not help" \
+  "$noclobber_out" "already exists, and copy_asset never overwrites"
+assert_contains "...and naming --force as the thing that lifts it" \
+  "$noclobber_out" "use --force to replace it"
+# ...and that advice works, which is the half that makes the diagnostic honest.
+# It is also the direction the fix above must not break: --force still writes.
+CCG_FORCE=1 apply_remedy "$rule" "$WORK/noclobber" "$ASSETS" 0 >/dev/null # nosemgrep: constant-should-be-readonly -- a per-call env override on a function call, not a script constant
+assert_eq "...and --force does replace it, so the advice is not advice that fails" \
+  "no" "$(grep -qx mine "$WORK/noclobber/README.md" && echo yes || echo no)"
+
+# A dest that does NOT exist must still report success, or the change above
+# would have turned every working scaffold into a failure. Asserted on the
+# status rather than on the file, because the file is what the first case
+# above already reads.
+mkdir -p "$WORK/fresh-copy"
+assert_exit_code "copy_asset still reports success when it really does create the file" 0 \
+  apply_remedy "$rule" "$WORK/fresh-copy" "$ASSETS" 0
 
 # dry run writes nothing
 mkdir -p "$WORK/dry"

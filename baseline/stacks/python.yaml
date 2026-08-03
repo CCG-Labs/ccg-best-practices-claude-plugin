@@ -4,7 +4,7 @@
 # stack's trigger and it shapes several rules below: a repository can land
 # here on the strength of one helper script.
 #
-# See references/python.md for the compliance bar these twelve rules encode,
+# See references/python.md for the compliance bar these thirteen rules encode,
 # the residuals each one has, and why the severities fall where they do.
 #
 # ============================================================================

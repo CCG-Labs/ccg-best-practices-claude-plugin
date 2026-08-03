@@ -639,7 +639,28 @@ restores it byte-identical to the shipped asset. Diff first — a repository
 that has edited its `baseline.yml` deliberately will lose those edits, and
 that repository is exactly the one the never-overwrite rule is protecting.
 
-The same applies to every other `copy_asset` in this baseline. It bites
-hardest here because the `SKIP=` list is *correctness*: a repository running
-the old list runs `ruff-format` in the Baseline job, and a formatter's hit
-rate on code that has never been linted is essentially 1.
+**That reasoning is about `baseline.yml` and it does not generalise — the
+opposite is true of most of the other `copy_asset` rules.** It rests entirely
+on the rule *passing*, which is what keeps the remedy unreached. Ten rules in
+this baseline pair a `copy_asset` remedy with a check that tests the file's
+**content** rather than its existence, and on a repository that brought its
+own copy of the destination those rules **fail**: the remedy *is* reached, the
+never-overwrite guard *is* consulted, and `--force` is the one thing that
+lifts it. Six of the ten are `required` — `quality.ci-workflow`,
+`bash.semgrep-config`, `bash.ci-job`, `cfn.lintrc`, `cfn.ci-job` and
+`ts.eslint-config`.
+
+Measured on a CloudFormation repository whose only fault is a pre-existing
+`.cfnlintrc` with no `regions:`: `ccg-apply` leaves the file byte-for-byte as
+the repository wrote it and `cfn.lintrc` red — and because `copy_asset` never
+overwrites, so does every later pass — while one `ccg-apply --force` rewrites
+it and the rule goes green. **For those rules `--force` is not a refresh, it is
+the only fix an unattended run has.** They report `remedy_available: false`
+until it is passed, which is what stops `ccg-apply` claiming a fix it will not
+perform and stops it printing "run ccg-apply again" over a pass that provably
+writes nothing.
+
+The stale-asset problem bites hardest on `baseline.yml` even so, because
+there the `SKIP=` list is *correctness*: a repository running the old list
+runs `ruff-format` in the Baseline job, and a formatter's hit rate on code
+that has never been linted is essentially 1.

@@ -212,6 +212,49 @@ _ccg_rule_applies() {
   return 0
 }
 
+# Whether ccg-apply could actually carry this rule's remedy out ON THIS
+# REPOSITORY — which is not the same question as whether the manifest declares
+# one, and `remedy_available` used to answer the second.
+#
+# The two diverge for exactly one remedy type. `copy_asset` never overwrites,
+# so a repository that already holds the destination gets
+# `skip <dest> (already exists…)` and nothing else, forever. Ten rules in this
+# baseline pair a `copy_asset` remedy with a check that tests the file's
+# CONTENT rather than its existence — six of them `required`: quality.ci-workflow,
+# bash.semgrep-config, bash.ci-job, cfn.lintrc, cfn.ci-job, ts.eslint-config —
+# and on such a repository every one of them rests at `fail` with no remedy
+# that can move it. Measured over five consecutive passes on a CloudFormation
+# repository whose only fault is a pre-existing `.cfnlintrc` with no
+# `regions:`: identical report every time.
+#
+# Reporting `remedy_available: true` there was wrong twice over. It made
+# ccg-apply print "run ccg-apply again" on a pass that provably writes
+# nothing, and it told /ccg:fix-repo it had an unattended fix it does not
+# have. `remedy.dest` is already in the report, so the audit is the layer that
+# can answer this without re-reading the manifest anywhere else.
+#
+# CCG_FORCE is honoured because it is precisely what lifts the guard.
+# ccg-apply exports it before running this audit, so `ccg-apply --force` sees
+# the remedies it will genuinely reach — and `--force` is the only thing that
+# unsticks such a repository.
+#
+# merge_asset is deliberately NOT treated this way: an existing destination is
+# the case it is built for.
+_ccg_remedy_reachable() {
+  local rule="$1" repo="$2" type dest
+  type="$(jq -r '.remedy.type // "none"' <<<"$rule")"
+  case "$type" in
+    none | manual) return 1 ;;
+    copy_asset)
+      dest="$(jq -r '.remedy.dest // ""' <<<"$rule")"
+      if [ -n "$dest" ] && [ -e "$repo/$dest" ] && [ "${CCG_FORCE:-0}" != "1" ]; then
+        return 1
+      fi
+      ;;
+  esac
+  return 0
+}
+
 origin_url="$(git -C "$repo_dir" remote get-url origin 2>/dev/null || true)"
 slug="$(_ccg_slug_from_url "$origin_url")"
 # The one case that must never be silent. A missing origin, or a gitlab one,
@@ -268,7 +311,13 @@ for ((i = 0; i < total; i++)); do
     outcome="$(_ccg_emit skip "preconditions not met")"
   fi
 
-  entry="$(jq -cn --argjson rule "$rule" --argjson out "$outcome" '{
+  # See _ccg_remedy_reachable: this is a property of the remedy AND of the
+  # repository, so it cannot be derived from $rule alone inside the jq below.
+  reachable=false
+  if _ccg_remedy_reachable "$rule" "$repo_dir"; then reachable=true; fi
+
+  entry="$(jq -cn --argjson rule "$rule" --argjson out "$outcome" \
+    --argjson reachable "$reachable" '{
     id: $rule.id,
     status: $out.status,
     severity: $rule.severity,
@@ -283,10 +332,12 @@ for ((i = 0; i < total; i++)); do
     remedy: (if ($rule.remedy // null) == null then null
              else {type: $rule.remedy.type, dest: ($rule.remedy.dest // null)}
              end),
-    # Kept alongside .remedy for compatibility: true only when the remedy
-    # is one ccg-apply can actually carry out unattended.
-    remedy_available: (($rule.remedy // null) != null
-                       and $rule.remedy.type != "manual")
+    # Kept alongside .remedy for compatibility: true only when the remedy is
+    # one ccg-apply could actually carry out unattended ON THIS REPOSITORY.
+    # That is REACHABILITY, not the manifest type — a copy_asset whose dest
+    # already exists is inert, and _ccg_remedy_reachable is where the
+    # distinction is drawn and argued.
+    remedy_available: $reachable
   }')"
   results="$(jq -cn --argjson a "$results" --argjson b "$entry" '$a + [$b]')"
 done
