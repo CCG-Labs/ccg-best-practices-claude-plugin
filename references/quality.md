@@ -612,3 +612,34 @@ and `pre-commit`, both of which are about this baseline's own machinery
 rather than about the project's dependencies. A `required` rule should bite
 on the npm and pip manifests where a disclosed CVE actually lands, and only a
 per-stack manifest knows which of those exist. Promote it there.
+
+## The scaffolded `baseline.yml` never updates itself
+
+`quality.ci-workflow`'s remedy is a `copy_asset` of
+`assets/core/baseline.yml`, and **`copy_asset` never overwrites**. That is
+what makes scaffolding safe: it cannot clobber a workflow somebody wrote. The
+cost is that a repository scaffolded at one version of the asset keeps that
+version forever, and this asset has changed twice since the first stack
+landed — its `SKIP=` list grew from `lint-bash` to
+`lint-bash,lint-cfn,ruff,ruff-check,ruff-format` as the CloudFormation and
+Python stacks added hooks the Baseline job must not run.
+
+**`ccg-apply --force` does not fix this**, and the reason is worth stating
+because the flag's name suggests otherwise. `ccg-apply` applies the remedies
+of **failing** rules only. A repository holding a stale `baseline.yml` still
+*passes* `quality.ci-workflow` — the rule asserts that a workflow exists and
+is triggered by both `push` and `pull_request`, not that it is byte-identical
+to the asset — so the remedy is never reached, and the never-overwrite guard
+`--force` lifts is never consulted. Measured: against a repository with a
+hand-written `baseline.yml`, `ccg-apply --force` leaves the file
+byte-for-byte unchanged.
+
+**The migration is to delete the file and re-run `ccg-apply`**, which
+restores it byte-identical to the shipped asset. Diff first — a repository
+that has edited its `baseline.yml` deliberately will lose those edits, and
+that repository is exactly the one the never-overwrite rule is protecting.
+
+The same applies to every other `copy_asset` in this baseline. It bites
+hardest here because the `SKIP=` list is *correctness*: a repository running
+the old list runs `ruff-format` in the Baseline job, and a formatter's hit
+rate on code that has never been linted is essentially 1.

@@ -604,8 +604,10 @@ printf 'root = true\n\n[*]\nindent_style = space\n' >"$bare_detail_bash/.editorc
 bare_detail_scaffolded="$WORK/bare-detail-scaffolded"
 mkdir -p "$bare_detail_scaffolded"
 git -C "$bare_detail_scaffolded" init -q
-"$APPLY" --repo "$bare_detail_scaffolded" --baseline "$BASELINE" --assets "$ASSETS" \
-  --offline >/dev/null 2>&1 || true
+# Output captured rather than discarded, so the "run it again" note README
+# promises is measured on an apply this file was going to run anyway.
+scaffold_out="$("$APPLY" --repo "$bare_detail_scaffolded" --baseline "$BASELINE" \
+  --assets "$ASSETS" --offline 2>&1 || true)"
 
 bare_detail_gitonly="$WORK/bare-detail-gitonly"
 mkdir -p "$bare_detail_gitonly"
@@ -3019,6 +3021,270 @@ for path in __pycache__/m.cpython-312.pyc x.pyc dist/app.js build/out.o coverage
   assert_eq "[references/quality.md] the scaffolded .gitignore covers $path" "yes" "$(ignores "$path")"
 done
 
+echo "Testing documented claims — multi-stack composition and convergence"
+
+# ONE polyglot repository, scaffolded to its fixed point, answers three of the
+# README's headline sentences. Built here rather than reused from
+# tests/baseline-integration.test.sh because a claim must measure the prose
+# where the prose is registered — but deliberately ONE repository, because
+# each pass costs two audits.
+mstack="$WORK/mstack-poly"
+mkdir -p "$mstack"
+git -C "$mstack" init -q
+printf '#!/usr/bin/env bash\necho hi\n' >"$mstack/deploy.sh"
+printf '{"name": "x"}\n' >"$mstack/package.json"
+printf 'def main() -> None:\n    pass\n' >"$mstack/main.py"
+
+mstack_apply() {
+  "$APPLY" --repo "$mstack" --baseline "$BASELINE" --assets "$ASSETS" --offline \
+    >/dev/null 2>&1 || true
+}
+mstack_hash() {
+  find "$mstack" -path '*/.git' -prune -o -type f -print0 |
+    sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1
+}
+mstack_apply
+mstack_one="$(mstack_hash)"
+mstack_apply
+mstack_two="$(mstack_hash)"
+mstack_apply
+mstack_three="$(mstack_hash)"
+cache_reset
+
+# Two passes, not one, and not three: the first pass is not the fixed point
+# and the third writes nothing. Both halves, because "converges in two" is
+# false in both directions on its own.
+claim README.md '**`ccg-apply` converges in two passes, not one**' \
+  "changed same" \
+  "$([ "$mstack_one" = "$mstack_two" ] && echo same || echo changed) $([ "$mstack_two" = "$mstack_three" ] && echo same || echo changed)"
+
+# The note ccg-apply prints, in both directions: the productive first pass over
+# a bare repository says so, and the third pass over this converged polyglot
+# — which had nothing left to apply — does not. $scaffold_out was captured
+# from an apply this file already ran, several hundred lines above.
+mstack_quiet="$("$APPLY" --repo "$mstack" --baseline "$BASELINE" --assets "$ASSETS" \
+  --offline 2>&1 || true)"
+claim README.md '**`ccg-apply` now says so itself.**' \
+  "yes no yes" \
+  "$(grep -q 'run ccg-apply again' <<<"$scaffold_out" && echo yes || echo no) $(grep -q 'run ccg-apply again' <<<"$mstack_quiet" && echo yes || echo no) $(grep -q 'Re-auditing' <<<"$mstack_quiet" && echo yes || echo no)"
+
+# The one required rule a scaffold cannot clear, anywhere in the tree.
+claim README.md 'does mean **a scaffolded TypeScript repository rests at one required' \
+  "ts.test-runner false" \
+  "$(cached_audit "$mstack" | jq -r '[.results[] | select(.severity == "required" and .status == "fail") | .id] | join(" ")') $(cached_audit "$mstack" | jq -r '.results[] | select(.id == "ts.test-runner") | .remedy_available')"
+
+# The composition points, derived from the manifests rather than named, so a
+# stack adding or dropping one goes red here.
+stacks_merging_into() { # <dest> → the stack names whose manifest merges into it
+  local dest="$1" f out=""
+  for f in "$BASELINE"/stacks/*.yaml; do
+    if [ "$(dest="$dest" yq -o=json '[.rules[] | select(.remedy.type == "merge_asset" and .remedy.dest == env(dest))] | length' "$f")" != "0" ]; then
+      out="$out$(basename "$f" .yaml) "
+    fi
+  done
+  printf '%s' "${out% }"
+}
+claim README.md '`bash`, `cloudformation` and `python` merge hooks into' \
+  "bash cloudformation python|python typescript" \
+  "$(stacks_merging_into .pre-commit-config.yaml)|$(stacks_merging_into .github/dependabot.yml)"
+
+# The four stack manifests, counted from the files. The README's table states
+# each of these twice — once as a total and once as a required count — and
+# both halves are here.
+claim README.md 'All four stacks have shipped.' \
+  "7/4 6/4 16/5 13/4" \
+  "$(for s in bash cloudformation typescript python; do
+    printf '%s/%s ' \
+      "$(yq -o=json '.rules' "$BASELINE/stacks/$s.yaml" | jq 'length')" \
+      "$(yq -o=json '.rules' "$BASELINE/stacks/$s.yaml" | jq '[.[] | select(.severity == "required")] | length')"
+  done | sed 's/ $//')"
+for row in '| 7 — 4 `required` |' '| 6 — 4 `required` |' '| 16 — 5 `required` |' \
+  '| 13 — 4 `required` |'; do
+  assert_contains "[README.md] the stack table still states $row" "$(<"$ROOT/README.md")" "$row"
+done
+
+# `--force` DOES NOT REFRESH A STALE ASSET, because ccg-apply only reaches the
+# remedies of FAILING rules and a stale-but-valid workflow passes. The
+# migration sentence in both documents rests on this, and it is the kind of
+# thing everyone assumes the other way round.
+#
+# Measured on a STACKLESS repository on purpose: the asset is core's, and a
+# core-only audit is a third the cost of the polyglot one above.
+stale_repo="$WORK/mstack-stale"
+mkdir -p "$stale_repo"
+git -C "$stale_repo" init -q
+"$APPLY" --repo "$stale_repo" --baseline "$BASELINE" --assets "$ASSETS" --offline \
+  >/dev/null 2>&1 || true
+stale_wf="$stale_repo/.github/workflows/baseline.yml"
+printf 'name: Baseline\non:\n  push:\n  pull_request:\npermissions:\n  contents: read\njobs:\n  b:\n    runs-on: ubuntu-latest\n    steps:\n      - run: pre-commit run --all-files\n' \
+  >"$stale_wf"
+stale_before="$(sha256sum "$stale_wf" | cut -d' ' -f1)"
+cache_reset
+stale_status="$(status_of "$stale_repo" quality.ci-workflow)"
+"$APPLY" --repo "$stale_repo" --baseline "$BASELINE" --assets "$ASSETS" \
+  --offline --force >/dev/null 2>&1 || true
+stale_after="$(sha256sum "$stale_wf" | cut -d' ' -f1)"
+claim README.md '`--force` does not change that.**' \
+  "pass same" \
+  "$stale_status $([ "$stale_before" = "$stale_after" ] && echo same || echo differs)"
+claim references/quality.md '**`ccg-apply --force` does not fix this**' \
+  "pass same" \
+  "$stale_status $([ "$stale_before" = "$stale_after" ] && echo same || echo differs)"
+# ...and the documented migration works: delete it, re-apply, get the asset.
+rm "$stale_wf"
+"$APPLY" --repo "$stale_repo" --baseline "$BASELINE" --assets "$ASSETS" --offline \
+  >/dev/null 2>&1 || true
+cache_reset
+claim references/quality.md '**The migration is to delete the file and re-run `ccg-apply`**' \
+  "" "$(diff "$ROOT/assets/core/baseline.yml" "$stale_wf" || echo differs)"
+
+echo "Testing documented claims — the monorepo root-only limitation"
+
+# Manifest-wide rather than a property of one stack: detection walks the tree
+# and every check reads the root, so a compliant project one directory down is
+# detected and then reported red. TWO stacks reached from two different
+# subtrees, or the claim is python's alone.
+mono="$WORK/mstack-monorepo"
+mkdir -p "$mono/services/api" "$mono/services/ops" "$mono/services/web"
+cp "$ASSETS/python/pyproject.toml" "$mono/services/api/pyproject.toml"
+printf 'def main() -> None:\n    pass\n' >"$mono/services/api/main.py"
+printf '#!/usr/bin/env bash\necho hi\n' >"$mono/services/ops/deploy.sh"
+printf '{"name": "web"}\n' >"$mono/services/web/package.json"
+printf '{"compilerOptions": {"strict": true}}\n' >"$mono/services/web/tsconfig.json"
+claim baseline/SCHEMA.md '**Detection walks the tree; every check reads the root.**' \
+  "bash,python fail fail" \
+  "$(cached_audit "$mono" | jq -r '.stacks | join(",")') $(status_of "$mono" py.pyproject) $(status_of "$mono" bash.lint-script)"
+assert_eq "[README.md] ...and the README says the same thing" "yes" \
+  "$(grep -qF '**Detection walks the tree; every check reads the root.**' "$ROOT/README.md" && echo yes || echo no)"
+# THE OTHER DIRECTION, which the first version of this claim got wrong by
+# assuming: services/web is a complete TypeScript project and is not detected
+# at all, because that detector is root-only like the checks. Both halves in
+# one expectation — absent from the tree-wide list, present when the subtree
+# is audited on its own.
+claim baseline/SCHEMA.md 'And `services/web/` is **not detected at all**.' \
+  "no typescript" \
+  "$(cached_audit "$mono" | jq -r 'if (.stacks | index("typescript")) then "yes" else "no" end') $(cached_audit "$mono/services/web" | jq -r '.stacks | join(",")')"
+# THE WORKAROUND, and the half that makes the limitation a limitation rather
+# than a broken fixture: the subtree audited on its own passes the very rule
+# the root run reports.
+claim baseline/SCHEMA.md '**The workaround is `ccg-audit --repo <dir>`**' \
+  "pass pass" \
+  "$(status_of "$mono/services/api" py.pyproject) $(status_of "$mono/services/web" ts.tsconfig)"
+
+echo "Testing documented claims — SCHEMA.md's four TOML constraints"
+
+# All four measured on whichever yq is on PATH. CI installs the pinned
+# v4.44.3 and a developer machine has something newer, so where the two
+# versions differ the expectation is DERIVED FROM A PROBE of this yq rather
+# than hard-coded — and the probe is itself one of the documented facts.
+mstack_toml="$WORK/mstack.toml"
+printf '# leading comment\n[project]\nname = "example"\n\ndependencies = [\n  "httpx",\n  "rich",\n]\n\n[tool.ruff]\nline-length = 100\n' \
+  >"$mstack_toml"
+toml_rc() {
+  local rc=0
+  yq -r "$1" "$mstack_toml" >/dev/null 2>&1 || rc=$?
+  printf '%s' "$rc"
+}
+# 1. The encoder refuses a non-scalar, so a query must reduce to one. A
+# boolean and a length both do; the sequence itself does not, on both
+# versions.
+claim baseline/SCHEMA.md '**Every `query` on a `.toml` path must therefore reduce to a scalar.**' \
+  "0 0 0 1" \
+  "$(toml_rc '.project.name') $(toml_rc '.project.dependencies | length') $(toml_rc '((.project.name // "") | tostring) != "changeme"') $(toml_rc '.project.dependencies')"
+# 2. yq's `type` is a YAML tag, so the jq idiom is silently false rather than
+# an error — which is the worse of the two failure modes. One expression
+# string, handed to both engines, so the claim cannot be comparing two
+# different questions.
+readonly MSTACK_TYPE_TEST='.project | type == "object"'
+claim baseline/SCHEMA.md '**So any expression more complicated than one field read belongs in `jq` over' \
+  "!!map false true" \
+  "$(yq -r '.project | type' "$mstack_toml" 2>/dev/null) $(yq -r "$MSTACK_TYPE_TEST" "$mstack_toml" 2>/dev/null) $(yq -o=json -I=0 '.' "$mstack_toml" | jq -r "$MSTACK_TYPE_TEST")"
+# 3. merge_asset into a .toml destination. The two versions disagree, so the
+# arm is probed — `yq '.tool.ruff'` (a mapping) is exactly the encoder
+# difference — and BOTH ARMS ARE PINNED: a refusal must leave the file
+# untouched, and a success must have reflowed it in the two documented ways.
+if yq -r '.tool.ruff' "$mstack_toml" >/dev/null 2>&1; then
+  toml_arm=lenient
+else
+  toml_arm=strict
+fi
+mstack_massets="$WORK/mstack-massets/probe"
+mkdir -p "$mstack_massets" "$WORK/mstack-mrepo"
+printf '[tool.mypy]\nstrict = true\n' >"$mstack_massets/frag.toml"
+cp "$mstack_toml" "$WORK/mstack-mrepo/pyproject.toml"
+readonly MSTACK_MERGE_RULE='{"id":"probe.toml-merge","remedy":{"type":"merge_asset","src":"probe/frag.toml","dest":"pyproject.toml","strategy":"deep_merge"}}'
+mstack_merge_rc=0
+(
+  # shellcheck source=bin/lib/remedies.sh
+  source "$SCRIPT_DIR/../bin/lib/remedies.sh"
+  apply_remedy "$MSTACK_MERGE_RULE" "$WORK/mstack-mrepo" "$WORK/mstack-massets" 0 \
+    >/dev/null 2>&1
+) || mstack_merge_rc=$?
+mstack_merged="$(cat "$WORK/mstack-mrepo/pyproject.toml")"
+if [ "$toml_arm" = strict ]; then
+  toml_expect="1 unchanged"
+else
+  toml_expect="0 changed"
+fi
+claim baseline/SCHEMA.md '**3. `merge_asset` cannot write a `.toml` destination on the pinned yq.**' \
+  "$toml_expect" \
+  "$mstack_merge_rc $([ "$mstack_merged" = "$(cat "$mstack_toml")" ] && echo unchanged || echo changed)"
+# The lossy half, only meaningful on the arm that writes. On the strict arm
+# the file is untouched, so the same three readings describe the ORIGINAL —
+# which is why the expectation flips with the arm rather than being skipped.
+if [ "$toml_arm" = strict ]; then
+  reflow_expect="kept kept kept"
+else
+  reflow_expect="kept dropped collapsed"
+fi
+# awk rather than a multi-line grep: `grep -E` does not read `\n` in a
+# pattern as a newline, so the first version of this probe reported "dropped"
+# against a file nothing had touched — a claim measuring a broken measurement.
+# Caught by running the suite under the pinned yq, where the expected arm
+# flips and the bug had nowhere to hide.
+blank_after_name() {
+  awk '/^name = "example"$/ {getline; print (NF == 0 ? "kept" : "dropped"); exit}' "$1"
+}
+claim baseline/SCHEMA.md 'a **blank line** between two keys of one table is dropped;' \
+  "$reflow_expect" \
+  "$(grep -q '^# leading comment' "$WORK/mstack-mrepo/pyproject.toml" && echo kept || echo lost) $(blank_after_name "$WORK/mstack-mrepo/pyproject.toml") $(grep -qF 'dependencies = ["httpx", "rich"]' "$WORK/mstack-mrepo/pyproject.toml" && echo collapsed || echo kept)"
+# ...and the probe itself discriminates, measured on the ORIGINAL file, which
+# by construction still has the blank line. Without this the assertion above
+# is satisfied on the strict arm by a probe that always says "kept".
+assert_eq "[baseline/SCHEMA.md] ...and the blank-line probe reads an untouched file as kept" \
+  "kept" "$(blank_after_name "$mstack_toml")"
+# 4. file_matches has no honest skip for an unparseable target, and a command
+# check does. Both, because the first is only a limitation beside the second.
+mstack_broken="$WORK/mstack-broken"
+mkdir -p "$mstack_broken"
+printf 'def main() -> None:\n    pass\n' >"$mstack_broken/main.py"
+printf '[project\n' >"$mstack_broken/pyproject.toml"
+claim baseline/SCHEMA.md '**4. A `file_matches` against an unparseable TOML file cannot skip honestly.**' \
+  "fail yes fail yes" \
+  "$(status_of "$mstack_broken" py.requires-python) $([[ "$(detail_of "$mstack_broken" py.requires-python)" == *"<query error>"* ]] && echo yes || echo no) $(status_of "$mstack_broken" py.ruff-config) $([[ "$(detail_of "$mstack_broken" py.ruff-config)" == *"cannot be read as TOML"* ]] && echo yes || echo no)"
+
+echo "Testing documented claims — the two placeholder assets task 8 decided"
+
+# ONE: assets/python/pyproject.toml ships a placeholder name, and now a rule
+# says so. All three placeholder rules agree on severity and on having no
+# unattended remedy, which is the coherence argument rather than a preference.
+claim references/python.md '**`py.name-not-placeholder` is `recommended`, and it is the third placeholder' \
+  "recommended recommended recommended manual manual" \
+  "$(severity_of docs.readme-not-placeholder) $(severity_of agent.claude-md-not-placeholder) $(severity_of py.name-not-placeholder) $(id=py.name-not-placeholder yq -r '.rules[] | select(.id == strenv(id)) | .remedy.type' "$BASELINE/stacks/python.yaml") $(id=docs.license yq -r '.rules[] | select(.id == strenv(id)) | .remedy.type' "$BASELINE/core.yaml")"
+# ...and the asset it polices really does still carry the placeholder, or the
+# rule is guarding a value nothing ships.
+assert_eq "[references/python.md] ...and the scaffolded asset still declares it" "changeme" \
+  "$(yq -r '.project.name' "$ASSETS/python/pyproject.toml")"
+
+# TWO: the TypeScript release workflow. No asset, no rule, and the design spec
+# says so rather than the reference page promising a later resolution.
+claim references/typescript.md '**The design spec now records this as a deliberate deviation**' \
+  "no  " \
+  "$(find "$ASSETS/typescript" -name 'release*' | grep -q . && echo yes || echo no) $(yq -r '[.rules[] | select((.remedy.dest // "") | test("release")) | .id] | join(" ")' "$BASELINE/stacks/typescript.yaml") $(yq -r '[.rules[] | select((.check.path // "") | test("release")) | .id] | join(" ")' "$BASELINE/stacks/typescript.yaml")"
+claim docs/superpowers/specs/2026-07-31-ccg-plugin-design.md '| TypeScript `release.yml` with npm provenance | **no asset and no rule** |' \
+  "node-ci.yml python-ci.yml" \
+  "$(yq -r '.rules[] | select(.id == "ts.ci-runs-tests") | .remedy.dest' "$BASELINE/stacks/typescript.yaml" | sed 's|.*/||') $(yq -r '.rules[] | select(.id == "py.ci-runs-tests") | .remedy.dest' "$BASELINE/stacks/python.yaml" | sed 's|.*/||')"
+
 echo "Testing documented claims — the registry itself"
 
 # Everything above prevents a KNOWN claim from going stale. Nothing above
@@ -3067,7 +3333,7 @@ assert_eq "every guardable document has at least one registered claim" "" \
 # edit with a number attached, which a reviewer sees. Bump it when you add a
 # claim; if you are bumping it downward, say in the commit message why the
 # claim stopped being measurable.
-readonly REGISTERED_CLAIMS=168
+readonly REGISTERED_CLAIMS=187
 assert_eq "this file registers $REGISTERED_CLAIMS documented claims (bump this when you add one)" \
   "$REGISTERED_CLAIMS" "$(grep -cE "$CLAIM_RE" "$SELF")"
 

@@ -507,9 +507,10 @@ remedy: {type: manual, text: "Add a LICENSE file. MIT unless the contract says o
 
 ## Authoring notes
 
-Three constraints that are not visible in the tables above, each one learned
-by writing `baseline/core.yaml` and each one capable of producing a rule that
-scores green while asserting nothing.
+Four sets of constraints that are not visible in the tables above. The first
+three were learned by writing `baseline/core.yaml` and each one is capable of
+producing a rule that scores green while asserting nothing; the fourth was
+learned by writing `baseline/stacks/python.yaml` and is about TOML.
 
 ### Negative assertions on plain text need a `command` check
 
@@ -625,6 +626,143 @@ worth knowing before writing one:
 - `expect` defaults to `""`, and `validate_rules` does not require it here
   the way it does for a `file_matches` `query`. Omitting it produces a rule
   that passes only when the field is empty. Write it on every rule.
+
+### TOML targets: four constraints, all measured on both yq versions
+
+`file_matches` picks its engine from the destination suffix — `jq` for
+`*.json`, `yq` for everything else — so a rule aimed at `pyproject.toml` is a
+`yq` rule. **yq reads TOML completely**: nested tables, arrays of tables,
+dotted and hyphenated keys, inline tables, multi-line strings, offset
+date-times and hex integers all decode, and `yq -o=json` round-trips the
+document. Four things about *writing* and *evaluating* do not follow from
+that, and each has produced or would produce a rule that fails on a correct
+repository.
+
+Every row below is measured against **both** yq builds this project cares
+about: `v4.44.3`, the version `.github/workflows/ci.yml` pins and installs,
+and `v4.53.3`, a current release. Where they differ, the manifests are
+written to the intersection — a rule that works on the author's laptop and
+fails in CI is worse than no rule.
+
+**1. The encoder, not the parser, is the constraint.** yq picks its *output*
+format from the filename too, so a `.toml` path is re-encoded as TOML, and
+that encoder refuses non-scalar output:
+
+| `query` | v4.44.3 (CI's) | v4.53.3 |
+|---|---|---|
+| `.project.name` | `example` | `example` |
+| `.project.dependencies \| length` | `2` | `2` |
+| `.project.dependencies` (a sequence) | **exit 1** — `only scalars … are supported for TOML output` | **exit 1** — `TOML encoder expects a mapping at the root level` |
+| `.tool.ruff` (a mapping) | **exit 1** — scalars only | encodes as TOML |
+
+`_ccg_check_file_matches` turns a non-zero query into `<query error>`, which
+is a **fail**. So `query: .project.dependencies` **fails closed on a
+repository whose `pyproject.toml` is perfectly correct** — the same shape as
+an unquoted `expect: false`, reached from a different direction.
+
+**Every `query` on a `.toml` path must therefore reduce to a scalar.** A
+boolean counts, which is what makes the useful shape legal:
+
+```yaml
+check:
+  type: file_matches
+  path: pyproject.toml
+  query: '((.project.name // "") | tostring) != "changeme"'
+  expect: "true"
+```
+
+**2. yq's `type` is not jq's.** `yq '.x | type'` yields a **YAML tag** —
+`!!str`, `!!map`, `!!null` — so the `if type == "object"` idiom that
+`baseline/stacks/typescript.yaml` uses over `jq` evaluates to `false` for
+every value in yq, silently, and the rule then asserts nothing. `paths` and
+`index()` do not exist in yq at all.
+
+**So any expression more complicated than one field read belongs in `jq` over
+`yq -o=json`, inside a `command` check.** That is a deliberate departure from
+"reach for a `query` before writing shell" above, and it applies to TOML
+targets specifically, on measurement rather than taste. Eight of
+`baseline/stacks/python.yaml`'s twelve rules are `command` for this reason;
+its three `query` rules are the exceptions, and each is a single scalar or a
+YAML target.
+
+**3. `merge_asset` cannot write a `.toml` destination on the pinned yq.** The
+remedy engine chooses by suffix too. Measured by running `apply_remedy` with a
+two-line `[tool.mypy]` fragment against a real `pyproject.toml`:
+
+| | v4.44.3 (CI's) | v4.53.3 |
+|---|---|---|
+| exit | **1** | 0 |
+| target | **byte-for-byte unchanged** | rewritten |
+| diagnostic | `only scalars … are supported for TOML output`, then `ccg: deep_merge failed: could not parse pyproject.toml or …frag.toml as YAML` | `merged … (deep_merge)` |
+
+Two things follow. **No rule may merge into a `.toml` destination** — on CI's
+yq it fails outright, so the remedy is a remedy that does not work. And the
+refusal's second line **blames the wrong file**: it says the documents could
+not be parsed as YAML when the parse succeeded and the *encode* failed, so an
+author who hits this will go looking at their fragment's syntax. Nothing in
+`assets/` merges into TOML, and `references/python.md` records the reasoning
+where a Python author will find it.
+
+A yq bump does not make this safe, it makes it **silently possible** — and
+lossy in *formatting*, though not in content. On v4.53.3 the same merge
+lands, the file's leading comment survives, and:
+
+- a **blank line** between two keys of one table is dropped;
+- a **multi-line array** (`dependencies = [\n  "httpx",\n  "rich",\n]`) is
+  collapsed onto one line.
+
+That is a diff nobody asked for on a file the repository's owner formats by
+hand, which is a second reason not to reach for it if the pin ever moves.
+
+**4. A `file_matches` against an unparseable TOML file cannot skip honestly.**
+`file_matches` has no skip branch: a `pyproject.toml` truncated to `[project`
+reports `fail` with detail `… is <query error>, want true`, naming neither the
+file's problem nor a fix. A `command` check can do better, and
+`baseline/stacks/python.yaml` does — it carries a shared five-line reader,
+duplicated verbatim into every `command` check that needs the document, which
+distinguishes *absent* (keep looking at `ruff.toml`, `mypy.ini`, `tox.ini`)
+from *present and unparseable* (a hard fail that says exactly that).
+
+## One thing every check has in common: they are all rooted at the repo root
+
+**Detection walks the tree; every check reads the root.** `detect_stacks`
+finds a stack from a file anywhere under the repository — one `*.py` under
+`services/api/` makes the whole repository a Python repository — while
+`file_exists`, `file_matches`, and every `command` check's working directory
+are the repository root and nothing else.
+
+For a monorepo the two do not meet, and they miss in **both** directions. A
+repository laid out as
+
+```
+services/api/     pyproject.toml, ruff config, tests — fully compliant
+services/ops/     deploy.sh and its linter — fully compliant
+services/web/     package.json, tsconfig.json — fully compliant
+```
+
+detects as `python` and `bash` — from files three directories down — and then
+**fails almost every rule in both stacks**, because there is no
+`pyproject.toml` and no `scripts/ci/lint-bash.sh` at the root. The findings
+are not wrong about the root; they are answering a question nobody asked.
+
+And `services/web/` is **not detected at all**. The `typescript` detector is
+`[ -f "$repo/package.json" ]` — root-only, like the checks — so the one stack
+whose marker is a single well-known filename is invisible in a monorepo
+rather than misreported. Two of the four detectors work this way: `python`
+also accepts a root `pyproject.toml`, but falls back to *any* `*.py` in the
+tree, which is what makes `services/api/` visible above.
+
+This is **manifest-wide, not a property of any one stack**, and it is not
+fixed. Fixing it means a per-subtree notion of "the repository", which is
+engine-shaped work: detection, `applies_when`, every check's working
+directory, and the report's shape would all have to learn about it.
+
+**The workaround is `ccg-audit --repo <dir>`**, one invocation per project
+directory, each scoring the subtree as its own repository. It is exact rather
+than approximate — `services/api/` really is a Python project — at the cost of
+one run per directory, and the core `docs`/`agent`/`github` rules then report
+against the subtree rather than the repository, which is usually wrong for
+them. Audit the root once for those and each project directory for its stack.
 
 ## JSON contract
 

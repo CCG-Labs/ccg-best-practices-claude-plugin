@@ -190,6 +190,25 @@ Core assets applied to every repo: `.gitignore`, `.editorconfig`,
 Bash and CloudFormation are ports of tested content. TypeScript and Python
 assets are the substantive new work.
 
+### Deviations from the table above, recorded
+
+All four stacks have shipped. The table is the *original design*; where it and
+the manifests disagree, the manifests win — the same precedence
+`baseline/SCHEMA.md` declares for itself. Four differences are deliberate and
+are recorded here rather than left for a reader to discover:
+
+| The table says | What shipped | Why |
+|---|---|---|
+| TypeScript `release.yml` with npm provenance | **no asset and no rule** | Whether a repository publishes to npm at all is not decidable from its files — a public, non-`private` package published by hand is ordinary — and an asset no remedy writes is an asset nothing keeps honest. `ts.publish-provenance` states what a publishing repository needs; `references/typescript.md` states the rest. |
+| TypeScript `ci.yml` | `.github/workflows/node-ci.yml` | `copy_asset` never overwrites, so scaffolding onto the commonest filename in the ecosystem yields `skip ci.yml (already exists)` and a rule that stays red with no indication why. |
+| Python `ci.yml` | `.github/workflows/python-ci.yml` | Same reason, and `baseline.yml` belongs to the core baseline. |
+| Bash detection "excluding `node_modules/`, `vendor/`" | six pruned directories plus a repo-root `.ccgignore` | `dist`, `build`, `.venv` and `.git` are vendored or generated everywhere they appear too, and fixture data under `tests/` is indistinguishable from production source without the repository saying so. |
+
+Two further judgement calls narrow or widen a rule relative to the plan that
+specified it — `py.no-setup-py` (narrowed, because `ext_modules` is
+setuptools' only interface for a C extension) and `py.lockfile` (widened from
+`uv.lock` to any lockfile) — and both are argued in `references/python.md`.
+
 ## Testing and dogfooding
 
 `bin/ccg-audit` is covered by `tests/*.test.sh` — plain bash, matching the

@@ -63,11 +63,30 @@ _ccg_has_files() {
   fi
 }
 
+# True when a repo-relative path is named verbatim in the repo's .ccgignore.
+# `_ccg_find` prunes with `-path "$repo/$entry"`, which matches that exact
+# path and — because it is a -prune — everything under it, so exact equality
+# is the same test the find path applies.
+_ccg_path_ignored() {
+  local repo="$1" rel="$2" entry
+  while IFS= read -r entry; do
+    [ "$entry" = "$rel" ] && return 0
+  done < <(_ccg_ignore_paths "$repo")
+  return 1
+}
+
 _ccg_is_cloudformation() {
-  local repo="$1" file
-  if [ -d "$repo/cloudformation" ] || [ -d "$repo/infrastructure" ]; then
-    return 0
-  fi
+  local repo="$1" file dir
+  # The directory test used to run before .ccgignore was consulted, so a repo
+  # that named `cloudformation` in its .ccgignore was still reported as a
+  # CloudFormation repo — the one detection path the file could not suppress,
+  # against a documented promise that it suppresses all of them. The template
+  # scan below always honoured it, because it goes through _ccg_find.
+  for dir in cloudformation infrastructure; do
+    if [ -d "$repo/$dir" ] && ! _ccg_path_ignored "$repo" "$dir"; then
+      return 0
+    fi
+  done
   while IFS= read -r file; do
     if grep -qE '^[[:space:]]*AWSTemplateFormatVersion' "$file"; then
       return 0

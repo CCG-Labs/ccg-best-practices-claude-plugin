@@ -476,11 +476,14 @@ happens in CI. No workflow is shipped for it, and no rule asserts one:
   package published by hand from a maintainer's laptop is an ordinary thing;
 - an asset no remedy writes is an asset nothing keeps honest.
 
-**This leaves the design spec's stack table inaccurate**, deliberately rather
-than by omission: `docs/superpowers/specs/2026-07-31-ccg-plugin-design.md`
-names `release.yml` for this stack and nothing owns it. That is handed to task
-8 to resolve one way or the other — either a rule owns the file, or the spec
-records this as a deliberate deviation.
+**The design spec now records this as a deliberate deviation**, which is how
+task 8 resolved it: no rule owns `release.yml`, and
+`docs/superpowers/specs/2026-07-31-ccg-plugin-design.md` carries a
+*Deviations from the table above* section saying so, alongside the three other
+places the shipped stacks differ from the original table. The alternative —
+inventing a rule so the table could stay unamended — is the shape this plan
+has rejected everywhere else: a rule exists because a repository is worse
+without it, not because a table has a row.
 
 What a repository that does publish needs is short enough to state here. The
 publishing workflow must declare `id-token: write` (OIDC, which is what

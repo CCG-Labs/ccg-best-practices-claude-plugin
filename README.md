@@ -77,12 +77,26 @@ all things a machine cannot decide — choosing a license, describing the
 project, naming the repo in the security policy, and writing the project
 context into `CLAUDE.md`.
 
-Stack-specific rules live in `baseline/stacks/<stack>.yaml`, loaded only when
-`detect_stacks` finds that stack: [`bash`](references/bash.md),
-[`cloudformation`](references/cloudformation.md),
-[`typescript`](references/typescript.md) and
-[`python`](references/python.md). Each ships its own assets, its own CI
-workflow, and its own reference page.
+## What each stack adds
+
+Stack rules live in `baseline/stacks/<stack>.yaml` and are loaded **only when
+`detect_stacks` finds that stack**, so a Python repository is never asked for
+a `tsconfig.json`. All four stacks have shipped.
+
+| Stack | Detected by | Rules | What it enforces |
+|---|---|---|---|
+| [`bash`](references/bash.md) | any `*.sh` | 7 — 4 `required` | The scaffolded `scripts/ci/lint-bash.sh` (shfmt, ShellCheck, semgrep, gitleaks) and its `.semgrep.yml`, a workflow that runs it, a `repo: local` pre-commit hook, an `[*.sh]` section in `.editorconfig`, and the linter's own self-test. |
+| [`cloudformation`](references/cloudformation.md) | `AWSTemplateFormatVersion`, or a `cloudformation/` or `infrastructure/` directory | 6 — 4 `required` | The scaffolded `scripts/ci/lint-cfn.sh` (cfn-lint and cfn_nag) and its `.cfnlintrc`, a workflow that runs it, a `repo: local` pre-commit hook, and justified cfn_nag suppressions. |
+| [`typescript`](references/typescript.md) | a root `package.json` | 16 — 5 `required` | `tsconfig.json` with `strict`, an ESLint flat config, Prettier, vitest, and — gated on the package not being `private` — the publishing rules: `exports`, `./package.json` in the exports map, `publishConfig` access and provenance, a `files` allowlist, no install scripts, and a `repository.url` that matches `origin`. |
+| [`python`](references/python.md) | a root `pyproject.toml`, or any `*.py` | 13 — 4 `required` | A uv-shaped `pyproject.toml`, ruff for lint and format, mypy in `strict`, pytest, `requires-python`, a committed lockfile, no metadata-carrying `setup.py`, and the hosted ruff pre-commit hook. |
+
+Each stack ships its own assets, its own CI workflow, and its own reference
+page. Two of them are **composition points into files core already wrote**:
+`bash`, `cloudformation` and `python` merge hooks into
+`.pre-commit-config.yaml`, and `typescript` and `python` merge an ecosystem
+into `.github/dependabot.yml`. Both merges are `append_unique`, so a repo
+that already has the entry is merged into rather than duplicated, and a
+polyglot repository gets all of them in one file.
 
 "CI runs the tests" is **not** `required` in either stack that has such a
 rule, and that is a correction rather than an omission: recognising a test
@@ -91,7 +105,35 @@ invocation on a shell command line is the same undecidable judgement
 `pytest`, `tox`, `nox`, `make test`, `hatch run`, `pdm run`, `poetry run` and
 `uv run`. `ts.ci-runs-tests` and `py.ci-runs-tests` are both `recommended`;
 the decidable half — that a workflow triggered by both events exists at all —
-is `quality.ci-workflow`, above, and that is `required`.
+is `quality.ci-workflow`, above, and that is `required`. **Severity follows
+decidability** throughout: two rules were split rather than softened for it
+(`quality.ci-workflow` / `quality.ci-runs-precommit`, and `ts.strict` /
+`ts.strict-explicit`).
+
+### Scaffolding a stack, and the one rule it cannot reach
+
+**`ccg-apply` converges in two passes, not one**, for every stack and for a
+polyglot repository. The second pass exists because the first one changes
+what the audit can see: core writes the `.editorconfig` that
+`bash.editorconfig-sh` needs before it will do anything but skip, core writes
+the `.github/dependabot.yml` that `ts.dependabot` and `py.dependabot` merge
+into, and the CloudFormation remedy writes a `*.sh`, which makes the
+repository a Bash repository and loads a whole second manifest. Run it twice.
+
+**`ccg-apply` now says so itself.** A pass that actually applied a remedy
+prints `run ccg-apply again — every stack converges in two passes` before the
+re-audit; a pass with nothing left to apply prints nothing. Until this note
+existed the two-pass rule was discoverable only by re-auditing and noticing
+that the answer had moved.
+
+After those two passes, **`bash`, `cloudformation` and `python` reach zero
+`required` failures**, and so does a polyglot repository combining them.
+TypeScript does not: `ts.test-runner` is `required`, its remedy is `manual`,
+and no asset can satisfy it. That is deliberate — the remedy would be to write
+`vitest` into `devDependencies`, which desynchronises `package-lock.json` and
+breaks the `npm ci` in the workflow the same scaffold just installed — but it
+does mean **a scaffolded TypeScript repository rests at one required
+finding**, with `remedy_available: false` and a detail saying what is missing.
 
 ## Writing rules
 
@@ -102,6 +144,56 @@ with its required and optional fields, the `applies_when` keys, the
 the engine parses, and the `merge_asset` strategies. `validate_rules`
 enforces it, so a rule that violates it fails the audit outright rather than
 scoring green.
+
+Four things the stack manifests taught, each written up where the next author
+will hit it:
+
+- **Prefer a structured query to a text match.** Every rule in this repository
+  that reads YAML, JSON or TOML through `query`/`expect` was right the first
+  time; the one that matches a free-form shell command line
+  (`quality.ci-runs-precommit`) took six rounds and is `recommended` because
+  of it. SCHEMA.md's *Negative assertions on plain text need a `command`
+  check* section is the rule of thumb.
+- **TOML is not YAML-with-a-different-suffix.** yq reads it completely and
+  then refuses to *write* anything but a scalar, its `type` returns YAML tags
+  rather than jq type names, and `merge_asset` cannot write a `.toml`
+  destination at all on the pinned yq. All four constraints are measured on
+  both yq versions in SCHEMA.md's *TOML targets* section, which is why eight
+  of Python's thirteen rules are `command` checks running `jq` over
+  `yq -o=json`.
+- **A stack's composition points belong to a rule.** `ccg-apply` applies the
+  remedies of *failing rules*, so a fragment in `assets/` that no rule owns is
+  never written and nothing keeps it honest.
+- **Categories.** Core spreads across `docs`, `quality`, `agent` and `github`;
+  every stack rule so far is `quality`, because a stack rule is a quality gate
+  on the code. There is nothing stopping a stack rule using another category —
+  just no case for one yet.
+
+## Known limitations
+
+Two, both engine-shaped, both recorded rather than worked around:
+
+- **Detection walks the tree; every check reads the root.** A monorepo whose
+  `services/api/` is a fully compliant Python project detects as `python` and
+  then fails almost every Python rule, because there is no `pyproject.toml` at
+  the root. It misses the other way too: a `services/web/package.json` is not
+  detected as TypeScript at all, because that detector is root-only like the
+  checks. The workaround is one `ccg-audit --repo services/api` per project
+  directory, plus one run at the root for the `docs`/`agent`/`github` rules.
+  SCHEMA.md states it in full.
+- **`copy_asset` never overwrites, so asset corrections do not propagate — and
+  `--force` does not change that.** A repository scaffolded before an asset
+  changed keeps its old copy forever. `ccg-apply` only applies the remedies of
+  **failing** rules, and the rule that owns a `copy_asset` typically asks only
+  whether the file *exists*, so it passes and its remedy is never reached;
+  `--force` lifts the never-overwrite guard but is never consulted, because
+  nothing tried to write. Measured against a stale `.github/workflows/
+  baseline.yml`: `quality.ci-workflow` passes, `ccg-apply --force` leaves the
+  file byte-for-byte unchanged. The migration is to **delete the file and
+  re-run `ccg-apply`**, which restores it byte-identical to the asset. This
+  matters most for `assets/core/baseline.yml`, whose `SKIP=` list has grown
+  twice as stacks landed: a repository scaffolded before those corrections
+  runs the old list. See [`references/quality.md`](references/quality.md).
 
 ## Development
 

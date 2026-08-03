@@ -94,6 +94,12 @@ fi
 
 mapfile -t failing < <(jq -r '.results[] | select(.status == "fail") | .id' <<<"$report")
 
+# Whether this pass has any unattended remedy to run at all. Read from the
+# report already in hand, so it costs nothing, and used only to decide
+# whether the "run it again" note below is worth printing.
+applied_something="$(jq '[.results[] | select(.status == "fail" and .remedy_available)] | length' \
+  <<<"$report")"
+
 if [ "${#failing[@]}" -eq 0 ]; then
   echo "Nothing to fix — no failing rules."
 else
@@ -109,6 +115,24 @@ fi
 
 if [ "$dry_run" = "1" ]; then
   exit 0
+fi
+
+# ONE APPLY IS NOT THE FIXED POINT, and until this note existed an operator
+# had no way to learn that from the tool — only by re-auditing and noticing
+# that the answer had moved. Two things make a second pass necessary and
+# neither is visible in the report above: several rules are gated on a file
+# an earlier remedy in this very pass created (.editorconfig, and
+# .github/dependabot.yml for both stacks that merge into it), and the
+# CloudFormation remedy writes a *.sh, which makes the repository a Bash
+# repository and loads a whole manifest that was not even evaluated. Every
+# stack measured in tests/baseline-integration.test.sh converges in two.
+#
+# Printed only when this pass actually had a remedy to run, so a converged
+# repository does not get told to run again forever.
+if [ "$applied_something" -gt 0 ]; then
+  echo ""
+  echo "Remedies were applied. Some rules only become applicable once an earlier"
+  echo "remedy has run, so run ccg-apply again — every stack converges in two passes."
 fi
 
 echo ""
