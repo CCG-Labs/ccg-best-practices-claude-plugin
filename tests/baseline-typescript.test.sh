@@ -45,10 +45,10 @@ trap 'rm -rf "$WORK"' EXIT # nosemgrep: rm-rf-unguarded-variable -- the path is 
 cache_init "$WORK/audit-cache"
 
 readonly TS_RULE_IDS=(
-  ts.tsconfig ts.strict ts.declaration-map ts.eslint-config ts.prettier
-  ts.test-runner ts.ci-runs-tests ts.exports-field ts.exports-package-json
-  ts.publish-access ts.publish-provenance ts.repository-url
-  ts.files-allowlist ts.no-install-scripts ts.dependabot
+  ts.tsconfig ts.strict ts.strict-explicit ts.declaration-map ts.eslint-config
+  ts.prettier ts.test-runner ts.ci-runs-tests ts.exports-field
+  ts.exports-package-json ts.publish-access ts.publish-provenance
+  ts.repository-url ts.files-allowlist ts.no-install-scripts ts.dependabot
 )
 
 # ts_repo <name> [package.json body] → the repo dir. A repo detect_stacks
@@ -108,6 +108,7 @@ bare_expect ts.no-install-scripts pass
 # reports each absence — ts.tsconfig for the first two, core's
 # quality.dependabot for the third.
 bare_expect ts.strict skip
+bare_expect ts.strict-explicit skip
 bare_expect ts.declaration-map skip
 bare_expect ts.dependabot skip
 bare_expect ts.repository-url skip
@@ -132,11 +133,20 @@ echo "Testing typescript stack — severities follow decidability"
 severity_of() {
   id="$1" yq -r '.rules[] | select(.id == strenv(id)) | .severity' "$MANIFEST"
 }
-assert_eq "the six decidable-and-non-negotiable rules are required" \
-  "required required required required required required" \
-  "$(severity_of ts.tsconfig) $(severity_of ts.strict) $(severity_of ts.eslint-config) $(severity_of ts.test-runner) $(severity_of ts.ci-runs-tests) $(severity_of ts.exports-package-json)"
-assert_eq "...and nothing else in the stack is" "9" \
+assert_eq "the five decidable-and-non-negotiable rules are required" \
+  "required required required required required" \
+  "$(severity_of ts.tsconfig) $(severity_of ts.strict) $(severity_of ts.eslint-config) $(severity_of ts.test-runner) $(severity_of ts.exports-package-json)"
+assert_eq "...and nothing else in the stack is" "11" \
   "$(yq -r '[.rules[] | select(.severity == "recommended")] | length' "$MANIFEST")"
+# The two that a first draft had at `required`. Both are judgements rather
+# than readings, and core already demoted its own copy of the second one, so
+# the pair is asserted by name: a later edit promoting either has to argue
+# with this line first.
+assert_eq "the two judgement rules are recommended, not required" "recommended recommended" \
+  "$(severity_of ts.strict-explicit) $(severity_of ts.ci-runs-tests)"
+assert_eq "...and core's quality.ci-runs-precommit still is too, which is the precedent" \
+  "recommended required" \
+  "$(id=quality.ci-runs-precommit yq -r '.rules[] | select(.id == strenv(id)) | .severity' "$BASELINE/core.yaml") $(id=quality.ci-workflow yq -r '.rules[] | select(.id == strenv(id)) | .severity' "$BASELINE/core.yaml")"
 
 echo "Testing typescript stack — ts.strict reads JSONC, which jq alone cannot"
 
@@ -169,10 +179,10 @@ tsconfig_repo() {
 }
 tsc_plain="$(tsconfig_repo plain '{"compilerOptions": {"strict": true, "declarationMap": true}}')"
 tsc_jsonc="$(tsconfig_repo jsonc "$JSONC_TSCONFIG")"
-assert_eq "ts.strict and ts.declaration-map pass on plain JSON" "pass pass" \
-  "$(cached_status "$tsc_plain" ts.strict) $(cached_status "$tsc_plain" ts.declaration-map)"
-assert_eq "...and on the JSONC file jq and yq both refused" "pass pass" \
-  "$(cached_status "$tsc_jsonc" ts.strict) $(cached_status "$tsc_jsonc" ts.declaration-map)"
+assert_eq "all three tsconfig rules pass on plain JSON" "pass pass pass" \
+  "$(cached_status "$tsc_plain" ts.strict) $(cached_status "$tsc_plain" ts.strict-explicit) $(cached_status "$tsc_plain" ts.declaration-map)"
+assert_eq "...and on the JSONC file jq and yq both refused" "pass pass pass" \
+  "$(cached_status "$tsc_jsonc" ts.strict) $(cached_status "$tsc_jsonc" ts.strict-explicit) $(cached_status "$tsc_jsonc" ts.declaration-map)"
 
 # THE COMMENT STRIPPER IS A CHARACTER SCANNER, NOT A REGEX, and this is the
 # fixture that says so. `s|//.*||` on the second line would truncate the URL,
@@ -187,8 +197,8 @@ tsc_slashes="$(tsconfig_repo slashes '{
   "notacomment": "/* still a string */",
   "escaped": "a\" // still a string"
 }')"
-assert_eq "the stripper leaves // and /* inside strings alone" "pass pass" \
-  "$(cached_status "$tsc_slashes" ts.strict) $(cached_status "$tsc_slashes" ts.declaration-map)"
+assert_eq "the stripper leaves // and /* inside strings alone" "pass pass pass" \
+  "$(cached_status "$tsc_slashes" ts.strict) $(cached_status "$tsc_slashes" ts.strict-explicit) $(cached_status "$tsc_slashes" ts.declaration-map)"
 
 tsc_false="$(tsconfig_repo false '{"compilerOptions": {"strict": false}}')"
 tsc_absent="$(tsconfig_repo absent '{"compilerOptions": {"target": "es2022"}}')"
@@ -201,7 +211,7 @@ assert_eq "ts.strict fails on false, on absent, and on an unreadable file" "fail
 assert_contains "...and says which, for an explicit false" \
   "$(cached_detail "$tsc_false" ts.strict)" "sets compilerOptions.strict to false"
 assert_contains "...for an absent key" \
-  "$(cached_detail "$tsc_absent" ts.strict)" "does not set compilerOptions.strict, so TypeScript"
+  "$(cached_detail "$tsc_absent" ts.strict)" "does not set compilerOptions.strict and extends nothing"
 assert_contains "...and for a file it could not read at all" \
   "$(cached_detail "$tsc_broken" ts.strict)" "cannot be read as JSON or as JSONC"
 # jq's `//` discards `false` as readily as `null`, so a reader written
@@ -213,11 +223,44 @@ tsc_dmap_false="$(tsconfig_repo dmapfalse '{"compilerOptions": {"declarationMap"
 assert_contains "ts.declaration-map tells an explicit false from an absent key" \
   "$(cached_detail "$tsc_dmap_false" ts.declaration-map)" \
   "sets compilerOptions.declarationMap to false"
-# The documented residual, asserted in the fail direction it actually has.
-assert_eq "ts.strict fails on a tsconfig that inherits strict by extends" "fail" \
+echo "Testing typescript stack — the ts.strict / ts.strict-explicit split"
+
+# THE SPLIT. ts.strict is `required` and must not redden a repository whose
+# base config may well turn strict on; ts.strict-explicit is `recommended`
+# and is the rule that says the file does not declare it itself. Both
+# directions on one fixture, because either half alone is satisfied by a rule
+# that never reaches a verdict.
+assert_eq "ts.strict passes a tsconfig that defers to an extends" "pass" \
   "$(cached_status "$tsc_extends" ts.strict)"
-assert_contains "...naming the base it deliberately does not read" \
-  "$(cached_detail "$tsc_extends" ts.strict)" "it extends \"@tsconfig/strictest/tsconfig.json\""
+assert_eq "...and ts.strict-explicit is the rule that reports it" "fail" \
+  "$(cached_status "$tsc_extends" ts.strict-explicit)"
+assert_contains "...naming the base neither rule reads" \
+  "$(cached_detail "$tsc_extends" ts.strict-explicit)" "it extends \"@tsconfig/strictest/tsconfig.json\""
+# The pass has no detail worth reading — `command succeeded` — which is
+# exactly why the second rule exists rather than a softer message on the
+# first. Asserted, because it is the whole argument for the split.
+assert_eq "...and ts.strict's pass says nothing an operator could act on" "command succeeded" \
+  "$(cached_detail "$tsc_extends" ts.strict)"
+# An array-valued extends (TypeScript 5.0) is the same case and must not
+# fall through the string branch into a required failure.
+tsc_extends_array="$(tsconfig_repo extendsarray '{"extends": ["./base.json", "@tsconfig/node20/tsconfig.json"]}')"
+assert_eq "an array extends is treated the same way by both rules" "pass fail" \
+  "$(cached_status "$tsc_extends_array" ts.strict) $(cached_status "$tsc_extends_array" ts.strict-explicit)"
+# `strict: false` UNDER an extends is still decidably off — the local file
+# overrides the base — so the required rule must keep failing there. Without
+# this, "pass when extends is present" is one edit away from a required rule
+# that cannot fail at all.
+tsc_extends_false="$(tsconfig_repo extendsfalse '{"extends": "./base.json", "compilerOptions": {"strict": false}}')"
+assert_eq "an explicit false under an extends still fails the required rule" "fail fail" \
+  "$(cached_status "$tsc_extends_false" ts.strict) $(cached_status "$tsc_extends_false" ts.strict-explicit)"
+# The two rules overlap deliberately on the shapes that are both decidably
+# off and undeclared; asserted so the overlap is a choice rather than a
+# surprise in a report.
+assert_eq "the two rules overlap on an explicit false and an unreadable file" \
+  "fail fail fail fail" \
+  "$(cached_status "$tsc_false" ts.strict) $(cached_status "$tsc_false" ts.strict-explicit) $(cached_status "$tsc_broken" ts.strict) $(cached_status "$tsc_broken" ts.strict-explicit)"
+assert_eq "...and both fail an absent strict with no extends at all" "fail fail" \
+  "$(cached_status "$tsc_absent" ts.strict) $(cached_status "$tsc_absent" ts.strict-explicit)"
 
 # declarationMap is read independently of strict. Without this, both rules
 # could be reading the same key and the compliant fixture would never notice.
@@ -341,6 +384,43 @@ assert_eq "ts.ci-runs-tests rejects a workflow triggered by push only" "fail" \
 assert_eq "ts.ci-runs-tests rejects a script whose name merely starts with test" "fail" \
   "$(cached_status "$ci_testbuild" ts.ci-runs-tests)"
 
+# THE FALSE-FAIL POPULATION, measured rather than described. Every shape
+# below genuinely runs this repository's tests and is reported red, which is
+# why the rule is `recommended` and not `required`. Asserting today's verdict
+# is what makes narrowing the population later a visible change rather than a
+# silent one; a rule that quietly started passing `make test` would otherwise
+# move through this suite without a single assertion noticing.
+ci_reusable="$(ts_repo ci-reusable)"
+mkdir -p "$ci_reusable/.github/workflows"
+printf 'name: CI\non:\n  push:\n  pull_request:\npermissions:\n  contents: read\njobs:\n  call:\n    uses: ./.github/workflows/reusable.yml\n' \
+  >"$ci_reusable/.github/workflows/ci.yml"
+printf 'name: R\non:\n  workflow_call:\npermissions:\n  contents: read\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm test\n' \
+  >"$ci_reusable/.github/workflows/reusable.yml"
+ci_make="$(ci_repo make "$BOTH_TRIGGERS" '- run: make test')"
+ci_turbo="$(ci_repo turbo "$BOTH_TRIGGERS" '- run: npx turbo run test')"
+ci_nx="$(ci_repo nx "$BOTH_TRIGGERS" '- run: npx nx run-many -t test')"
+ci_recursive="$(ci_repo recursive "$BOTH_TRIGGERS" '- run: pnpm -r test')"
+ci_workspaces="$(ci_repo workspaces "$BOTH_TRIGGERS" '- run: yarn workspaces foreach run test')"
+ci_envprefix="$(ci_repo envprefix "$BOTH_TRIGGERS" '- run: CI=1 npm test')"
+for pair in "reusable-caller:$ci_reusable" "make:$ci_make" "turbo:$ci_turbo" \
+  "nx:$ci_nx" "pnpm-recursive:$ci_recursive" "yarn-workspaces:$ci_workspaces" \
+  "env-prefix:$ci_envprefix"; do
+  assert_eq "ts.ci-runs-tests does not recognise the ${pair%%:*} spelling (documented)" "fail" \
+    "$(cached_status "${pair#*:}" ts.ci-runs-tests)"
+done
+
+# ...and the one documented FALSE PASS, in the other direction: a `run:`
+# heredoc body is data, not commands, but every line of it looks like command
+# position to a line-oriented matcher. bash.ci-job and cfn.ci-job have the
+# same hole; asserting it here keeps it a known residual rather than a
+# discovery.
+ci_heredoc="$(ci_repo heredoc "$BOTH_TRIGGERS" '- run: |' \
+  "    cat <<'EOF' >notes.txt" '    npm test' '    EOF')"
+assert_eq "a heredoc body counts as command position, and passes (documented)" "pass" \
+  "$(cached_status "$ci_heredoc" ts.ci-runs-tests)"
+assert_eq "...and the heredoc control is valid YAML" "ok" \
+  "$(yq -o=json '.' "$ci_heredoc/.github/workflows/ci.yml" >/dev/null 2>&1 && echo ok || echo unparseable)"
+
 ci_split="$(ts_repo ci-split)"
 mkdir -p "$ci_split/.github/workflows"
 printf 'name: T\non:\n  push:\n  pull_request:\npermissions:\n  contents: read\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n' \
@@ -379,6 +459,20 @@ assert_contains "...by evaluating the query rather than erroring on it" \
 assert_eq "ts.exports-package-json fails on a subpath map and a conditions map without it" \
   "fail fail" \
   "$(cached_status "$ex_object_without" ts.exports-package-json) $(cached_status "$ex_conditions" ts.exports-package-json)"
+# A NULL TARGET IS HOW exports BLOCKS A SUBPATH, so the key being present is
+# not the assertion — the value being non-null is. `has` alone accepted this.
+ex_null="$(ts_repo ex-null '{"name": "x",
+  "exports": {".": "./dist/index.js", "./package.json": null}}')"
+assert_eq "ts.exports-package-json fails on a null ./package.json target" "fail" \
+  "$(cached_status "$ex_null" ts.exports-package-json)"
+# ...and the identity wildcard really does export package.json, so failing it
+# was a false red. Only the identity form: a wildcard pointing into dist maps
+# package.json to dist/package.json and is still the defect.
+ex_wildcard="$(ts_repo ex-wildcard '{"name": "x", "exports": {"./*": "./*"}}')"
+ex_wildcard_dist="$(ts_repo ex-wildcarddist '{"name": "x", "exports": {"./*": "./dist/*"}}')"
+assert_eq "ts.exports-package-json accepts the identity wildcard and only that" "pass fail" \
+  "$(cached_status "$ex_wildcard" ts.exports-package-json) $(cached_status "$ex_wildcard_dist" ts.exports-package-json)"
+
 # ...and it is deliberately NOT gated on private, unlike the other five: the
 # resolver throws inside the repository's own monorepo tooling too.
 ex_private="$(ts_repo ex-private '{"name": "x", "private": true,
@@ -399,6 +493,35 @@ for id in ts.exports-field ts.publish-access ts.publish-provenance \
   assert_eq "...and fails for the same package without private: true" "fail" \
     "$(cached_status "$DATA/ts-bare" "$id")"
 done
+# npm reads `private` with a plain truthiness check, so a string or a number
+# keeps a package off the registry exactly as the boolean does — and a rule
+# spelled `.private == true` would report five findings against a package
+# that cannot be published at all. Both directions: JavaScript's falsy values
+# must NOT open the gate, or "truthiness" degenerates into "the key exists".
+priv_string="$(ts_repo priv-string '{"name": "@ccg-labs/app", "private": "true"}')"
+priv_one="$(ts_repo priv-one '{"name": "@ccg-labs/app", "private": 1}')"
+priv_zero="$(ts_repo priv-zero '{"name": "@ccg-labs/app", "private": 0}')"
+priv_empty="$(ts_repo priv-empty '{"name": "@ccg-labs/app", "private": ""}')"
+priv_false="$(ts_repo priv-false '{"name": "@ccg-labs/app", "private": false}')"
+assert_eq "a truthy private opens the gate whatever its type" "pass pass" \
+  "$(cached_status "$priv_string" ts.exports-field) $(cached_status "$priv_one" ts.exports-field)"
+assert_eq "...and a falsy one does not" "fail fail fail" \
+  "$(cached_status "$priv_zero" ts.exports-field) $(cached_status "$priv_empty" ts.exports-field) $(cached_status "$priv_false" ts.exports-field)"
+# ...measured on ALL FOUR queries, not just one of them. The expression is
+# copied four times and a drift in any copy is otherwise invisible: a rule
+# spelled `(.private != null)` would open the gate for `private: 0` and no
+# assertion aimed at ts.exports-field would notice.
+gate_row() { # <repo> → the four verdicts, in manifest order
+  printf '%s %s %s %s' \
+    "$(cached_status "$1" ts.exports-field)" \
+    "$(cached_status "$1" ts.publish-access)" \
+    "$(cached_status "$1" ts.publish-provenance)" \
+    "$(cached_status "$1" ts.files-allowlist)"
+}
+assert_eq "every copy of the gate opens for a truthy private" "pass pass pass pass" \
+  "$(gate_row "$priv_string")"
+assert_eq "...and every copy stays shut for a falsy one" "fail fail fail fail" \
+  "$(gate_row "$priv_zero")"
 # The bare fixture and the private one differ in exactly that one key, so the
 # eight assertions above cannot be measuring anything else.
 assert_eq "the two fixtures differ only in private and the fields nothing reads" "true" \
@@ -421,6 +544,15 @@ assert_eq "...fails for a scoped one that says nothing" "fail" \
 # private scoped package red.
 assert_eq "...and accepts restricted as readily as public" "pass" \
   "$(cached_status "$pa_set" ts.publish-access)"
+# ...so ccg-apply must not choose for a repository that has never said. The
+# rule that accepts either value cannot have a remedy that writes one of them
+# unattended; ts.publish-provenance, whose value has one correct setting and
+# no bearing on who may install the package, keeps its merge.
+assert_eq "ts.publish-access has no unattended remedy, and provenance does" \
+  "manual merge_asset" \
+  "$(id=ts.publish-access yq -r '.rules[] | select(.id == strenv(id)) | .remedy.type' "$MANIFEST") $(id=ts.publish-provenance yq -r '.rules[] | select(.id == strenv(id)) | .remedy.type' "$MANIFEST")"
+assert_eq "...and no asset exists that would let it write one" "no" \
+  "$([ -f "$ASSETS/typescript/publish-access-fragment.json" ] && echo yes || echo no)"
 
 pp_true="$(ts_repo pp-true '{"name": "x", "publishConfig": {"provenance": true}}')"
 pp_string="$(ts_repo pp-string '{"name": "x", "publishConfig": {"provenance": "true"}}')"
@@ -487,6 +619,13 @@ assert_contains "a non-github repository url is reported as unrecognisable" \
   "$(cached_detail "$url_gitlab" ts.repository-url)" "which is not a github.com owner/name"
 assert_eq "...and a private package is not asked for one at all" "pass" \
   "$(cached_status "$url_private" ts.repository-url)"
+# ts.repository-url makes the library gate's test in shell rather than in a
+# query, so it gets its own measurement rather than being assumed to agree
+# with the four `file_matches` copies.
+url_priv_string="$(repo_url_repo privstring "$ORIGIN" '{"name": "x", "private": "true"}')"
+url_priv_zero="$(repo_url_repo privzero "$ORIGIN" '{"name": "x", "private": 0}')"
+assert_eq "...and its copy of the truthiness test agrees with the queries" "pass fail" \
+  "$(cached_status "$url_priv_string" ts.repository-url) $(cached_status "$url_priv_zero" ts.repository-url)"
 # The rule takes the slug from the engine rather than from git, which is what
 # makes the skip above honest and what references/github.md requires.
 url_cmd="$(id=ts.repository-url yq -r '.rules[] | select(.id == strenv(id)) | .check.cmd' \
@@ -591,10 +730,18 @@ applied="$WORK/applied"
 cp -r "$DATA/ts-bare" "$applied"
 "$APPLY" --repo "$applied" --baseline "$BASELINE" --assets "$ASSETS" --offline >/dev/null || true
 cache_reset
-for id in ts.tsconfig ts.strict ts.declaration-map ts.eslint-config ts.prettier \
-  ts.ci-runs-tests ts.publish-access ts.publish-provenance; do
+for id in ts.tsconfig ts.strict ts.strict-explicit ts.declaration-map \
+  ts.eslint-config ts.prettier ts.ci-runs-tests ts.publish-provenance; do
   assert_eq "$id passes after one ccg-apply" "pass" "$(cached_status "$applied" "$id")"
 done
+# ...and ts.publish-access does NOT, on purpose: its remedy is manual because
+# the value is a publication decision. A scoped package that has never
+# declared one stays red rather than being made public by a scaffold.
+assert_eq "ts.publish-access is still failing after ccg-apply, with a manual remedy" \
+  "fail manual false" \
+  "$(cached_status "$applied" ts.publish-access) $(cached_audit "$applied" | jq -r '.results[] | select(.id == "ts.publish-access") | "\(.remedy.type) \(.remedy_available)"')"
+assert_eq "...and nothing wrote an access into package.json" "null" \
+  "$(jq -r '.publishConfig.access' "$applied/package.json")"
 # The one required rule ccg-apply cannot clear, and it says why rather than
 # offering an absent remedy.
 assert_eq "ts.test-runner is the only required rule left after one ccg-apply" "ts.test-runner" \
@@ -640,8 +787,9 @@ assert_eq "the stack workflow is not named ci.yml or baseline.yml" \
   ".github/workflows/node-ci.yml" \
   "$(id=ts.ci-runs-tests yq -r '.rules[] | select(.id == strenv(id)) | .remedy.dest' "$MANIFEST")"
 # The publishConfig merges are additive: the package's own fields survive.
-assert_eq "the package.json merges added two keys and removed none" "@ccg-labs/ts-bare 0.0.0 public true" \
-  "$(jq -r '"\(.name) \(.version) \(.publishConfig.access) \(.publishConfig.provenance)"' \
+assert_eq "the package.json merge added one key and removed none" \
+  "@ccg-labs/ts-bare 0.0.0 provenance true" \
+  "$(jq -r '"\(.name) \(.version) \(.publishConfig | keys | join(",")) \(.publishConfig.provenance)"' \
     "$applied/package.json")"
 
 echo "Testing typescript stack — the shipped assets satisfy the rules they scaffold"
@@ -652,8 +800,8 @@ cp "$ASSETS/typescript/tsconfig.json" "$asset_repo/tsconfig.json"
 cp "$ASSETS/typescript/eslint.config.mjs" "$asset_repo/eslint.config.mjs"
 cp "$ASSETS/typescript/prettierrc.json" "$asset_repo/.prettierrc.json"
 cp "$ASSETS/typescript/ci-workflow.yml" "$asset_repo/.github/workflows/node-ci.yml"
-for id in ts.tsconfig ts.strict ts.declaration-map ts.eslint-config ts.prettier \
-  ts.ci-runs-tests; do
+for id in ts.tsconfig ts.strict ts.strict-explicit ts.declaration-map \
+  ts.eslint-config ts.prettier ts.ci-runs-tests; do
   assert_eq "$id passes against the shipped assets" "pass" \
     "$(cached_status "$asset_repo" "$id")"
 done
@@ -676,11 +824,12 @@ for pair in "tsconfig.json:tsconfig.json" \
   assert_eq "the compliant fixture still carries assets/typescript/${pair%%:*} verbatim" "" \
     "$(diff "$ASSETS/typescript/${pair%%:*}" "$DATA/ts-compliant/${pair#*:}" || echo differs)"
 done
-# The two package.json fragments are one key each, deliberately: a fragment
-# carrying both would fix a finding its rule did not report, and deep_merge
-# means the fragment wins on conflict.
-assert_eq "the publishConfig fragments carry one key each" "access provenance" \
-  "$(jq -r '.publishConfig | keys | join(",")' "$ASSETS/typescript/publish-access-fragment.json") $(jq -r '.publishConfig | keys | join(",")' "$ASSETS/typescript/publish-provenance-fragment.json")"
+# The one package.json fragment carries one key, deliberately: a fragment
+# that also set `access` would fix a finding its rule did not report, and
+# deep_merge means the fragment wins on conflict — so it would rewrite an
+# `access: restricted` a repository had chosen.
+assert_eq "the publishConfig fragment carries exactly one key" "provenance" \
+  "$(jq -r '.publishConfig | keys | join(",")' "$ASSETS/typescript/publish-provenance-fragment.json")"
 
 echo "Testing typescript stack — this repository is deliberately NOT a ts repo"
 

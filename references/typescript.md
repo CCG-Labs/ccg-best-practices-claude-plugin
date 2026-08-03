@@ -5,17 +5,18 @@
 no other reason. A `package.json` three directories down does not load it, and
 neither does a `.ts` file on its own.
 
-Fifteen rules. Six are `required`; the rest are `recommended`, and five of
+Sixteen rules. Five are `required`; the rest are `recommended`, and five of
 those are meaningless for a package that is never published.
 
 | id | severity | asserts |
 |---|---|---|
 | `ts.tsconfig` | `required` | `tsconfig.json` exists |
-| `ts.strict` | `required` | `compilerOptions.strict` is `true` in that file |
+| `ts.strict` | `required` | strict is not *decidably* off — see the split below |
 | `ts.eslint-config` | `required` | one of ESLint's six flat-config filenames exists |
 | `ts.test-runner` | `required` | `vitest` is a devDependency and a real `test` script exists |
-| `ts.ci-runs-tests` | `required` | a live step in a `push` + `pull_request` workflow runs the test script |
 | `ts.exports-package-json` | `required` | if `exports` is defined, it lists `./package.json` |
+| `ts.strict-explicit` | `recommended` | `compilerOptions.strict` is `true` in this file |
+| `ts.ci-runs-tests` | `recommended` | a live step in a `push` + `pull_request` workflow runs the test script |
 | `ts.declaration-map` | `recommended` | `compilerOptions.declarationMap` is `true` |
 | `ts.prettier` | `recommended` | Prettier is configured somewhere |
 | `ts.exports-field` | `recommended` | `exports` is defined |
@@ -33,23 +34,23 @@ Nine of the fifteen checks are one `jq` or `yq` expression over a structured
 file, or the existence of a named path; those are the ones that can be
 `required` without an argument about what a matcher might mis-read.
 
-The six that are `required` and the reason each can be:
+The five that are `required` and the reason each can be:
 
 - `ts.tsconfig` is a `file_exists`.
 - `ts.test-runner`, `ts.exports-package-json` are `file_matches` with a
   `query` over `package.json`, which is strict JSON — npm rejects comments in
   it — so `jq` reads it exactly.
 - `ts.strict` is a `command` check only because `tsconfig.json` is *not*
-  strict JSON; see below. The assertion itself is one boolean.
+  strict JSON; see below. The assertion itself is one boolean, and the rule
+  fails only where that boolean is decidably off.
 - `ts.eslint-config` is a `command` check only because `file_exists` takes one
   path and ESLint looks for six filenames. It compares exact filenames, not
   free text.
-- `ts.ci-runs-tests` matches a command line, which is the shape task 3 demoted
-  `quality.ci-runs-precommit` for. It stays `required` on a narrower matcher
-  and six negative controls; the table below is that argument.
 
 Everything else is `recommended`, and none of them is recommended because it
-is unimportant. `ts.declaration-map` and the five packaging rules are
+is unimportant. `ts.strict-explicit` and `ts.ci-runs-tests` are the two a
+first draft had at `required` and review corrected; both have their own
+section below. `ts.declaration-map` and the five packaging rules are
 `recommended` because they do not apply to every repository the manifest
 loads for; `ts.prettier` because Biome and dprint are real alternatives that
 write none of the files it looks for; `ts.dependabot` because Renovate is.
@@ -61,13 +62,22 @@ write none of the files it looks for; `ts.dependabot` because Renovate is.
 registry. `applies_when` has no "is a library" predicate, and **adding one was
 out of scope**, so:
 
-**Each of those five rules asks `private: true` first, and each is
-`recommended`.** Four are `file_matches` whose `query` begins
-`(.private == true) or …`; the fifth, `ts.repository-url`, is a `command`
-check for an unrelated reason — it needs the engine's `{owner_repo}` — and
-makes the same test in its first three lines.
+**Each of those five rules asks whether `private` is set first, and each is
+`recommended`.** Four are `file_matches` whose `query` begins with the test;
+the fifth, `ts.repository-url`, is a `command` check for an unrelated reason —
+it needs the engine's `{owner_repo}` — and makes the same test in its first
+three lines.
 
-`private: true` is used because it is a fact the package
+**The test is truthiness, not `== true`.** npm reads the field with a plain
+truthiness check, so `"private": "true"` and `"private": 1` keep a package off
+the registry exactly as the boolean does — and a rule spelled
+`.private == true` would have reported five findings against a package that
+cannot be published at all. The expression is
+`(.private // false) | (. != false and . != 0 and . != "")`, JavaScript's
+falsiness for every value that can appear in that field, and both directions
+are measured.
+
+`private` is used because it is a fact the package
 states about itself rather than a guess: npm refuses to publish a package
 carrying it, so a package declaring it is definitionally not a library on a
 registry. Nothing about the repository's shape is inferred — no "does it have
@@ -112,8 +122,8 @@ shape a real repository has.
 `"strict": true` in as many words — at `required` severity, with a detail that
 names neither the real problem nor the fix. That is the same fail-closed shape
 `baseline/SCHEMA.md` records for an unquoted `expect: false`, and it is the
-whole reason `ts.strict` and `ts.declaration-map` are the two exceptions to
-this stack's "use a `query`" rule.
+whole reason `ts.strict`, `ts.strict-explicit` and `ts.declaration-map` are
+exceptions to this stack's "use a `query`" rule.
 
 **The reader tries `jq` first.** An ordinary JSON `tsconfig.json` is parsed
 exactly, by jq, and nothing approximate happens to it. Only when jq refuses
@@ -121,31 +131,66 @@ does an `awk` comment-stripper run, and it is a **character scanner rather
 than a regex**: it tracks string state and backslash escapes, so
 `"url": "https://x/y//z"` and `"s": "/* not a comment */"` survive it intact.
 The trailing-comma pass after it is a regex, and it could in principle drop a
-comma inside a string — which is harmless, because every value these two
+comma inside a string — which is harmless, because every value these three
 rules read is a boolean.
 
-**The two copies are identical, and something enforces that.** A manifest has
-no way to share a function between two checks, so the reader appears verbatim
-in both rules down to a marker comment, and `tests/docs-claims.test.sh`
-asserts that exactly one distinct copy exists.
+**The three copies are identical, and something enforces that.** A manifest
+has no way to share a function between checks, so the reader appears verbatim
+in `ts.strict`, `ts.strict-explicit` and `ts.declaration-map` down to a marker
+comment, and `tests/docs-claims.test.sh` asserts that exactly one distinct
+copy exists across all three.
 
-### Neither rule follows `extends`
+### The `ts.strict` / `ts.strict-explicit` split
 
-A `tsconfig.json` that inherits `strict` from a base config **reads as red**,
-and the detail says so and names the base. This is the one place in this stack
-where a compliant repository can be reported failing at `required` severity,
-so the argument for it is stated rather than assumed:
+A `tsconfig.json` with no `strict` and an `extends` is the case this pair
+exists for. The base config may well turn strict on, so a `required` rule that
+reddened it would block a repository doing the right thing through a mechanism
+the audit cannot see; but the base may equally turn it *off*, so passing it
+silently would be a green `required` rule asserting nothing.
 
-- `extends` may be a relative path, a bare package specifier (`@tsconfig/strictest`)
-  that needs node module resolution against an **installed** `node_modules`
-  this audit must never require, or — since TypeScript 5.0 — an array of
-  either. An implementation that resolved some of those and not the others
-  would pass and fail repositories for reasons that look arbitrary from the
-  outside.
-- The fix is one line, it is idempotent, and it makes the file a reader opens
-  first state what the compiler is actually doing.
+**`ts.strict`, `required`, fails only where strict is decidably off:**
 
-The rule asserts what its name asserts: strict is on **in this file**.
+| tsconfig.json | verdict |
+|---|---|
+| `"strict": true` | pass |
+| `"strict": false` (with or without `extends`) | **fail** — the local file overrides the base |
+| no `strict`, no `extends` | **fail** — tsc's own default is off, so this is decided |
+| no `strict`, an `extends` (string or array) | pass |
+| unreadable as JSON or JSONC | **fail** |
+
+**`ts.strict-explicit`, `recommended`, fails wherever this file does not say
+`"strict": true` itself**, and names the base when there is one. The two
+overlap deliberately on the explicit `false` and the unreadable file.
+
+**Why a split rather than a gate.** `applies_when`'s key set is closed and has
+no JSON-content predicate, and `_ccg_check_command` emits only `pass` or
+`fail` — never `skip`. So "skip when `extends` is present" could only be an
+in-`cmd` guard producing a **pass**, which `baseline/SCHEMA.md`'s authoring
+notes name as the wrong shape, and which is worse here than usual because the
+base can set `strict: false`. `quality.ci-workflow` had the same problem and
+was resolved the same way: split the decidable half from the judgement.
+
+**Why a second rule rather than a softer message.** A passing `command`
+check's detail is the fixed string `command succeeded`. A `ts.strict` that
+passed a deferring tsconfig would have no way to tell an operator "I did not
+read your base config" — they would see a green line and nothing else. The
+detail is asserted in `tests/baseline-typescript.test.sh`, because it is the
+whole argument for the split.
+
+### Neither rule follows `extends`, and what following it would take
+
+`extends` may be a relative path, a bare package specifier
+(`@tsconfig/strictest`) needing node module resolution against an **installed**
+`node_modules` this audit must never require, or — since TypeScript 5.0 — an
+array of either.
+
+**The honest remainder, recorded as a follow-up rather than done here:**
+following the chain when *every* link is a relative path that resolves inside
+the repository is decidable offline, needs no installed tree, and would catch
+the one case this pair currently cannot — a local base that turns `strict`
+off, which `ts.strict` passes today. It needs a depth cap and a cycle guard.
+It is not done now because it would be a **fourth** copy of a reader that is
+already duplicated three times, and the manifest has no way to share one.
 
 ## What each rule does not assert
 
@@ -182,10 +227,46 @@ It asserts nothing about coverage, and nothing about tests existing: a
 `vitest run` over a repository with no test files exits 1 and CI reports it,
 which is a better place for that conversation than a static audit.
 
-### `ts.ci-runs-tests`
+### `ts.ci-runs-tests`, and why it is `recommended`
 
 **The decidable half only.** It does not assert that the tests pass, that they
 cover anything, or that the job is a required status check.
+
+**It is `recommended`, and a first draft had it at `required`.** The
+`bash.ci-job` precedent does not transfer: that rule matches
+`scripts/ci/lint-bash.sh`, a path the baseline itself scaffolds, so intent and
+spelling coincide and nothing else in a workflow is spelled that way. Here
+they do not coincide — there are many correct ways to run a repository's
+tests, and this rule recognises a few of them. That is the same textual
+judgement core demoted `quality.ci-runs-precommit` for, citing
+reusable-workflow callers by name. And the decidable half — a workflow
+triggered by `push` and `pull_request` exists at all — is already `required`
+in core as `quality.ci-workflow`, so this rule's marginal contribution at
+`required` would have been exactly the judgement.
+
+#### What it does not recognise, and fails anyway
+
+Measured; every one of these genuinely runs the tests and is reported red,
+and each has a control in `tests/baseline-typescript.test.sh` asserting
+today's verdict, so narrowing the population later is a visible change:
+
+| shape |
+|---|
+| a reusable-workflow caller (`uses: ./.github/workflows/reusable.yml`) |
+| `make test` |
+| `npx turbo run test` |
+| `npx nx run-many -t test` |
+| `pnpm -r test` |
+| `yarn workspaces foreach run test` |
+| `CI=1 npm test` — an environment prefix, which core's pre-commit rule does accept |
+
+#### What it cannot decide, and passes anyway
+
+A `run:` **heredoc body** counts as command position, so
+`cat <<'EOF' … npm test … EOF` passes although the text is data rather than a
+command. The matcher is line-oriented and shell here is not; `bash.ci-job` and
+`cfn.ci-job` have the same residual. There is a control asserting the current
+verdict.
 
 The matcher is wider than `bash.ci-job`'s, which looks for one path with a
 slash in it. It is narrowed in the two ways that matter — the invocation must
@@ -221,6 +302,14 @@ query's first clause — visible in the manifest rather than hidden in a shell
 guard. A package with no `exports` map **passes**, and that is the right
 answer: nothing is blocked, because nothing is being resolved through an
 exports map.
+
+**Two shapes review found in the first version.** A `null` target is how
+`exports` *blocks* a subpath, so `{"./package.json": null}` still throws and
+the test is on the value rather than on the key being present. And the
+identity wildcard `{"./*": "./*"}` genuinely does export `package.json`, so
+failing it was a false red — it is accepted, and only in that form:
+`{"./*": "./dist/*"}` maps `package.json` to `dist/package.json` and is still
+the defect. Both have controls.
 
 **A string `exports` is the defect too.** `"exports": "./index.js"` is
 shorthand for the `.` subpath and blocks every other path exactly as an object
@@ -263,6 +352,19 @@ time and on a git install, not on an ordinary `npm install` of the published
 package, and the `create-repo` material this stack ports uses it deliberately
 so that `npm install CCG-Labs/<name>` builds.
 
+### `ts.publish-access` has no unattended remedy, deliberately
+
+The rule accepts `public` **or** `restricted`: it asserts that the decision was
+made, not which way it went, because a rule demanding `public` would report a
+deliberately private scoped package red. A remedy that wrote `access: public`
+unattended would therefore be `ccg-apply` making a publication-visibility
+decision for a repository that has never stated one — so the remedy is
+`manual` and names both values.
+
+`ts.publish-provenance` keeps its `merge_asset` because the two values are not
+alike: `provenance: true` has one correct setting for a package published from
+CI, and setting it changes nothing about who may install the package.
+
 ## Scaffolding this stack does not make the repository a Bash repository
 
 The CloudFormation stack's honest headline is two `ccg-apply` passes, because
@@ -283,11 +385,13 @@ which has a `manual` remedy and therefore `remedy_available: false`. Adding
 manager's job; and writing the `test` script would silently replace whatever
 the repository runs today. The finding names both halves.
 
-Three `recommended` rules are also left for a human, all for the same class of
+Four `recommended` rules are also left for a human, all for the same class of
 reason — the value is a decision, not a default: `ts.exports-field` (which
 subpaths are public *is* the API), `ts.files-allowlist` (guessing wrong
-publishes an empty package), and `ts.strict`/`ts.declaration-map` on a
-repository that already had a `tsconfig.json` the remedy would not overwrite.
+publishes an empty package), `ts.publish-access` (a publication-visibility
+decision, per the section above), and
+`ts.strict-explicit`/`ts.declaration-map` on a repository that already had a
+`tsconfig.json` the remedy would not overwrite.
 
 ## The two composition points, one of which this stack does not use
 
@@ -371,6 +475,12 @@ happens in CI. No workflow is shipped for it, and no rule asserts one:
   to npm **at all** is not decidable from its files — a public, non-`private`
   package published by hand from a maintainer's laptop is an ordinary thing;
 - an asset no remedy writes is an asset nothing keeps honest.
+
+**This leaves the design spec's stack table inaccurate**, deliberately rather
+than by omission: `docs/superpowers/specs/2026-07-31-ccg-plugin-design.md`
+names `release.yml` for this stack and nothing owns it. That is handed to task
+8 to resolve one way or the other — either a rule owns the file, or the spec
+records this as a deliberate deviation.
 
 What a repository that does publish needs is short enough to state here. The
 publishing workflow must declare `id-token: write` (OIDC, which is what

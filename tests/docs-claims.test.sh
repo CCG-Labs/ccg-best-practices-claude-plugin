@@ -1990,8 +1990,8 @@ cat >"$ts_jsonc/tsconfig.json" <<'JSONC'
 }
 JSONC
 claim references/typescript.md '`_ccg_check_file_matches` turns a failed query into the literal detail' \
-  "5 1 pass pass" \
-  "$(ts_rc jq -r '.compilerOptions.strict' "$ts_jsonc/tsconfig.json") $(ts_rc yq -r '.compilerOptions.strict' "$ts_jsonc/tsconfig.json") $(status_of "$ts_jsonc" ts.strict) $(status_of "$ts_jsonc" ts.declaration-map)"
+  "5 1 pass pass pass" \
+  "$(ts_rc jq -r '.compilerOptions.strict' "$ts_jsonc/tsconfig.json") $(ts_rc yq -r '.compilerOptions.strict' "$ts_jsonc/tsconfig.json") $(status_of "$ts_jsonc" ts.strict) $(status_of "$ts_jsonc" ts.strict-explicit) $(status_of "$ts_jsonc" ts.declaration-map)"
 
 # The duplicated reader. `${cmd%%<marker>*}` yields the WHOLE cmd when the
 # marker is absent, so deleting the marker from one rule makes the two
@@ -2002,10 +2002,12 @@ ts_reader_of() {
   printf '%s' "${cmd%%# --- end of the shared tsconfig reader*}"
 }
 ts_reader_a="$(ts_reader_of ts.strict)"
-ts_reader_b="$(ts_reader_of ts.declaration-map)"
-claim references/typescript.md '**The two copies are identical, and something enforces that.**' \
-  "identical 2" \
-  "$([ "$ts_reader_a" = "$ts_reader_b" ] && echo identical || echo differs) $(yq -r '[.rules[] | select((.check.cmd // "") | test("end of the shared tsconfig reader"))] | length' "$TS_MANIFEST")"
+ts_distinct="$(for id in ts.strict ts.strict-explicit ts.declaration-map; do
+  ts_reader_of "$id" | md5sum
+done | sort -u | grep -c .)"
+claim references/typescript.md '**The three copies are identical, and something enforces that.**' \
+  "1 3" \
+  "$ts_distinct $(yq -r '[.rules[] | select((.check.cmd // "") | test("end of the shared tsconfig reader"))] | length' "$TS_MANIFEST")"
 # ...and there is a reader there to compare. Two empty strings are identical.
 assert_eq "[references/typescript.md] ...and the shared prefix is a real reader" "yes" \
   "$([ "${#ts_reader_a}" -gt 400 ] && echo yes || echo no)"
@@ -2066,9 +2068,49 @@ claim references/typescript.md '`npm t`, the alias, is not accepted.' \
 
 # The library gate, both halves: four queries that begin with the test, and
 # five rules that are all recommended because of what it cannot decide.
-claim references/typescript.md '**Each of those five rules asks `private: true` first, and each is' \
+claim references/typescript.md '**Each of those five rules asks whether `private` is set first, and each is' \
   "4 recommended recommended recommended recommended recommended" \
-  "$(yq -r '[.rules[] | select((.check.query // "") | test("^\\(\\.private == true\\) or"))] | length' "$TS_MANIFEST") $(severity_of ts.exports-field) $(severity_of ts.publish-access) $(severity_of ts.publish-provenance) $(severity_of ts.files-allowlist) $(severity_of ts.repository-url)"
+  "$(yq -r '[.rules[] | select((.check.query // "") | test("^\\(\\(\\.private // false\\)"))] | length' "$TS_MANIFEST") $(severity_of ts.exports-field) $(severity_of ts.publish-access) $(severity_of ts.publish-provenance) $(severity_of ts.files-allowlist) $(severity_of ts.repository-url)"
+# ...and truthiness rather than `== true`, in both directions, because a rule
+# spelled `.private == true` reports five findings against a package npm will
+# not publish.
+ts_priv_string="$(ts_claim_repo privstring '{"name": "@x/a", "private": "true"}')"
+ts_priv_zero="$(ts_claim_repo privzero '{"name": "@x/a", "private": 0}')"
+claim references/typescript.md '**The test is truthiness, not `== true`.**' \
+  "pass fail" \
+  "$(status_of "$ts_priv_string" ts.exports-field) $(status_of "$ts_priv_zero" ts.exports-field)"
+
+# THE SPLIT. The required rule must not redden a tsconfig that defers to a
+# base, the recommended one must be the thing that reports it, and the
+# required rule's pass must be as uninformative as the argument says it is.
+ts_defer="$(ts_claim_repo defer '{"name": "x"}')"
+printf '{"extends": "@tsconfig/strictest/tsconfig.json"}\n' >"$ts_defer/tsconfig.json"
+claim references/typescript.md '**Why a second rule rather than a softer message.** A passing `command`' \
+  "pass command succeeded fail" \
+  "$(status_of "$ts_defer" ts.strict) $(detail_of "$ts_defer" ts.strict) $(status_of "$ts_defer" ts.strict-explicit)"
+# ...and the required rule still fails where strict is decidably off, with an
+# extends present, or the row above is satisfied by a rule that cannot fail.
+ts_defer_false="$(ts_claim_repo deferfalse '{"name": "x"}')"
+printf '{"extends": "./base.json", "compilerOptions": {"strict": false}}\n' \
+  >"$ts_defer_false/tsconfig.json"
+claim references/typescript.md '| `"strict": false` (with or without `extends`) | **fail** — the local file overrides the base |' \
+  "fail required" \
+  "$(status_of "$ts_defer_false" ts.strict) $(severity_of ts.strict)"
+
+# The demotion, and the population that justifies it. Three of the seven
+# shapes, measured; the rest have controls in the stack's own test file.
+ts_make="$(ts_ci_repo make 'make test')"
+ts_turbo="$(ts_ci_repo turbo 'npx turbo run test')"
+ts_env="$(ts_ci_repo env 'CI=1 npm test')"
+claim references/typescript.md '**It is `recommended`, and a first draft had it at `required`.**' \
+  "recommended fail fail fail" \
+  "$(severity_of ts.ci-runs-tests) $(status_of "$ts_make" ts.ci-runs-tests) $(status_of "$ts_turbo" ts.ci-runs-tests) $(status_of "$ts_env" ts.ci-runs-tests)"
+
+# The remedy that deliberately does not exist: the rule accepts either value,
+# so ccg-apply must not pick one.
+claim references/typescript.md '### `ts.publish-access` has no unattended remedy, deliberately' \
+  "manual merge_asset no" \
+  "$(id=ts.publish-access yq -r '.rules[] | select(.id == strenv(id)) | .remedy.type' "$TS_MANIFEST") $(id=ts.publish-provenance yq -r '.rules[] | select(.id == strenv(id)) | .remedy.type' "$TS_MANIFEST") $([ -f "$ASSETS/typescript/publish-access-fragment.json" ] && echo yes || echo no)"
 
 # No pre-commit composition point, so core's SKIP list gains nothing and the
 # completeness guard in the bash section still walks the same two fragments.
@@ -2729,7 +2771,7 @@ assert_eq "every guardable document has at least one registered claim" "" \
 # edit with a number attached, which a reviewer sees. Bump it when you add a
 # claim; if you are bumping it downward, say in the commit message why the
 # claim stopped being measurable.
-readonly REGISTERED_CLAIMS=142
+readonly REGISTERED_CLAIMS=147
 assert_eq "this file registers $REGISTERED_CLAIMS documented claims (bump this when you add one)" \
   "$REGISTERED_CLAIMS" "$(grep -cE "$CLAIM_RE" "$SELF")"
 

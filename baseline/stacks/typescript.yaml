@@ -1,7 +1,7 @@
 # CCG Labs baseline — rules loaded only when detect_stacks reports
 # `typescript`, i.e. when the repository has a `package.json` at its root.
 #
-# See references/typescript.md for the compliance bar these fifteen rules
+# See references/typescript.md for the compliance bar these sixteen rules
 # encode, the residuals each one has, and why the severities fall where they
 # do.
 #
@@ -9,28 +9,48 @@
 # severity follows decidability, not importance.
 #
 #   required     ts.tsconfig              a file exists
-#                ts.strict                one boolean out of tsconfig.json
+#                ts.strict                one boolean out of tsconfig.json,
+#                                         and ONLY where it is decidably off
 #                ts.eslint-config         one of six filenames exists
 #                ts.test-runner           two fields, read out of JSON by jq
-#                ts.ci-runs-tests         see its own note: the decidable half
 #                ts.exports-package-json  one key of one object, and the rule
 #                                         is vacuous unless `exports` is there
 #
-#   recommended  everything else. Six of them are meaningless for a package
-#                that is never published, and `applies_when` has no "is a
-#                library" predicate — see the block below.
+#   recommended  everything else, including two that a first draft had at
+#                `required` and review corrected:
+#
+#                ts.strict-explicit  the half of the strict question that is
+#                                    not decidable from this file — see the
+#                                    pair of notes on ts.strict
+#                ts.ci-runs-tests    it matches a command line, which is the
+#                                    judgement core demoted
+#                                    quality.ci-runs-precommit for, and the
+#                                    decidable half is already `required` in
+#                                    core as quality.ci-workflow
+#
+#                Five more are meaningless for a package that is never
+#                published, and `applies_when` has no "is a library"
+#                predicate — see the block below.
 #
 # THE LIBRARY-ONLY RULES, and the gate that is used instead of an engine
 # change. `exports`, `publishConfig.access`, `publishConfig.provenance`,
 # `files`, and `repository.url` say nothing about an application that is never
 # published to a registry. There is no `applies_when` predicate for that and
-# adding one is out of scope, so each of those five rules asks
-# `private: true` first — four of them as the first clause of a `query`, and
+# adding one is out of scope, so each of those five rules asks whether
+# `private` is set first — four of them as the first clause of a `query`, and
 # ts.repository-url (a `command` check, because it needs {owner_repo}) in its
 # first three lines.
 #
-# `private: true` is used because it is a FACT the package states about
-# itself rather than a guess: npm refuses to publish a package carrying it.
+# THE TEST IS TRUTHINESS, NOT `== true`, and that is a correction rather than
+# a flourish: npm reads the field with a plain truthiness check, so
+# `"private": "true"` and `"private": 1` keep a package off the registry
+# exactly as the boolean does, and a rule spelled `.private == true` would
+# have reported five findings against a package that cannot be published at
+# all. `(. != false and . != 0 and . != "")` over `(.private // false)` is
+# JavaScript's falsiness for every value that can appear here.
+#
+# `private` is used because it is a FACT the package states about itself
+# rather than a guess: npm refuses to publish a package carrying it.
 # The residual is in the fail direction and it is deliberate — an application
 # that omits `private` collects five `recommended` findings, and the first of
 # them is the one worth acting on, because a package with no `private: true`
@@ -94,25 +114,43 @@ rules:
   # string, which is harmless here because every value these two rules read is
   # a boolean.
   #
-  # THE SHARED PREFIX IS DUPLICATED VERBATIM in ts.declaration-map, down to
-  # the marker line, and tests/docs-claims.test.sh asserts there is exactly
-  # ONE distinct copy. A manifest has no way to share a function between two
-  # checks, and two readers that drift apart would answer differently about
-  # the same file.
+  # THE SHARED PREFIX IS DUPLICATED VERBATIM in ts.strict-explicit and
+  # ts.declaration-map, down to the marker line, and
+  # tests/docs-claims.test.sh asserts there is exactly ONE distinct copy
+  # across all three. A manifest has no way to share a function between
+  # checks, and readers that drift apart would answer differently about the
+  # same file.
   #
   # `applies_when: {path_exists: tsconfig.json}` rather than a shell guard,
   # per baseline/SCHEMA.md: a `command` check whose target is missing does not
   # fail cleanly, and ts.tsconfig is the rule that reports the missing file.
   # One problem, one finding.
   #
-  # WHAT IT DOES NOT DO IS FOLLOW `extends`. A tsconfig that inherits strict
-  # from a base config reads as red here, and the detail says so and names the
-  # base. Following the chain only looks cheap: `extends` may be a relative
+  # THIS RULE FAILS ONLY WHERE STRICT IS DECIDABLY OFF, and that is the whole
+  # of the split with ts.strict-explicit. `strict: false` here, or `strict`
+  # absent with no `extends` at all — in which case tsc's own default applies
+  # and strict is off — or a file that cannot be read. A tsconfig with no
+  # `strict` and an `extends` PASSES: the base may well turn it on, and this
+  # rule is `required`, so a red here blocks a repository that is doing the
+  # right thing through a mechanism the audit cannot see.
+  #
+  # THE SPLIT, AND WHY IT IS NOT A GATE. `applies_when` has a closed key set
+  # with no JSON-content predicate, and `_ccg_check_command` emits only pass
+  # or fail — never skip. So "skip when extends is present" would have to be
+  # an in-cmd guard producing a PASS, which baseline/SCHEMA.md names as the
+  # wrong shape, and which is worse here than usual: a base config can set
+  # `strict: false`, so that pass would be silently green on a `required`
+  # rule. quality.ci-workflow had the same problem and was resolved the same
+  # way — by splitting the decidable half from the judgement, not by gating.
+  #
+  # WHAT NEITHER RULE DOES IS FOLLOW `extends`. `extends` may be a relative
   # path, a bare package specifier needing node module resolution against an
-  # installed tree this audit must not require, or an array of either, and an
-  # implementation that resolved some of those and not others would pass and
-  # fail repositories for reasons that look arbitrary. The assertion this rule
-  # makes is the one its name makes: strict is on in the file a reader opens.
+  # installed tree this audit must not require, or an array of either.
+  # Following it where EVERY link is a relative path resolving inside the
+  # repository is decidable offline and would catch a base that turns strict
+  # off; it is recorded in references/typescript.md as the honest remainder
+  # and a follow-up, because it would be a fourth copy of an already
+  # thrice-duplicated reader.
   - id: ts.strict
     category: quality
     severity: required
@@ -158,11 +196,11 @@ rules:
           echo "tsconfig.json sets compilerOptions.strict to false, so null checks and implicit any are off for the whole project."
           exit 1
         fi
-        if [ -n "$inherits" ]; then
-          echo "tsconfig.json does not set compilerOptions.strict; it extends \"$inherits\", which this rule does not read — set strict in this file."
-          exit 1
-        fi
-        echo "tsconfig.json does not set compilerOptions.strict, so TypeScript is checking far less than it looks like it is."
+        # No `strict` and no `extends`: tsc's own default is off, so this is
+        # decidable. With an `extends` the answer lives in a file this rule
+        # does not read, and ts.strict-explicit is the rule that says so.
+        if [ -n "$inherits" ]; then exit 0; fi
+        echo "tsconfig.json does not set compilerOptions.strict and extends nothing, so TypeScript's own default applies and null checks and implicit any are off."
         exit 1
     remedy:
       type: manual
@@ -178,10 +216,92 @@ rules:
       and every un-annotated parameter is `any`, so the compiler agrees with
       code that will throw at run time. It is also the option that gets
       hardest to enable later: the error count grows with the codebase, and a
-      project that ships a year without it usually never turns it on.
+      project that ships a year without it usually never turns it on. This
+      rule reports only what is decidable from this one file; whether a
+      tsconfig that defers to a base config says so itself is
+      ts.strict-explicit's question, at a severity that does not block.
 
-  # The same reader as ts.strict, verbatim, for the reason recorded there. The
-  # only difference is the six lines after the marker.
+  # THE OTHER HALF OF THE ts.strict SPLIT, and it is a separate rule rather
+  # than a softer detail on that one for a reason the engine forces: a passing
+  # `command` check's detail is the fixed string `command succeeded`. A
+  # ts.strict that passed a tsconfig deferring to a base config would have no
+  # way at all to say "I did not read your base" — the operator would see a
+  # green line and nothing else.
+  #
+  # So: ts.strict is `required` and fails where strict is decidably off. This
+  # is `recommended` and fails wherever this file does not say
+  # `"strict": true` itself. The two overlap deliberately on the two shapes
+  # that are both — an explicit `false`, and a file that cannot be read —
+  # because the alternative is one rule whose silence has two meanings.
+  #
+  # Same reader as ts.strict and ts.declaration-map, verbatim.
+  - id: ts.strict-explicit
+    category: quality
+    severity: recommended
+    applies_when: {path_exists: tsconfig.json}
+    check:
+      type: command
+      cmd: |
+        strip='
+          BEGIN { blk = 0 }
+          {
+            line = $0; out = ""; i = 1; n = length(line); str = 0
+            while (i <= n) {
+              c = substr(line, i, 1); d = substr(line, i, 2)
+              if (blk) { if (d == "*/") { blk = 0; i += 2 } else { i++ } ; continue }
+              if (str) {
+                if (c == "\\") { out = out substr(line, i, 2); i += 2; continue }
+                if (c == "\"") { str = 0 }
+                out = out c; i++; continue
+              }
+              if (c == "\"") { str = 1; out = out c; i++; continue }
+              if (d == "//") { break }
+              if (d == "/*") { blk = 1; i += 2; continue }
+              out = out c; i++
+            }
+            print out
+          }'
+        doc="$(jq -c '.' tsconfig.json 2>/dev/null)" || doc=""
+        if [ -z "$doc" ]; then
+          doc="$(awk "$strip" tsconfig.json | tr '\n' ' ' |
+            sed 's/,\([[:space:]]*[]}]\)/\1/g' | jq -c '.' 2>/dev/null)" || doc=""
+        fi
+        if [ -z "$doc" ]; then
+          echo "tsconfig.json cannot be read as JSON or as JSONC, so no compiler option in it can be checked."
+          exit 1
+        fi
+        inherits="$(jq -r '(.extends // null)
+          | if type == "string" then . elif type == "array" then join(", ") else "" end' <<<"$doc")"
+        # --- end of the shared tsconfig reader; keep both copies identical ---
+        strict="$(jq -r '((.compilerOptions // {})
+          | if (type == "object") and has("strict") then .strict else null end) | tojson' <<<"$doc")"
+        if [ "$strict" = "true" ]; then exit 0; fi
+        if [ -n "$inherits" ]; then
+          echo "tsconfig.json does not set compilerOptions.strict; it extends \"$inherits\", which this rule does not read — set strict in this file."
+          exit 1
+        fi
+        echo "tsconfig.json does not set compilerOptions.strict to true in this file, so what the compiler enforces is decided somewhere a reader of this repository cannot see it."
+        exit 1
+    remedy:
+      type: manual
+      text: >-
+        Add `"strict": true` to `compilerOptions` in tsconfig.json even if the
+        config it extends already sets it. ccg-apply cannot: turning strict on
+        in a project that did not have it is a code change, not a config
+        change.
+    rationale: >-
+      A tsconfig that inherits `strict` from a base is only as strict as that
+      base, and the base is a file somebody else version-controls — a
+      `@tsconfig/*` package bump or an edit to a shared monorepo config can
+      turn it off for every package at once, silently, in a commit that
+      touches none of them. Declaring it locally costs one line, is idempotent
+      when the base already agrees, and makes the guarantee visible in the
+      file a reader opens first. It is `recommended` because the repository
+      may genuinely be strict already: ts.strict is the rule that blocks, and
+      it only blocks where strict is decidably off.
+
+  # The same reader as ts.strict and ts.strict-explicit, verbatim, for the
+  # reason recorded there. The only difference is the lines after the marker.
   #
   # `recommended`, and the rationale says when it does not apply: a package
   # that emits no declarations — an application, a bundled entry point — gains
@@ -388,10 +508,25 @@ rules:
   # because GitHub itself runs nothing else, and the literal-`false` filter
   # and both-triggers requirement are theirs unchanged.
   #
-  # THE MATCHER IS WIDER THAN THOSE TWO, and that is the risk this rule
-  # carries. bash.ci-job looks for one path with a slash in it; this looks for
-  # a package manager and a script name, which is closer to the shape task 3
-  # demoted quality.ci-runs-precommit for. It is narrowed in the two ways that
+  # `recommended`, NOT `required`, and this is the rule where that was got
+  # wrong first time. bash.ci-job and cfn.ci-job are `required` because they
+  # match a PATH the baseline itself scaffolds — scripts/ci/lint-cfn.sh —
+  # where intent and spelling coincide and nothing else in a workflow is
+  # spelled that way. Here they do not coincide: a workflow can run this
+  # repository's tests through a reusable-workflow caller, `make test`,
+  # `npx turbo run test`, `npx nx run-many -t test`, `pnpm -r test`,
+  # `yarn workspaces foreach run test` or `CI=1 npm test`, and every one of
+  # those reads as red. That is the same textual judgement core demoted
+  # quality.ci-runs-precommit for, citing reusable-workflow callers by name.
+  #
+  # The decidable half — a workflow triggered by push and pull_request exists
+  # at all — is already `required` in core as quality.ci-workflow, so this
+  # rule's marginal contribution at `required` would be exactly the part that
+  # is a judgement. references/typescript.md lists the false-fail population
+  # and tests/baseline-typescript.test.sh has a control for each shape in it.
+  #
+  # THE MATCHER IS WIDER THAN bash.ci-job's. It looks for a package manager
+  # and a script name rather than a path. It is narrowed in the two ways that
   # matter: the invocation must be in COMMAND POSITION, and the script name
   # must be `test`, or `test:` and a suffix, and nothing else — `npm run
   # testbuild` does not match. What is accepted:
@@ -410,6 +545,14 @@ rules:
   #                different files                (read files independently -> green)
   #   ci-testbuild `npm run testbuild`            (loosen the word boundary -> green)
   #
+  # ...and the FALSE-FAIL direction has controls of its own, which the first
+  # version of this rule did not: six shapes that genuinely run the tests and
+  # read as red, plus one that genuinely does not and reads as green (a `run:`
+  # heredoc body, where every line looks like command position to a
+  # line-oriented matcher). They assert today's verdicts so that the
+  # population is measured rather than described, and so that narrowing it
+  # later is a visible change.
+  #
   # THE DECIDABLE HALF ONLY. It does not assert that the tests pass, that they
   # cover anything, or that the job is a required status check — none of which
   # is decidable from a workflow file.
@@ -419,7 +562,7 @@ rules:
   # being looked for into "no if: at all".
   - id: ts.ci-runs-tests
     category: quality
-    severity: required
+    severity: recommended
     check:
       type: command
       cmd: |
@@ -469,7 +612,10 @@ rules:
       also the only place the suite runs for a pull request from outside the
       team, on a machine nobody has configured. Without it, whether this
       repository's tests passed before a merge is a question about somebody's
-      laptop.
+      laptop. It is `recommended` rather than `required` because it decides
+      that by matching a command line: a reusable-workflow caller, a Make
+      target, or a monorepo task runner all run the tests and all read as red
+      here, and core demoted its own pre-commit rule for the same reason.
 
   # The library-only gate, stated once here and repeated in four more queries:
   # `(.private == true) or ...`. See the block at the head of this file.
@@ -483,7 +629,7 @@ rules:
     check:
       type: file_matches
       path: package.json
-      query: '(.private == true) or (.exports != null)'
+      query: '((.private // false) | (. != false and . != 0 and . != "")) or (.exports != null)'
       expect: "true"
     remedy:
       type: manual
@@ -520,8 +666,19 @@ rules:
   # into a fail, so the rule would have reported the right verdict for the
   # wrong reason and gone green the day somebody made it defensive.
   #
-  # jq's `and` short-circuits, which is what keeps `has` from ever seeing a
-  # non-object.
+  # jq's `and` short-circuits, which is what keeps the subscript from ever
+  # being applied to a non-object.
+  #
+  # TWO SHAPES THE FIRST VERSION GOT WRONG, both found by review:
+  #
+  #   `{"./package.json": null}` — a null target is how `exports` BLOCKS a
+  #   subpath, so the key being present is not enough. The test is on the
+  #   value, not on `has`.
+  #
+  #   `{"./*": "./*"}` — the identity wildcard really does export
+  #   package.json, so failing it was a false red. Only the identity form is
+  #   accepted: `{"./*": "./dist/*"}` maps package.json to dist/package.json
+  #   and is still a defect, and there is a control for it.
   #
   # It is NOT gated on `private`, unlike the other packaging rules: the error
   # is thrown by the resolver, so a private package's own monorepo tooling
@@ -534,7 +691,9 @@ rules:
       path: package.json
       query: >-
         (.exports == null)
-        or (((.exports | type) == "object") and (.exports | has("./package.json")))
+        or (((.exports | type) == "object")
+            and ((((.exports["./package.json"])? // null) != null)
+                 or (((.exports["./*"])? // null) == "./*")))
       expect: "true"
     remedy:
       type: manual
@@ -568,16 +727,20 @@ rules:
       type: file_matches
       path: package.json
       query: >-
-        (.private == true)
+        ((.private // false) | (. != false and . != 0 and . != ""))
         or ((((.name // "") | tostring) | startswith("@")) | not)
         or ((((.publishConfig // {})
               | if type == "object" then (.access // "") else "" end) | tostring) != "")
       expect: "true"
     remedy:
-      type: merge_asset
-      src: typescript/publish-access-fragment.json
-      dest: package.json
-      strategy: deep_merge
+      type: manual
+      text: >-
+        Add `publishConfig.access` to package.json — `"public"` for a package
+        anyone may install, `"restricted"` for one only your npm organisation
+        may. ccg-apply deliberately cannot: this rule accepts either value
+        because the decision is the repository's, and a remedy that wrote
+        `public` unattended would be `ccg-apply` publishing a package the
+        repository never said was public.
     rationale: >-
       A scoped package defaults to `restricted` on npm, so the first
       `npm publish` of `@org/thing` from a repository with no paid npm
@@ -587,18 +750,24 @@ rules:
       means the value is reviewed once, in a diff, instead of living in
       whichever CI step somebody last edited.
 
-  # Two rules over publishConfig rather than one, and two one-key fragments
-  # rather than one two-key fragment: a remedy that set both would fix a
-  # finding the rule did not report, and deep_merge means the fragment wins on
-  # conflict — so a fragment carrying `access` would rewrite an `access:
-  # restricted` a repository had chosen deliberately.
+  # THIS ONE HAS A merge_asset AND ts.publish-access DOES NOT, and the
+  # difference is what the value means rather than how hard it is to write.
+  # `provenance: true` is a security posture with one correct setting for a
+  # package published from CI, and setting it changes nothing about who may
+  # install the package. `access` decides whether a package is public, which
+  # is not a decision ccg-apply gets to make for a repository that has never
+  # stated one — so that rule's remedy is `manual` and names both values.
+  #
+  # One key in the fragment, not two: a remedy that also set `access` would
+  # fix a finding its rule did not report, and deep_merge means the fragment
+  # wins on conflict.
   - id: ts.publish-provenance
     category: quality
     severity: recommended
     check:
       type: file_matches
       path: package.json
-      query: '(.private == true) or (.publishConfig.provenance == true)'
+      query: '((.private // false) | (. != false and . != 0 and . != "")) or (.publishConfig.provenance == true)'
       expect: "true"
     remedy:
       type: merge_asset
@@ -638,7 +807,8 @@ rules:
     check:
       type: command
       cmd: |
-        if [ "$(jq -r '.private == true' package.json 2>/dev/null)" = "true" ]; then
+        if [ "$(jq -r '(.private // false) | (. != false and . != 0 and . != "")' \
+          package.json 2>/dev/null)" = "true" ]; then
           exit 0
         fi
         raw="$(jq -r '(.repository // null)
@@ -695,7 +865,7 @@ rules:
       type: file_matches
       path: package.json
       query: >-
-        (.private == true)
+        ((.private // false) | (. != false and . != 0 and . != ""))
         or ((((.files // []) | type) == "array") and (((.files // []) | length) > 0))
       expect: "true"
     remedy:
