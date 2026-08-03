@@ -30,6 +30,21 @@ source "$SCRIPT_DIR/helpers.sh"
 source "$SCRIPT_DIR/lib/audit-cache.sh"
 # shellcheck source=bin/lib/remedies.sh
 source "$SCRIPT_DIR/../bin/lib/remedies.sh"
+
+# A REFUSED MERGE UNDER `set -e` ABORTS THIS WHOLE FILE — no `Results:` line
+# and no assertion naming the problem, which reads as a missing test rather
+# than a failing one. Found in tests/baseline-python.test.sh by a mutation
+# that deleted `subkeys` from a manifest and was caught by nothing; the same
+# shape was live here. Every unattended apply_remedy below goes through this
+# wrapper, and the tally is asserted just before finish_tests.
+MERGE_SEQ=0       # nosemgrep: constant-should-be-readonly -- counter, incremented by merge_ok
+MERGE_FAILURES="" # nosemgrep: constant-should-be-readonly -- accumulator, appended by merge_ok
+merge_ok() {
+  MERGE_SEQ=$((MERGE_SEQ + 1))
+  local rc=0
+  apply_remedy "$@" >/dev/null 2>&1 || rc=$?
+  [ "$rc" -eq 0 ] || MERGE_FAILURES="$MERGE_FAILURES #$MERGE_SEQ(exit $rc)"
+}
 # For _ccg_find, so the .ccgignore assertions at the end of this file measure
 # the engine's own pruning rather than a copy of it here.
 # shellcheck source=bin/lib/detect.sh
@@ -473,9 +488,9 @@ mkdir -p "$merged"
 printf '# kept by ccg\nrepos:\n  - repo: https://github.com/pre-commit/pre-commit-hooks\n    rev: cef0300fd0fc4d2a87a85fa2093c6b283ea36f4b\n    hooks:\n      - id: check-yaml\n' \
   >"$merged/.pre-commit-config.yaml"
 chmod 644 "$merged/.pre-commit-config.yaml"
-apply_remedy "$merge_rule" "$merged" "$ASSETS" 0 >/dev/null
+merge_ok "$merge_rule" "$merged" "$ASSETS" 0
 after_one="$(cat "$merged/.pre-commit-config.yaml")"
-apply_remedy "$merge_rule" "$merged" "$ASSETS" 0 >/dev/null
+merge_ok "$merge_rule" "$merged" "$ASSETS" 0
 after_two="$(cat "$merged/.pre-commit-config.yaml")"
 
 assert_eq "the merge appends the local hook to an existing config" "2" \
@@ -528,8 +543,8 @@ coexist() { # <name> <first rule> <second rule> → the repo dir
   mkdir -p "$dir"
   printf 'repos:\n  - repo: https://github.com/pre-commit/pre-commit-hooks\n    rev: cef0300fd0fc4d2a87a85fa2093c6b283ea36f4b\n    hooks:\n      - id: check-yaml\n' \
     >"$dir/.pre-commit-config.yaml"
-  apply_remedy "$2" "$dir" "$ASSETS" 0 >/dev/null
-  apply_remedy "$3" "$dir" "$ASSETS" 0 >/dev/null
+  merge_ok "$2" "$dir" "$ASSETS" 0
+  merge_ok "$3" "$dir" "$ASSETS" 0
   printf '%s' "$dir"
 }
 cfn_first="$(coexist cfn-first "$merge_rule" "$bash_rule")"
@@ -558,8 +573,8 @@ for order in "$cfn_first" "$bash_first"; do
     "$(yq -r '[.repos[].hooks[] | select(.id | test("^lint-")) | .files]
               | sort | join(" ")' "$order/.pre-commit-config.yaml")"
   cp "$order/.pre-commit-config.yaml" "$order/after-two"
-  apply_remedy "$merge_rule" "$order" "$ASSETS" 0 >/dev/null
-  apply_remedy "$bash_rule" "$order" "$ASSETS" 0 >/dev/null
+  merge_ok "$merge_rule" "$order" "$ASSETS" 0
+  merge_ok "$bash_rule" "$order" "$ASSETS" 0
   assert_exit_code "$name: re-merging both changes not one byte" 0 \
     cmp "$order/after-two" "$order/.pre-commit-config.yaml"
 done
@@ -572,7 +587,7 @@ customised="$WORK/customised"
 mkdir -p "$customised"
 printf 'repos:\n  - repo: local\n    hooks:\n      - id: lint-cfn\n        entry: scripts/ci/lint-cfn.sh\n        verbose: true\n' \
   >"$customised/.pre-commit-config.yaml"
-apply_remedy "$merge_rule" "$customised" "$ASSETS" 0 >/dev/null
+merge_ok "$merge_rule" "$customised" "$ASSETS" 0
 assert_eq "a customised lint-cfn hook is merged into, not duplicated" "1 true script" \
   "$(yq '[.repos[].hooks[] | select(.id == "lint-cfn")] | length' "$customised/.pre-commit-config.yaml") $(yq -r '.repos[0].hooks[0].verbose' "$customised/.pre-commit-config.yaml") $(yq -r '.repos[0].hooks[0].language' "$customised/.pre-commit-config.yaml")"
 
@@ -639,5 +654,11 @@ assert_eq "...and does not prune the shell sitting beside them" "1" \
 assert_eq "this repo's own audit has no failing cloudformation rule" "" \
   "$("$AUDIT" --repo "$ROOT" --baseline "$BASELINE" --offline --format json 2>/dev/null |
     jq -r '[.results[] | select(.stack == "cloudformation" and .status == "fail") | .id] | join(", ")')"
+
+# THE MERGE TALLY. Both halves: no merge failed, and the wrapper was
+# actually used 7 times — a count of zero would satisfy the first
+# assertion while proving nothing.
+assert_eq "every unattended merge in this file succeeded" "" "${MERGE_FAILURES# }"
+assert_eq "...and there were 7 of them" "7" "$MERGE_SEQ"
 
 finish_tests

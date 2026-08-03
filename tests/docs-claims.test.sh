@@ -1483,8 +1483,8 @@ skip_of() {
   yq -r '[.jobs["pre-commit"].steps[] | .run // ""]
          | map(select(test("pre-commit run"))) | .[0]' "$1"
 }
-claim references/bash.md 'now runs `SKIP=lint-bash,lint-cfn pre-commit run --all-files …`.' \
-  "SKIP=lint-bash,lint-cfn pre-commit run --all-files --show-diff-on-failure SKIP=lint-bash,lint-cfn pre-commit run --all-files --show-diff-on-failure" \
+claim references/bash.md 'now runs `SKIP=lint-bash,lint-cfn,ruff,ruff-check,ruff-format pre-commit run --all-files …`.' \
+  "SKIP=lint-bash,lint-cfn,ruff,ruff-check,ruff-format pre-commit run --all-files --show-diff-on-failure SKIP=lint-bash,lint-cfn,ruff,ruff-check,ruff-format pre-commit run --all-files --show-diff-on-failure" \
   "$(skip_of "$ASSETS/core/baseline.yml") $(skip_of "$ROOT/.github/workflows/baseline.yml")"
 # ...and the skip must not have broken the rule that asserts the hooks run.
 assert_eq "[references/bash.md] the Baseline asset still satisfies quality.ci-runs-precommit" \
@@ -1492,11 +1492,28 @@ assert_eq "[references/bash.md] the Baseline asset still satisfies quality.ci-ru
 
 # THE COMPLETENESS GUARD, derived from the filesystem on both sides. Pinning
 # the literal SKIP string above says the list has not changed; it says
-# nothing about the list being RIGHT. A later stack shipping a `repo: local`
-# hook and forgetting core's asset reintroduces the Baseline breakage in
-# every repository of that stack, with nothing red until a client sees it.
-# `lint-cfn` is already in the list ahead of task 5, so this guard is live
-# before the stack that needs it exists.
+# nothing about the list being RIGHT. A later stack shipping a hook and
+# forgetting core's asset reintroduces the Baseline breakage in every
+# repository of that stack, with nothing red until a client sees it.
+#
+# EVERY hook id, not only the `repo: local` ones, and that widening is a
+# correction rather than tidiness. The original guard encoded the reason
+# `lint-bash` needs skipping — a missing toolchain — as if it were the only
+# reason, so the python stack's HOSTED ruff hooks passed it while breaking the
+# job just as thoroughly: `pre-commit run --all-files` exits 1 with "files
+# were modified by this hook" whenever a formatter reformats anything, and
+# ruff-format's hit rate on a repository that has never been linted is
+# essentially 1. Whether pre-commit can BUILD the hook is a different question
+# from whether the hook can FAIL this job, and only the second one matters
+# here.
+# ONE EXPRESSION, used by the loop AND by the count that proves the loop
+# looked at something. Two copies is how the widening could be reverted while
+# both assertions stayed green: the loop would narrow to `repo: local`, the
+# count would keep reporting four, and "unskipped" would stay empty because
+# the ruff ids happen to be in SKIP today. Sharing the expression makes
+# narrowing it move the number.
+fragment_hook_ids() { yq -r '.repos[].hooks[].id' "$@"; }
+
 skip_ids="$(skip_of "$ASSETS/core/baseline.yml" | sed -n 's/^SKIP=\([^ ]*\).*/\1/p')"
 unskipped=""
 for frag in "$ASSETS"/*/precommit-fragment.yaml; do
@@ -1507,18 +1524,20 @@ for frag in "$ASSETS"/*/precommit-fragment.yaml; do
       *",$hook_id,"*) ;;
       *) unskipped="$unskipped $(basename "$(dirname "$frag")")/$hook_id" ;;
     esac
-  done < <(yq -r '.repos[] | select(.repo == "local") | .hooks[].id' "$frag")
+  done < <(fragment_hook_ids "$frag")
 done
-assert_eq "[references/bash.md] every stack's project-local hook id is in core's SKIP list" \
+assert_eq "[references/bash.md] every hook id any stack fragment merges in is in core's SKIP list" \
   "" "${unskipped# }"
-# ...and the guard is only worth anything if it looked at something.
-# "at least one", not exactly one: this pins that the guard above looked at
-# something, and it must not go red on the commit that adds a second stack's
-# fragment — which is a different property and a different task's problem.
-local_hook_count_all="$(yq -r '.repos[] | select(.repo == "local") | .hooks[].id' \
-  "$ASSETS"/*/precommit-fragment.yaml | grep -c .)"
-assert_eq "[references/bash.md] ...and there is at least one such hook to check" "yes" \
-  "$([ "$local_hook_count_all" -ge 1 ] && echo yes || echo no)"
+# ...and the guard is only worth anything if it looked at something. The names
+# rather than a count, because a count of four is also what a narrowed guard
+# reports the day a fifth hook is added.
+assert_eq "[references/bash.md] ...and the hooks it walks are all four, hosted and local alike" \
+  "lint-bash lint-cfn ruff-check ruff-format" \
+  "$(fragment_hook_ids "$ASSETS"/*/precommit-fragment.yaml |
+    grep -v '^---$' | sort | tr '\n' ' ' | sed 's/ $//')"
+assert_eq "[references/bash.md] ...of which exactly two are repo: local" "2" \
+  "$(yq -r '.repos[] | select(.repo == "local") | .hooks[].id' \
+    "$ASSETS"/*/precommit-fragment.yaml | grep -cv '^---$')"
 
 # THE FOURTH LEG OF THE EXIT CONTRACT, measured rather than asserted.
 # `semgrep scan` exits 0 when it finds things unless --error is passed, so
@@ -1985,7 +2004,7 @@ fi
 # Core's SKIP list, from this stack's side. The completeness guard in the bash
 # section is filesystem-derived and now walks two fragments; this pins the id
 # that guard is protecting.
-claim references/cloudformation.md '`SKIP=lint-bash,lint-cfn pre-commit run --all-files …`, and `lint-cfn` was put' \
+claim references/cloudformation.md '`SKIP=lint-bash,lint-cfn,ruff,ruff-check,ruff-format pre-commit run --all-files …`, and `lint-cfn` was put' \
   "lint-cfn" \
   "$(yq -r '.repos[] | select(.repo == "local") | .hooks[].id' \
     "$ASSETS/cloudformation/precommit-fragment.yaml")"
@@ -2281,8 +2300,12 @@ printf '*.lock\n' >"$py_lock_ignored/.gitignore"
 claim references/python.md 'It ships as *a lockfile is committed*, accepting `uv.lock`,' \
   "pass recommended" \
   "$(status_of "$py_lock_poetry" py.lockfile) $(severity_of py.lockfile)"
-claim references/python.md 'is checked, not assumed.' \
-  "fail" "$(status_of "$py_lock_ignored" py.lockfile)"
+py_lock_neveradded="$(py_claim_repo lockneveradded)"
+git -C "$py_lock_neveradded" init -q
+printf 'x\n' >"$py_lock_neveradded/uv.lock"
+claim references/python.md 'is checked, not assumed** — and the test is' \
+  "fail fail" \
+  "$(status_of "$py_lock_ignored" py.lockfile) $(status_of "$py_lock_neveradded" py.lockfile)"
 
 # py.no-setup-py is narrower than its name, and the extension case is why.
 py_setup_meta="$(py_claim_repo setupmeta '[project]
@@ -2300,12 +2323,58 @@ claim references/python.md 'A `setup.py` **still legitimately exists in a projec
   "fail pass pass" \
   "$(status_of "$py_setup_meta" py.no-setup-py) $(status_of "$py_setup_ext" py.no-setup-py) $(status_of "$py_setup_shim" py.no-setup-py)"
 
+# THE SENTENCE THAT WAS FALSE FOR TWO OF FOUR ROWS. references/python.md
+# claims every documented false-red population has a fixture; nothing used to
+# construct py.pyproject's (a Bash repo with a stray *.py — the stack's own
+# helper builds Python-only repos) or py.precommit-hook's (ruff in CI, no
+# pre-commit config). Both are built here as well as in the stack's own file,
+# because the claim is about the prose and the prose lives in this registry.
+py_stray="$WORK/pyclaim-stray"
+mkdir -p "$py_stray/scripts"
+printf '#!/usr/bin/env bash\nset -euo pipefail\necho hi\n' >"$py_stray/scripts/deploy.sh"
+printf 'print("helper")\n' >"$py_stray/scripts/gen.py"
+py_ruffci="$(py_claim_repo ruffci '[tool.ruff]
+line-length = 100')"
+mkdir -p "$py_ruffci/.github/workflows"
+printf 'name: CI\non:\n  push:\n  pull_request:\npermissions:\n  contents: read\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - run: uv run ruff check .\n' \
+  >"$py_ruffci/.github/workflows/ci.yml"
+claim references/python.md 'Every row above has a fixture in `tests/baseline-python.test.sh` constructing' \
+  "bash,python 4 fail" \
+  "$(cached_audit "$py_stray" | jq -r '.stacks | sort | join(",")') $(cached_audit "$py_stray" | jq '[.results[] | select(.stack == "python" and .severity == "required" and .status == "fail")] | length') $(status_of "$py_ruffci" py.precommit-hook)"
+
+# IMPORTANT 2 — the three machine-readable manifests that falsified the
+# `required` justification. All three now scanned; the Pipfile one also pins
+# that `-p toml` is mandatory, since a silently unparsed Pipfile would look
+# identical to an absent one.
+py_pipfile="$(py_claim_repo pipfile)"
+printf '[dev-packages]\npytest = ">=8"\n' >"$py_pipfile/Pipfile"
+py_setupcfg="$(py_claim_repo setupcfgtest)"
+printf '[options.extras_require]\ntest =\n    pytest>=8\n' >"$py_setupcfg/setup.cfg"
+py_hatch="$(py_claim_repo hatchtest '[tool.hatch.envs.default]
+dependencies = ["pytest>=8"]')"
+claim references/python.md '**Three of those were added after review**' \
+  "pass pass pass 1 0" \
+  "$(status_of "$py_pipfile" py.test-runner) $(status_of "$py_setupcfg" py.test-runner) $(status_of "$py_hatch" py.test-runner) $(py_rc yq -o=json '.' "$py_pipfile/Pipfile") $(py_rc yq -p toml -o=json '.' "$py_pipfile/Pipfile")"
+
+# IMPORTANT 4 — the rival scan was green on the population it calls commonest.
+py_rival_req="$(py_claim_repo rivalreq '[tool.ruff]
+line-length = 100')"
+printf 'black>=24\n' >"$py_rival_req/requirements-dev.txt"
+claim references/python.md '**And it walks the same file set `py.test-runner` does**' \
+  "fail" "$(status_of "$py_rival_req" py.ruff-format)"
+
 # The pre-commit composition point this stack has and the TypeScript one does
 # not, and the property that makes it possible: a hosted hook, so nothing joins
 # core's SKIP list.
 claim references/python.md '**It is a hosted hook, not `repo: local`.**' \
-  " SKIP=lint-bash,lint-cfn" \
-  "$(yq -r '[.repos[] | select(.repo == "local") | .hooks[].id] | join(",")' "$ASSETS/python/precommit-fragment.yaml") $(skip_of "$ASSETS/core/baseline.yml" | awk '{print $1}')"
+  " ruff-check,ruff-format" \
+  "$(yq -r '[.repos[] | select(.repo == "local") | .hooks[].id] | join(",")' "$ASSETS/python/precommit-fragment.yaml") $(yq -r '[.repos[].hooks[].id] | join(",")' "$ASSETS/python/precommit-fragment.yaml")"
+# ...and being hosted did NOT exempt it from core's SKIP list, which is the
+# correction the reviewer forced: a hook that rewrites files fails
+# `pre-commit run --all-files` whether or not pre-commit could build it.
+claim references/python.md '### Both ruff hooks are in core'"'"'s `SKIP=` list, and the first draft'"'"'s argument for leaving them out was wrong' \
+  "yes yes yes" \
+  "$(skip_of "$ASSETS/core/baseline.yml" | grep -q 'ruff-check' && echo yes || echo no) $(skip_of "$ASSETS/core/baseline.yml" | grep -q 'ruff-format' && echo yes || echo no) $(skip_of "$ASSETS/core/baseline.yml" | grep -qE 'SKIP=[^ ]*,ruff,' && echo yes || echo no)"
 # ...and it needs no path_exists gate, unlike the dependabot fragment, because
 # a fragment that is a valid config on its own survives the copy-verbatim path.
 py_fresh="$WORK/pyclaim-fresh"
@@ -2998,7 +3067,7 @@ assert_eq "every guardable document has at least one registered claim" "" \
 # edit with a number attached, which a reviewer sees. Bump it when you add a
 # claim; if you are bumping it downward, say in the commit message why the
 # claim stopped being measurable.
-readonly REGISTERED_CLAIMS=164
+readonly REGISTERED_CLAIMS=168
 assert_eq "this file registers $REGISTERED_CLAIMS documented claims (bump this when you add one)" \
   "$REGISTERED_CLAIMS" "$(grep -cE "$CLAIM_RE" "$SELF")"
 

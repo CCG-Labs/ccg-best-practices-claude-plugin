@@ -267,7 +267,9 @@ rules:
               ((.project?."optional-dependencies"? // {}) | strs),
               ((.project?.dependencies? // []) | strs),
               ((.tool?.uv?."dev-dependencies"? // []) | strs),
-              ((.tool?.pdm?."dev-dependencies"? // {}) | strs) ]
+              ((.tool?.pdm?."dev-dependencies"? // {}) | strs),
+              ((.tool?.hatch?.envs? // {}) | objects | [.[]?
+                 | ((.dependencies? // []), (.["extra-dependencies"]? // []))] | strs) ]
             | add // [];
           def keyed:
             [ ((.tool?.poetry?.group? // {}) | objects | .[]?
@@ -279,10 +281,37 @@ rules:
                | select(.key | test("^(black|yapf|autopep8|blue)$"))
                | "[tool." + .key + "]"),
             ((declared + keyed) | map(select(ascii_downcase | test(rivalre)))[]
-               | "the dependency \"" + . + "\"") ]
+               | "the dependency \"" + . + "\" in pyproject.toml") ]
           | unique | join(", ")' <<<"$doc")"
+        # THE SAME FILE SET py.test-runner WALKS, and for the same reason.
+        # Reading only pyproject.toml made this rule green on the exact
+        # population its own rationale calls commonest: Black needs no
+        # configuration, so `black` in a requirements-dev.txt with no
+        # [tool.black] table anywhere is two formatters and was a pass. The
+        # sibling rule forty lines down already walked these files.
+        while IFS= read -r -d '' f; do
+          hit="$(grep -Eio '^[[:space:]]*(black|yapf|autopep8|blue)([^A-Za-z0-9._-]|$)' "$f" |
+            tr -d '[:space:]' | sed 's/[^A-Za-z0-9._-]*$//' | sort -u | head -1)"
+          [ -n "$hit" ] || continue
+          rivals="${rivals:+$rivals, }the dependency \"$hit\" in ${f#./}"
+        done < <(find . -maxdepth 2 -type f \
+          \( -name 'requirements*.txt' -o -path './requirements/*.txt' \
+          -o -name 'setup.cfg' -o -name 'tox.ini' \) \
+          -not -path './.*' -print0 2>/dev/null)
+        if [ -f Pipfile ]; then
+          pipdoc="$(yq -p toml -o=json -I=0 '.' Pipfile 2>/dev/null)" || pipdoc=""
+          piphit="$([ -n "$pipdoc" ] && jq -r '
+            [ ((.["dev-packages"]? // {}) | objects | keys[]?),
+              ((.packages? // {}) | objects | keys[]?) ]
+            | map(select(ascii_downcase
+                | test("^ *(black|yapf|autopep8|blue)([^A-Za-z0-9._-]|$)")))
+            | first // ""' <<<"$pipdoc" 2>/dev/null)"
+          if [ -n "$piphit" ]; then
+            rivals="${rivals:+$rivals, }the dependency \"$piphit\" in Pipfile"
+          fi
+        fi
         if [ -z "$rivals" ]; then exit 0; fi
-        echo "pyproject.toml declares a second formatter alongside ruff ($rivals). ruff format and it will disagree, and whichever ran last wins."
+        echo "This repository declares a second formatter alongside ruff ($rivals). ruff format and it will disagree, and whichever ran last wins."
         exit 1
     remedy:
       type: manual
@@ -331,7 +360,14 @@ rules:
         for f in mypy.ini .mypy.ini; do
           if [ -f "$f" ]; then exit 0; fi
         done
-        if [ -f setup.cfg ] && grep -Eq '^[[:space:]]*\[mypy(-[^]]*)?\][[:space:]]*$' setup.cfg; then
+        # `[mypy]` EXACTLY, not `[mypy-<module>]`. An earlier version accepted
+        # both, which was a false pass rather than generosity: mypy treats
+        # `[mypy]` as the required global section and refuses a setup.cfg that
+        # has only per-module sections with "No [mypy] section in config
+        # file". Accepting `[mypy-foo.*]` alone would have reported a
+        # repository as type-checked when mypy will not read its config at
+        # all. There is a fixture for it.
+        if [ -f setup.cfg ] && grep -Eq '^[[:space:]]*\[mypy\][[:space:]]*$' setup.cfg; then
           exit 0
         fi
         if [ "$(jq -r '(.tool // {}) | if type == "object" then has("mypy") else false end' \
@@ -479,7 +515,9 @@ rules:
               ((.project?."optional-dependencies"? // {}) | strs),
               ((.project?.dependencies? // []) | strs),
               ((.tool?.uv?."dev-dependencies"? // []) | strs),
-              ((.tool?.pdm?."dev-dependencies"? // {}) | strs) ]
+              ((.tool?.pdm?."dev-dependencies"? // {}) | strs),
+              ((.tool?.hatch?.envs? // {}) | objects | [.[]?
+                 | ((.dependencies? // []), (.["extra-dependencies"]? // []))] | strs) ]
             | add // [];
           def keyed:
             [ ((.tool?.poetry?.group? // {}) | objects | .[]?
@@ -498,11 +536,35 @@ rules:
         done < <(find . -maxdepth 2 -type f \
           \( -name 'requirements*.txt' -o -path './requirements/*.txt' \) \
           -not -path './.*' -print0 2>/dev/null)
+        # setup.cfg's [options.extras_require] and [options] install_requires
+        # are one requirement per indented line, the same shape a requirements
+        # file has, so the same anchored pattern reads both. Not
+        # section-aware, and it does not need to be: nothing else in a
+        # setup.cfg puts a bare `pytest` at the start of a line.
+        if [ -f setup.cfg ]; then
+          scanned="$scanned setup.cfg"
+          if grep -Eiq '^[[:space:]]*pytest([^A-Za-z0-9._-]|$)' setup.cfg; then exit 0; fi
+        fi
+        # Pipfile is TOML, but it has no extension — so yq's format
+        # auto-detection picks YAML and the parse fails. `-p toml` is
+        # mandatory here and is the only place in this manifest that needs it.
+        # Pipenv's dependencies are mapping KEYS, like Poetry's.
+        if [ -f Pipfile ]; then
+          scanned="$scanned Pipfile"
+          pipdoc="$(yq -p toml -o=json -I=0 '.' Pipfile 2>/dev/null)" || pipdoc=""
+          if [ -n "$pipdoc" ] && [ "$(jq -r '
+            [ ((.["dev-packages"]? // {}) | objects | keys[]?),
+              ((.packages? // {}) | objects | keys[]?) ]
+            | map(select(ascii_downcase | test("^ *pytest([^A-Za-z0-9._-]|$)")))
+            | length > 0' <<<"$pipdoc" 2>/dev/null)" = "true" ]; then
+            exit 0
+          fi
+        fi
         if [ -f tox.ini ]; then
           scanned="$scanned tox.ini"
           if grep -Eiq '(^|[[:space:]])pytest([^A-Za-z0-9._-]|$)' tox.ini; then exit 0; fi
         fi
-        echo "pytest is not declared as a dependency anywhere this rule can read it: not in pyproject.toml's dependency groups, extras, uv, PDM or Poetry tables, and not in$([ -n "$scanned" ] && printf '%s' "$scanned" || printf ' any requirements*.txt or tox.ini, of which there are none')."
+        echo "pytest is not declared as a dependency anywhere this rule can read it: not in pyproject.toml's dependency groups, extras, uv, PDM, Hatch or Poetry tables, and not in$([ -n "$scanned" ] && printf '%s' "$scanned" || printf ' any requirements*.txt, setup.cfg, Pipfile or tox.ini, of which there are none')."
         exit 1
     remedy:
       type: manual
@@ -657,17 +719,35 @@ rules:
     check:
       type: command
       cmd: |
-        ignored=""
+        untracked=""
         for f in uv.lock poetry.lock pdm.lock Pipfile.lock requirements.lock; do
           [ -f "$f" ] || continue
-          if [ -e .git ] && git -c core.excludesFile=/dev/null check-ignore -q "$f" 2>/dev/null; then
-            ignored="$ignored $f"
+          # NOT TRACKED IS THE TEST, and it subsumes the gitignored case
+          # rather than sitting beside it. An earlier version asked only
+          # `check-ignore`, which passed a lockfile that was present, not
+          # ignored, and simply never added — the commonest way a lockfile is
+          # "not committed", and the one a fresh `uv lock` produces. `git
+          # ls-files --error-unmatch` answers the question the rule actually
+          # asks. `-c core.excludesFile=/dev/null` is kept so one developer's
+          # global ignore file cannot change a verdict.
+          if [ -e .git ]; then
+            if git -c core.excludesFile=/dev/null ls-files --error-unmatch -- "$f" \
+              >/dev/null 2>&1; then
+              exit 0
+            fi
+            if git -c core.excludesFile=/dev/null check-ignore -q "$f" 2>/dev/null; then
+              untracked="$untracked $f (ignored by .gitignore)"
+            else
+              untracked="$untracked $f (present but never git-added)"
+            fi
             continue
           fi
+          # No .git at all: nothing can be asked, and presence is the only
+          # honest answer available.
           exit 0
         done
-        if [ -n "$ignored" ]; then
-          echo "This repository has a lockfile ($ignored) but git is ignoring it, so it is never committed and nobody else's install is reproducible."
+        if [ -n "$untracked" ]; then
+          echo "This repository has a lockfile but git is not tracking it, so it is not committed and nobody else's install is reproducible:$untracked."
         else
           echo "No lockfile is committed: none of uv.lock, poetry.lock, pdm.lock, Pipfile.lock or requirements.lock exists, so two installs of this project a week apart can resolve to different versions of the same declared dependency."
         fi

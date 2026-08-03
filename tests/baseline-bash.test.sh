@@ -30,6 +30,21 @@ source "$SCRIPT_DIR/lib/audit-cache.sh"
 # shellcheck source=bin/lib/remedies.sh
 source "$SCRIPT_DIR/../bin/lib/remedies.sh"
 
+# A REFUSED MERGE UNDER `set -e` ABORTS THIS WHOLE FILE — no `Results:` line
+# and no assertion naming the problem, which reads as a missing test rather
+# than a failing one. Found in tests/baseline-python.test.sh by a mutation
+# that deleted `subkeys` from a manifest and was caught by nothing; the same
+# shape was live here. Every unattended apply_remedy below goes through this
+# wrapper, and the tally is asserted just before finish_tests.
+MERGE_SEQ=0       # nosemgrep: constant-should-be-readonly -- counter, incremented by merge_ok
+MERGE_FAILURES="" # nosemgrep: constant-should-be-readonly -- accumulator, appended by merge_ok
+merge_ok() {
+  MERGE_SEQ=$((MERGE_SEQ + 1))
+  local rc=0
+  apply_remedy "$@" >/dev/null 2>&1 || rc=$?
+  [ "$rc" -eq 0 ] || MERGE_FAILURES="$MERGE_FAILURES #$MERGE_SEQ(exit $rc)"
+}
+
 # Fixtures sit inside this repo and have no .git of their own, so git would
 # resolve their remote to this repo's origin. Same guard the rest of the
 # suite uses.
@@ -465,9 +480,9 @@ mkdir -p "$merged"
 printf '# kept by ccg\nrepos:\n  - repo: https://github.com/pre-commit/pre-commit-hooks\n    rev: cef0300fd0fc4d2a87a85fa2093c6b283ea36f4b\n    hooks:\n      - id: check-yaml\n' \
   >"$merged/.pre-commit-config.yaml"
 chmod 644 "$merged/.pre-commit-config.yaml"
-apply_remedy "$merge_rule" "$merged" "$ASSETS" 0 >/dev/null
+merge_ok "$merge_rule" "$merged" "$ASSETS" 0
 after_one="$(cat "$merged/.pre-commit-config.yaml")"
-apply_remedy "$merge_rule" "$merged" "$ASSETS" 0 >/dev/null
+merge_ok "$merge_rule" "$merged" "$ASSETS" 0
 after_two="$(cat "$merged/.pre-commit-config.yaml")"
 
 assert_eq "the merge appends the local hook to an existing config" "2" \
@@ -521,7 +536,7 @@ collide="$WORK/collide"
 mkdir -p "$collide"
 printf 'repos:\n  - repo: local\n    hooks:\n      - id: something-else\n        name: something else\n        entry: true\n        language: system\n' \
   >"$collide/.pre-commit-config.yaml"
-apply_remedy "$merge_rule" "$collide" "$ASSETS" 0 >/dev/null
+merge_ok "$merge_rule" "$collide" "$ASSETS" 0
 assert_eq "the merge lands lint-bash beside a local hook the repo already had" \
   "something-else,lint-bash" \
   "$(yq -r '[.repos[].hooks[].id] | join(",")' "$collide/.pre-commit-config.yaml")"
@@ -531,7 +546,7 @@ assert_eq "...in the one local block, not a second one" "1" \
 assert_eq "...and the rule the remedy exists for is now satisfied" "true" \
   "$(yq -r "$merge_query" "$collide/.pre-commit-config.yaml")"
 cp "$collide/.pre-commit-config.yaml" "$collide/after-one"
-apply_remedy "$merge_rule" "$collide" "$ASSETS" 0 >/dev/null
+merge_ok "$merge_rule" "$collide" "$ASSETS" 0
 assert_exit_code "...and a second merge into it changes nothing at all" 0 \
   cmp "$collide/after-one" "$collide/.pre-commit-config.yaml"
 
@@ -618,5 +633,11 @@ assert_contains "...and the extractor actually found the semgrep command" \
 assert_eq "this repo's own audit has no failing bash rule" "" \
   "$("$AUDIT" --repo "$ROOT" --baseline "$BASELINE" --offline --format json 2>/dev/null |
     jq -r '[.results[] | select(.stack == "bash" and .status == "fail") | .id] | join(", ")')"
+
+# THE MERGE TALLY. Both halves: no merge failed, and the wrapper was
+# actually used 4 times — a count of zero would satisfy the first
+# assertion while proving nothing.
+assert_eq "every unattended merge in this file succeeded" "" "${MERGE_FAILURES# }"
+assert_eq "...and there were 4 of them" "4" "$MERGE_SEQ"
 
 finish_tests

@@ -31,6 +31,21 @@ source "$SCRIPT_DIR/lib/audit-cache.sh"
 # shellcheck source=bin/lib/remedies.sh
 source "$SCRIPT_DIR/../bin/lib/remedies.sh"
 
+# A REFUSED MERGE UNDER `set -e` ABORTS THIS WHOLE FILE — no `Results:` line
+# and no assertion naming the problem, which reads as a missing test rather
+# than a failing one. Found in tests/baseline-python.test.sh by a mutation
+# that deleted `subkeys` from a manifest and was caught by nothing; the same
+# shape was live here. Every unattended apply_remedy below goes through this
+# wrapper, and the tally is asserted just before finish_tests.
+MERGE_SEQ=0       # nosemgrep: constant-should-be-readonly -- counter, incremented by merge_ok
+MERGE_FAILURES="" # nosemgrep: constant-should-be-readonly -- accumulator, appended by merge_ok
+merge_ok() {
+  MERGE_SEQ=$((MERGE_SEQ + 1))
+  local rc=0
+  apply_remedy "$@" >/dev/null 2>&1 || rc=$?
+  [ "$rc" -eq 0 ] || MERGE_FAILURES="$MERGE_FAILURES #$MERGE_SEQ(exit $rc)"
+}
+
 # Fixtures sit inside this repo and have no .git of their own, so git would
 # resolve their remote to this repo's origin. Same guard the rest of the
 # suite uses.
@@ -666,9 +681,9 @@ merged="$WORK/merged"
 mkdir -p "$merged/.github"
 cp "$ASSETS/core/dependabot.yml" "$merged/.github/dependabot.yml"
 chmod 644 "$merged/.github/dependabot.yml"
-apply_remedy "$merge_rule" "$merged" "$ASSETS" 0 >/dev/null
+merge_ok "$merge_rule" "$merged" "$ASSETS" 0
 after_one="$(cat "$merged/.github/dependabot.yml")"
-apply_remedy "$merge_rule" "$merged" "$ASSETS" 0 >/dev/null
+merge_ok "$merge_rule" "$merged" "$ASSETS" 0
 after_two="$(cat "$merged/.github/dependabot.yml")"
 assert_eq "the merge appends npm to core's two ecosystems" "github-actions pre-commit npm" \
   "$(yq -r '[.updates[]["package-ecosystem"]] | join(" ")' "$merged/.github/dependabot.yml")"
@@ -690,7 +705,7 @@ dep_custom="$WORK/dep-custom"
 mkdir -p "$dep_custom/.github"
 printf 'version: 2\nupdates:\n  - package-ecosystem: npm\n    directory: "/"\n    schedule:\n      interval: weekly\n    labels: [deps]\n' \
   >"$dep_custom/.github/dependabot.yml"
-apply_remedy "$merge_rule" "$dep_custom" "$ASSETS" 0 >/dev/null
+merge_ok "$merge_rule" "$dep_custom" "$ASSETS" 0
 assert_eq "a customised npm entry is merged into, not duplicated" "1 deps 5" \
   "$(yq '[.updates[] | select(.["package-ecosystem"] == "npm")] | length' "$dep_custom/.github/dependabot.yml") $(yq -r '.updates[0].labels[0]' "$dep_custom/.github/dependabot.yml") $(yq -r '.updates[0]["open-pull-requests-limit"]' "$dep_custom/.github/dependabot.yml")"
 # ...and the fragment's value wins on a scalar conflict, which is the
@@ -845,5 +860,11 @@ assert_eq "...and there is no package.json at its root to make it one" "no" \
 assert_eq "this repo's own audit has no failing typescript rule" "" \
   "$("$AUDIT" --repo "$ROOT" --baseline "$BASELINE" --offline --format json 2>/dev/null |
     jq -r '[.results[] | select(.stack == "typescript" and .status == "fail") | .id] | join(", ")')"
+
+# THE MERGE TALLY. Both halves: no merge failed, and the wrapper was
+# actually used 3 times — a count of zero would satisfy the first
+# assertion while proving nothing.
+assert_eq "every unattended merge in this file succeeded" "" "${MERGE_FAILURES# }"
+assert_eq "...and there were 3 of them" "3" "$MERGE_SEQ"
 
 finish_tests

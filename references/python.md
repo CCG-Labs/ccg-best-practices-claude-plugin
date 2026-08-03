@@ -155,10 +155,17 @@ them later is a visible change.
 
 | rule | how a compliant repo fails it | why that is accepted |
 |---|---|---|
-| `py.pyproject` | a repository detected by **one stray `*.py`** — a helper script in a Bash or CloudFormation repo — has no `pyproject.toml` | the remedy is a `copy_asset`, so one `ccg-apply` clears it unattended. And the finding is not really wrong: a `*.py` file that nothing lints, type-checks or tests is what this stack exists to notice. |
+| `py.pyproject` | a repository detected by **one stray `*.py`** — a helper script in a Bash or CloudFormation repo — has no `pyproject.toml`. **Four** required rules fire, not one (`py.pyproject`, `py.ruff-config`, `py.test-runner`, `py.precommit-hook`), and "one `ccg-apply` clears it" means writing a `pyproject.toml`, a Python CI workflow and two ruff hooks into a Bash repository over one helper script. | still accepted, but the price is the four rules and the scaffold, not one line. The remedies are all unattended, which is more than any other required-rule false red in this plan manages; and the finding is not really wrong — a `*.py` file that nothing lints, type-checks or tests is what this stack exists to notice. A repository that genuinely wants the helper ignored has `.ccgignore`. |
+| `py.pyproject` (second population) | **a monorepo.** Compliant Python under `services/api/` makes `detect_stacks` report `python` for the whole tree, but every check here resolves from the repository root, so three or four required rules go red against a project that would pass all of them one directory down. | not fixed, and not cheap to fix: per-project auditing is an engine feature (`--repo` already exists, so `ccg-audit --repo services/api` is the workaround) rather than a manifest one. Measured with a fixture that asserts both halves — the nested project passes at its own root and fails from the top. |
 | `py.ruff-config` | a repository that lints with **flake8, pylint or Black** and has never installed ruff | this is the `ts.test-runner` precedent, not the `ts.prettier` one. `ts.prettier` is `recommended` because Biome formats a repository just as well; here ruff *implements* flake8's, isort's and pyupgrade's rules rather than competing with them, so the migration is mechanical and `ruff check` over a flake8-clean repository is close to silent. The house names one tool so that one command means the same thing everywhere. |
-| `py.test-runner` | a **noxfile.py** that installs pytest in a session, or a conda `environment.yml` | a noxfile is a Python program; knowing what it installs means executing it. Every *declarative* location is accepted — see the next section. |
+| `py.test-runner` | a **noxfile.py** that installs pytest in a session, or a conda `environment.yml` | a noxfile is a Python program; knowing what it installs means executing it, and a conda environment is not a Python packaging manifest at all. Every *declarative* location is accepted — see the next section, which lists thirteen. |
 | `py.precommit-hook` | a repository that runs ruff **only in CI** and has no pre-commit config | the remedy is a merge that always succeeds, so one `ccg-apply` clears it; and `bash.precommit-hook` and `cfn.precommit-hook` already make the same call at the same severity. |
+
+Every row above has a fixture in `tests/baseline-python.test.sh` constructing
+that population and asserting today's verdict, and the sentence you are
+reading is registered in `tests/docs-claims.test.sh` — it was false for two of
+the rows when it was first written, which is why it is now measured rather
+than asserted in prose.
 
 ### The demotion: `py.ci-runs-tests` is `recommended`, and the brief asked for `required`
 
@@ -201,10 +208,27 @@ Accepted, each with its own fixture:
 | `[project.dependencies]` | a runtime dependency counts |
 | `[tool.uv] dev-dependencies` | uv's own, string list |
 | `[tool.pdm.dev-dependencies]` | PDM's, string lists |
+| `[tool.hatch.envs.<name>] dependencies` / `extra-dependencies` | Hatch's, string lists |
 | `[tool.poetry.group.<name>.dependencies]` | **mapping keys**, not strings |
 | `[tool.poetry.dev-dependencies]` | legacy Poetry, mapping keys |
+| `[tool.poetry.dependencies]` | legacy Poetry runtime, mapping keys |
 | `requirements*.txt` at the root, and `requirements/*.txt` | one requirement per line |
+| `setup.cfg` — `[options.extras_require]`, `install_requires` | one requirement per indented line |
+| `Pipfile` — `[dev-packages]`, `[packages]` | **mapping keys**; and see below |
 | `tox.ini` | anywhere in the file |
+
+**Three of those were added after review**, and the reason is worth recording
+because it is a self-contradiction rather than an omission. `Pipfile`,
+`setup.cfg [options.extras_require]` and `[tool.hatch.envs.*]` are all
+machine-readable manifests, so all three falsified the justification above —
+which rests `required` on the residual being *only* places that are not. The
+stack contradicted itself twice over: `py.lockfile` already accepted
+`Pipfile.lock` and `py.ci-runs-tests` already accepted `hatch run`. Scanned
+rather than argued away.
+
+**A `Pipfile` has no extension**, so yq's format auto-detection picks YAML and
+the parse fails. `-p toml` is mandatory there and it is the only place in this
+manifest that needs it — measured on both yq versions, with a fixture.
 
 **Poetry's dependencies are mapping keys rather than strings**, which is the
 half a scan written over string values misses entirely — `pytest = "^8.0"`.
@@ -286,15 +310,30 @@ accepts every runner. **The scaffold is uv-based; the rules are about
 properties, not products.** The rationale is written to match the check rather
 than the other way round.
 
-**"Committed" is checked, not assumed.** A lockfile that exists in the working
-tree but is matched by `.gitignore` is not committed and nobody else's install
-is reproducible — `*.lock` in a `.gitignore` is a real pattern, usually copied
-in from a template. The check consults git the way core's
-`agent.settings-local-ignored` does, with `-c core.excludesFile=/dev/null` so
-one developer's global ignore file cannot change the verdict, and the two
-findings are worded differently because they have different fixes. A
-repository with no `.git` at all skips the test and treats presence as enough,
-which is the only honest answer available there.
+**"Committed" is checked, not assumed** — and the test is
+`git ls-files --error-unmatch`, not `git check-ignore`. The first version
+asked only whether the lockfile was *ignored*, which made the claim half true:
+it caught `*.lock` in a `.gitignore`, and it passed a lockfile that was
+present, not ignored, and simply never `git add`ed — which is the commonest
+way a lockfile is uncommitted and exactly what a fresh `uv lock` leaves
+behind. Tracking subsumes both.
+
+Three states, three verdicts, and the two failures are worded differently
+because the fixes differ — `git add` versus editing `.gitignore`:
+
+| state | verdict |
+|---|---|
+| tracked by git | pass |
+| present, not ignored, never added | **fail** — `present but never git-added` |
+| present and matched by `.gitignore` | **fail** — `ignored by .gitignore` |
+| absent | **fail** — names all five filenames |
+
+`-c core.excludesFile=/dev/null` is kept so one developer's global ignore file
+cannot change a verdict, the way core's `agent.settings-local-ignored` does
+it. A repository with no `.git` at all cannot be asked, so it treats presence
+as enough — the only honest answer available there, and what keeps the five
+filename-acceptance fixtures meaningful, since none of them is a git
+repository.
 
 ## `py.no-setup-py` is narrower than its name, deliberately
 
@@ -365,6 +404,21 @@ have two formatters is `black` in a dev group and no table anywhere. A rule
 that only read tables would have passed that repository while reporting the
 rare case.
 
+**And it walks the same file set `py.test-runner` does**, which is a fix
+rather than a flourish. The first version read only `pyproject.toml` while its
+sibling forty lines away — with the same jq — also walked `requirements*.txt`
+and `tox.ini`. So `black>=24` in a `requirements-dev.txt` with no
+`[tool.black]` table anywhere scored a **pass**: the rule was green on
+precisely the population the paragraph above calls commonest. It now reads
+`requirements*.txt`, `requirements/*.txt`, `setup.cfg`, `tox.ini` and
+`Pipfile` as well, and names the file it found the rival in.
+
+**One fixture per jq leg**, thirteen of them, because an aggregate verdict
+cannot say which leg produced it. The first version had four fixtures against
+nine legs and deleting `((.project?.dependencies? // []) | strs),` from the
+scan was caught by nothing — the test's own wording, "the four dependency
+spellings", was the tell.
+
 ### `py.mypy-strict` reads config files, not command lines
 
 The ini files are **grepped, not parsed**, and the pattern is not
@@ -422,10 +476,10 @@ all three:
    `pre-commit/mirrors-eslint` and `pre-commit/mirrors-prettier`, which their
    authors archived.
 2. **It is a hosted hook, not `repo: local`.** So it needs no
-   `scripts/ci/*.sh`, it does not turn every Python repository into a Bash
-   repository, and **it adds no id to core's `SKIP=` list** — that list exists
-   to keep core's stack-independent Baseline job from needing a stack's
-   toolchain, and pre-commit installs a hosted hook's environment itself.
+   `scripts/ci/*.sh` and it does not turn every Python repository into a Bash
+   repository. It does **not** follow that a hosted hook is exempt from
+   `SKIP=` — see the section below, which is the one thing this stack got
+   wrong first time.
 3. `py.precommit-hook` owns it, so the remedy has a rule to hang off.
 
 **No `path_exists` gate here, unlike Dependabot**, and the difference is what
@@ -441,13 +495,51 @@ directions are measured: a repository that added `args: [--fix]` keeps it and
 gets no second entry, and dropping `subkeys` is refused with the target left
 unchanged.
 
-**The consequence of the hosted form, stated plainly.** Core's Baseline
-workflow runs `SKIP=lint-bash,lint-cfn pre-commit run --all-files`, and these
-two hooks are not in that list, so after the fragment lands **core's own job
-runs ruff over the repository**. That is the hook doing its job — core already
-ships gitleaks on exactly those terms — and it is why the ruff config this
-stack scaffolds selects a conventional starter set (`E`, `F`, `I`, `UP`, `B`)
-rather than an opinionated one.
+### Both ruff hooks are in core's `SKIP=` list, and the first draft's argument for leaving them out was wrong
+
+`assets/core/baseline.yml` runs
+`SKIP=lint-bash,lint-cfn,ruff,ruff-check,ruff-format pre-commit run --all-files …`.
+
+The first version of this stack left them out, reasoning that `SKIP=` exists
+to stop core's stack-independent Baseline job from needing a stack's
+toolchain, and that a hosted hook builds its own environment so the reason
+does not apply. **That reasoning is correct on its own axis and reaches the
+wrong answer**, because a missing toolchain is not the only way a hook fails
+that job:
+
+`pre-commit run --all-files` **exits 1 with `files were modified by this
+hook`** whenever a hook rewrites a file. `ruff-format` is such a hook, and
+`ruff-check` under the `select = ["E", "F", "I", "UP", "B"]` and
+`line-length = 100` this stack scaffolds has a hit rate close to 1 on code
+that has never been linted — which is exactly the population `copy_asset`
+lands this scaffold in, since it never overwrites an existing
+`pyproject.toml`. So core's Baseline job would have gone red on the next push
+in **every** scaffolded Python repository.
+
+**The gitleaks analogy the first draft leaned on does not hold.** Core does
+run gitleaks unskipped, but gitleaks fires only on a real secret: its rate on
+a clean repository is 0, and when it fires there is a defect. A formatter's
+rate on unformatted code is 1, and when it fires there is a style difference.
+A defect detector may gate that job; a style gate may not.
+
+**Nothing is lost by skipping**, which is what makes this cheap rather than a
+trade: `assets/python/ci-workflow.yml` already runs `uv run ruff check .` and
+`uv run ruff format --check .`, the same two tools in their non-rewriting
+form, on the same triggers. This is exactly the "the gate is not lost, it
+moves" pattern core's own comment describes for bash and CloudFormation, at
+zero coverage cost. A developer running `pre-commit run` locally sets no
+`SKIP` and gets the real hooks, which is where a rewriting hook belongs.
+
+`ruff` — upstream's legacy alias — is in the list too, because
+`py.precommit-hook` accepts a repository that pinned the old id and core must
+not break that repository either. An id in `SKIP=` that no hook uses is
+ignored.
+
+**The completeness guard was widened to match.** It walked `repo: local`
+hooks only, which encoded the bash stack's reason as though it were the only
+one and would have waved these two through; `tests/docs-claims.test.sh` now
+derives the required set from **every** hook id in every
+`assets/*/precommit-fragment.yaml`.
 
 **`ruff-check` rather than `ruff`:** upstream renamed the linting hook and
 keeps `ruff` as a documented legacy alias. The rule accepts either id, so a

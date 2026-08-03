@@ -35,24 +35,48 @@ jobs:
         with:
           python-version: "3.x"
       - run: python -m pip install --disable-pip-version-check pre-commit
-      # SKIP names the project-local hooks the PER-STACK manifests merge into
+      # SKIP names EVERY hook the per-stack manifests merge into
       # .pre-commit-config.yaml, and it is what keeps this job stack-
-      # independent in fact and not merely in intent. Those hooks shell out to
-      # a stack's toolchain — the bash one needs shfmt, semgrep and gitleaks —
-      # and this job installs pre-commit and nothing else, by design. Without
-      # SKIP, adding the bash stack to a repository turns THIS workflow red on
-      # the next push, in every client repo, over tools it was never meant to
-      # have.
+      # independent in fact and not merely in intent. Without it, adding a
+      # stack to a repository turns THIS workflow red on the next push, in
+      # every client repo. There are two ways that happens and the list covers
+      # both:
+      #
+      #   MISSING TOOLCHAIN. lint-bash and lint-cfn are `repo: local` hooks
+      #   that shell out to a stack's tools — the bash one needs shfmt,
+      #   semgrep and gitleaks — and this job installs pre-commit and nothing
+      #   else, by design.
+      #
+      #   A HOOK THAT REWRITES FILES. ruff-check and ruff-format are HOSTED
+      #   hooks, so pre-commit builds their environment itself and the
+      #   toolchain argument does not apply to them — but `pre-commit run
+      #   --all-files` exits 1 with "files were modified by this hook" the
+      #   moment a formatter reformats anything, and a formatter's hit rate on
+      #   code that has never been linted is essentially 1. The python stack
+      #   lands precisely on repositories that have never been linted. That is
+      #   NOT the same trade as the gitleaks hook this baseline runs
+      #   unskipped: gitleaks fires only on a real secret, so its rate on a
+      #   clean repository is 0. A defect detector may gate this job; a style
+      #   gate may not.
       #
       # The gate is not lost, it moves: each stack ships its own workflow
-      # (.github/workflows/bash-lint.yml) that installs the toolchain and runs
-      # the same script over the same files, and a developer running
-      # `pre-commit run` locally sets no SKIP and gets the real hook. What is
-      # deliberately NOT done is letting the hook script exit 0 when its tools
-      # are missing: lint-bash.sh exits 3 and says so, because "nothing was
-      # checked" must never be reported as "nothing was found". Skipping is
-      # loud here too — pre-commit prints `lint-bash....Skipped` in the log.
+      # (.github/workflows/bash-lint.yml, .github/workflows/python-ci.yml)
+      # that installs the toolchain and runs the same checks over the same
+      # files — python-ci.yml runs `uv run ruff check .` and
+      # `uv run ruff format --check .`, which is the same gate in the
+      # non-rewriting form — and a developer running `pre-commit run` locally
+      # sets no SKIP and gets the real hooks. What is deliberately NOT done is
+      # letting a hook script exit 0 when its tools are missing: lint-bash.sh
+      # exits 3 and says so, because "nothing was checked" must never be
+      # reported as "nothing was found". Skipping is loud here too —
+      # pre-commit prints `lint-bash....Skipped` in the log.
+      #
+      # `ruff` is the legacy alias upstream kept for `ruff-check`, and
+      # py.precommit-hook accepts it, so a repository pinned to the old id
+      # must be skipped as well.
       #
       # An id in SKIP that no hook uses is ignored, so this list is safe on a
-      # repository with no stack hooks at all.
-      - run: SKIP=lint-bash,lint-cfn pre-commit run --all-files --show-diff-on-failure
+      # repository with no stack hooks at all. tests/docs-claims.test.sh
+      # derives the required set from every assets/*/precommit-fragment.yaml
+      # and fails if any hook id is missing from here.
+      - run: SKIP=lint-bash,lint-cfn,ruff,ruff-check,ruff-format pre-commit run --all-files --show-diff-on-failure

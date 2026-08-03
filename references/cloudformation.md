@@ -400,7 +400,7 @@ than guess; `baseline/SCHEMA.md` is the normative statement.
 ## Core's Baseline job already skips this hook
 
 `assets/core/baseline.yml` runs
-`SKIP=lint-bash,lint-cfn pre-commit run --all-files …`, and `lint-cfn` was put
+`SKIP=lint-bash,lint-cfn,ruff,ruff-check,ruff-format pre-commit run --all-files …`, and `lint-cfn` was put
 in that list by the bash task, ahead of this one, for the reason
 `references/bash.md` sets out at length: core's Baseline job installs
 pre-commit and nothing else, and a project-local hook that shells out to a

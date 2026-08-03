@@ -202,6 +202,12 @@ apply_remedy "$TOML_MERGE_RULE" "$toml_target" "$WORK/toml-assets" 0 >/dev/null 
 # pins, refuses outright; a current yq succeeds and reflows the file — so the
 # assertion is the property that holds either way and is the reason for the
 # decision: no manifest rule may rely on it.
+#
+# The "either refuses or reflows" assertion below is deliberately weak, and
+# BOTH ARMS ARE PINNED SEPARATELY so it cannot pass vacuously: on a yq that
+# refuses, the target must be untouched; on a yq that succeeds, the merge must
+# actually have landed. An earlier version asserted only the disjunction,
+# which on a current yq was satisfied by any change at all.
 assert_eq "no rule in the manifest merges into pyproject.toml" "" \
   "$(yq -r '[.rules[] | select(.remedy.type == "merge_asset" and .remedy.dest == "pyproject.toml") | .id] | join(", ")' "$MANIFEST")"
 assert_eq "...and the only remedy that writes it at all is a whole-file copy_asset" \
@@ -210,8 +216,17 @@ assert_eq "...and the only remedy that writes it at all is a whole-file copy_ass
 # ...and the merge really is the thing that cannot be relied on: on the pinned
 # yq it exits non-zero and leaves the file untouched, so this records which
 # way this machine's yq went rather than asserting one of them.
-assert_eq "a TOML merge either refuses or reflows, and this run recorded one of the two" "yes" \
-  "$([ "$toml_merge_rc" -ne 0 ] || ! cmp -s "$PROBE_TOML" "$toml_target/pyproject.toml" && echo yes || echo no)"
+if [ "$toml_merge_rc" -ne 0 ]; then
+  assert_eq "this yq REFUSES a TOML merge, and leaves the target byte-for-byte unchanged" "same" \
+    "$(cmp -s "$PROBE_TOML" "$toml_target/pyproject.toml" && echo same || echo differs)"
+  assert_eq "...which is the arm the pinned v4.44.3 takes, so no remedy may rely on the other" "yes" \
+    "$([ "$toml_merge_rc" -ne 0 ] && echo yes || echo no)"
+else
+  assert_eq "this yq ACCEPTS a TOML merge, and the fragment's value really landed" "100" \
+    "$(yq -r '.tool.ruff."line-length"' "$toml_target/pyproject.toml" 2>/dev/null)"
+  assert_eq "...and it rewrote the file rather than leaving it alone, which is the lossy half" "differs" \
+    "$(cmp -s "$PROBE_TOML" "$toml_target/pyproject.toml" && echo same || echo differs)"
+fi
 
 echo "Testing python stack — the bare fixture, rule by rule"
 
@@ -248,6 +263,73 @@ assert_eq "the three gated rules declare their precondition in applies_when" \
   "$(for id in py.ruff-format py.requires-python py.dependabot; do
     printf '%s ' "$(id="$id" yq -r '.rules[] | select(.id == strenv(id)) | .applies_when.path_exists' "$MANIFEST")"
   done | sed 's/ $//')"
+
+echo "Testing python stack — the documented false-red populations, constructed"
+
+# references/python.md's severity section claims each required rule's
+# false-red population has a fixture asserting today's verdict. It was true
+# for two of four: nothing here built py.pyproject's population (a Bash or
+# CloudFormation repository carrying one stray *.py, which py_repo cannot
+# produce because it builds Python-only repos) or py.precommit-hook's (ruff
+# in CI and no pre-commit config). Both are built here, and the claim is
+# registered in tests/docs-claims.test.sh.
+
+# A BASH repository with one helper script. detect_stacks reports BOTH stacks,
+# which is the point: the python manifest loads on the strength of the *.py.
+stray_py="$WORK/stray-py"
+mkdir -p "$stray_py/scripts"
+printf '#!/usr/bin/env bash\nset -euo pipefail\necho hi\n' >"$stray_py/scripts/deploy.sh"
+printf 'print("a helper nobody packages")\n' >"$stray_py/scripts/gen.py"
+assert_eq "a bash repo with one stray *.py is detected as both stacks" "bash,python" \
+  "$(cached_audit "$stray_py" | jq -r '.stacks | sort | join(",")')"
+# FOUR required rules fire on it, not one. That is the real blast radius of
+# py.pyproject's documented false red, and stating "one ccg-apply clears it"
+# without this number understates what lands in the repository.
+assert_eq "...and four required python rules fire on it" \
+  "py.precommit-hook py.pyproject py.ruff-config py.test-runner" \
+  "$(cached_audit "$stray_py" |
+    jq -r '[.results[] | select(.stack == "python" and .severity == "required"
+            and .status == "fail") | .id] | sort | join(" ")')"
+
+# A repository that runs ruff in CI and keeps no pre-commit config —
+# py.precommit-hook's documented false red.
+ruff_ci_only="$(py_repo ruff-ci-only '[tool.ruff]
+line-length = 100')"
+mkdir -p "$ruff_ci_only/.github/workflows"
+printf 'name: CI\non:\n  push:\n  pull_request:\npermissions:\n  contents: read\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - run: uv run ruff check .\n      - run: uv run ruff format --check .\n' \
+  >"$ruff_ci_only/.github/workflows/ci.yml"
+assert_eq "a repo that runs ruff only in CI fails py.precommit-hook (documented)" "fail required" \
+  "$(cached_status "$ruff_ci_only" py.precommit-hook) $(id=py.precommit-hook yq -r '.rules[] | select(.id == strenv(id)) | .severity' "$MANIFEST")"
+assert_eq "...while py.ruff-config, which that repo does satisfy, passes" "pass" \
+  "$(cached_status "$ruff_ci_only" py.ruff-config)"
+
+# THE MONOREPO SHAPE, also documented and also unconstructed before now. Every
+# check in this manifest is ROOT-relative, but detection walks the whole tree,
+# so compliant Python under services/api/ loads the manifest and then fails
+# almost all of it.
+monorepo="$WORK/monorepo"
+mkdir -p "$monorepo/services/api"
+printf 'def main() -> None:\n    pass\n' >"$monorepo/services/api/app.py"
+cp "$ASSETS/python/pyproject.toml" "$monorepo/services/api/pyproject.toml"
+printf 'version = 1\n' >"$monorepo/services/api/uv.lock"
+assert_eq "a monorepo with compliant python in a subdirectory is detected as python" "python" \
+  "$(cached_audit "$monorepo" | jq -r '.stacks | join(",")')"
+# ALL FOUR, not three. Every check in this manifest resolves its paths from
+# the repository root, and nothing walks subdirectories looking for a nested
+# project — so a perfectly compliant service under services/api/ scores zero
+# on the stack it triggered. Measured rather than reasoned: a first draft of
+# this assertion guessed py.test-runner would survive on its depth-2
+# requirements scan, and it does not, because that scan looks for
+# requirements*.txt and not for a nested pyproject.toml.
+assert_eq "...and ALL FOUR required rules go red, because every check is root-only" \
+  "py.precommit-hook py.pyproject py.ruff-config py.test-runner" \
+  "$(cached_audit "$monorepo" |
+    jq -r '[.results[] | select(.stack == "python" and .severity == "required"
+            and .status == "fail") | .id] | sort | join(" ")')"
+# ...and the nested project really is compliant, or the row above is measuring
+# a broken fixture rather than the root-only limitation.
+assert_eq "...on a nested project that would pass every one of them at the root" "pass pass pass" \
+  "$(cached_status "$monorepo/services/api" py.pyproject) $(cached_status "$monorepo/services/api" py.ruff-config) $(cached_status "$monorepo/services/api" py.test-runner)"
 
 echo "Testing python stack — the compliant fixture"
 
@@ -389,14 +471,52 @@ rf_uv="$(py_repo rf-uv '[tool.uv]
 dev-dependencies = ["autopep8>=2"]')"
 rf_poetry="$(py_repo rf-poetry '[tool.poetry.group.dev.dependencies]
 black = "^24.0"')"
+rf_runtime="$(py_repo rf-runtime '[project]
+dependencies = ["black"]')"
+rf_pdm="$(py_repo rf-pdm '[tool.pdm.dev-dependencies]
+lint = ["black>=24"]')"
+rf_poetry_legacy="$(py_repo rf-poetrylegacy '[tool.poetry.dev-dependencies]
+black = "^24.0"')"
+rf_poetry_runtime="$(py_repo rf-poetryruntime '[tool.poetry.dependencies]
+black = "^24.0"')"
+rf_hatch="$(py_repo rf-hatch '[tool.hatch.envs.lint]
+dependencies = ["black>=24"]')"
 assert_eq "py.ruff-format passes a repository with one formatter" "pass" \
   "$(cached_status "$rf_clean" py.ruff-format)"
 # THE HALF THAT MATTERS: Black needs no configuration, so the commonest way to
 # have two formatters is the package in a dev group and no [tool.black] table
-# anywhere. A rule that only read tables would have passed all four of these.
-assert_eq "...and fails on a rival declared in any of the four dependency spellings" \
+# anywhere. A rule that only read tables would have passed all of these.
+#
+# ONE FIXTURE PER jq LEG, not one per "spelling" loosely counted. An earlier
+# version had four fixtures against nine legs, and deleting
+# `((.project?.dependencies? // []) | strs),` from the scan was caught by
+# nothing — an aggregate verdict cannot say which leg produced it.
+assert_eq "...and fails on a rival declared in any of the nine dependency legs" \
+  "fail fail fail fail fail fail fail fail" \
+  "$(cached_status "$rf_dep" py.ruff-format) $(cached_status "$rf_extra" py.ruff-format) $(cached_status "$rf_runtime" py.ruff-format) $(cached_status "$rf_uv" py.ruff-format) $(cached_status "$rf_pdm" py.ruff-format) $(cached_status "$rf_poetry" py.ruff-format) $(cached_status "$rf_poetry_legacy" py.ruff-format) $(cached_status "$rf_poetry_runtime" py.ruff-format)"
+assert_eq "...including a Hatch environment's dependency list" "fail" \
+  "$(cached_status "$rf_hatch" py.ruff-format)"
+
+# THE SAME FILE SET py.test-runner WALKS. Reading only pyproject.toml made
+# this rule green on the population its own rationale calls commonest: `black`
+# in a requirements-dev.txt with no [tool.black] table anywhere.
+rf_reqs="$(py_repo rf-reqs '[tool.ruff]
+line-length = 100')"
+printf 'black>=24\ncoverage\n' >"$rf_reqs/requirements-dev.txt"
+rf_setupcfg="$(py_repo rf-setupcfg '[tool.ruff]
+line-length = 100')"
+printf '[options.extras_require]\nlint =\n    black\n' >"$rf_setupcfg/setup.cfg"
+rf_tox="$(py_repo rf-tox '[tool.ruff]
+line-length = 100')"
+printf '[testenv:lint]\ndeps =\n    black\ncommands = black --check .\n' >"$rf_tox/tox.ini"
+rf_pipfile="$(py_repo rf-pipfile '[tool.ruff]
+line-length = 100')"
+printf '[dev-packages]\nblack = "*"\n' >"$rf_pipfile/Pipfile"
+assert_eq "...and on a rival in requirements-dev.txt, setup.cfg, tox.ini or a Pipfile" \
   "fail fail fail fail" \
-  "$(cached_status "$rf_dep" py.ruff-format) $(cached_status "$rf_extra" py.ruff-format) $(cached_status "$rf_uv" py.ruff-format) $(cached_status "$rf_poetry" py.ruff-format)"
+  "$(cached_status "$rf_reqs" py.ruff-format) $(cached_status "$rf_setupcfg" py.ruff-format) $(cached_status "$rf_tox" py.ruff-format) $(cached_status "$rf_pipfile" py.ruff-format)"
+assert_contains "...naming the file it found the rival in" \
+  "$(cached_detail "$rf_reqs" py.ruff-format)" 'in requirements-dev.txt'
 # Poetry's dependencies are mapping KEYS rather than strings, which a scan
 # written over string values misses entirely. Named separately because it is
 # the leg most likely to be dropped by a later simplification.
@@ -436,6 +556,17 @@ mc_cfg_nomypy="$(py_repo mc-cfgnomypy)"
 printf '[metadata]\nname = x\n\n[flake8]\nmax-line-length = 88\n' >"$mc_cfg_nomypy/setup.cfg"
 assert_eq "...and a setup.cfg without a [mypy] section does not count" "fail" \
   "$(cached_status "$mc_cfg_nomypy" py.mypy-config)"
+# `[mypy]` EXACTLY, and this is a false pass that was fixed rather than a
+# widening that was declined: mypy treats `[mypy]` as the required global
+# section and refuses a setup.cfg holding only per-module sections with "No
+# [mypy] section in config file". Accepting `[mypy-foo.*]` alone would report
+# a repository as type-checked when mypy will not read its config at all —
+# and narrowing the pattern was caught by nothing until this fixture existed.
+mc_cfg_permodule="$(py_repo mc-cfgpermodule)"
+printf '[metadata]\nname = x\n\n[mypy-foo.*]\nignore_missing_imports = True\n' \
+  >"$mc_cfg_permodule/setup.cfg"
+assert_eq "...and a setup.cfg with only a per-module [mypy-foo.*] section does not either" "fail" \
+  "$(cached_status "$mc_cfg_permodule" py.mypy-config)"
 
 # py.mypy-strict reads the VALUE, in each of the places py.mypy-config looks
 # for the file.
@@ -518,6 +649,46 @@ printf '[testenv]\ndeps =\n    pytest\ncommands = pytest\n' >"$tr_tox/tox.ini"
 assert_eq "py.test-runner accepts a requirements file, a requirements dir and a tox.ini" \
   "pass pass pass" \
   "$(cached_status "$tr_reqs" py.test-runner) $(cached_status "$tr_reqdir" py.test-runner) $(cached_status "$tr_tox" py.test-runner)"
+
+# THE THREE FORMATS THAT FALSIFIED THE `required` JUSTIFICATION. All three are
+# machine-readable manifests, and references/python.md rested `required` on
+# the residual being only places that are NOT — so each one was either a
+# false red or a false justification. Scanned rather than argued away, which
+# also removes a self-contradiction: py.lockfile already accepts Pipfile.lock
+# and py.ci-runs-tests already accepts `hatch run`.
+tr_pipfile="$(py_repo tr-pipfile)"
+printf '[[source]]\nurl = "https://pypi.org/simple"\n\n[packages]\nhttpx = "*"\n\n[dev-packages]\npytest = ">=8"\n' \
+  >"$tr_pipfile/Pipfile"
+tr_setupcfg="$(py_repo tr-setupcfg)"
+printf '[metadata]\nname = x\n\n[options.extras_require]\ntest =\n    pytest>=8\n' \
+  >"$tr_setupcfg/setup.cfg"
+tr_hatch="$(py_repo tr-hatch '[tool.hatch.envs.default]
+dependencies = ["pytest>=8"]')"
+tr_hatch_extra="$(py_repo tr-hatchextra '[tool.hatch.envs.test]
+extra-dependencies = ["pytest"]')"
+assert_eq "py.test-runner accepts a Pipfile, a setup.cfg extras_require and a Hatch env" \
+  "pass pass pass pass" \
+  "$(cached_status "$tr_pipfile" py.test-runner) $(cached_status "$tr_setupcfg" py.test-runner) $(cached_status "$tr_hatch" py.test-runner) $(cached_status "$tr_hatch_extra" py.test-runner)"
+# A Pipfile has NO EXTENSION, so yq's format auto-detection picks YAML and the
+# parse fails without `-p toml`. Measured directly, because a silently
+# unparsed Pipfile would make the fixture above pass only if some other leg
+# happened to match — and here none would.
+assert_eq "a Pipfile needs -p toml, and the rule passes it" "1 0" \
+  "$(
+    yq -o=json '.' "$tr_pipfile/Pipfile" >/dev/null 2>&1
+    echo $?
+  ) $(
+    yq -p toml -o=json '.' "$tr_pipfile/Pipfile" >/dev/null 2>&1
+    echo $?
+  )"
+# ...and the exact-name boundary holds in the new locations too, or the
+# widening bought a false pass.
+tr_pipfile_plugin="$(py_repo tr-pipfileplugin)"
+printf '[dev-packages]\npytest-cov = "*"\n' >"$tr_pipfile_plugin/Pipfile"
+tr_hatch_plugin="$(py_repo tr-hatchplugin '[tool.hatch.envs.default]
+dependencies = ["pytest-cov"]')"
+assert_eq "...and a plugin alone still fails in a Pipfile and a Hatch env" "fail fail" \
+  "$(cached_status "$tr_pipfile_plugin" py.test-runner) $(cached_status "$tr_hatch_plugin" py.test-runner)"
 # THE NAME BOUNDARY. A pytest plugin is not pytest, and a boundary loosened to
 # a prefix match would accept it. Both directions, because the pass alone
 # could come from the fixture being wrong.
@@ -534,7 +705,7 @@ dev = ["ruff>=0.6", "mypy"]')"
 assert_eq "...and fails a dev group that declares other tools but not pytest" "fail" \
   "$(cached_status "$tr_none" py.test-runner)"
 assert_contains "...naming the places it looked" \
-  "$(cached_detail "$tr_none" py.test-runner)" "dependency groups, extras, uv, PDM or Poetry tables"
+  "$(cached_detail "$tr_none" py.test-runner)" "dependency groups, extras, uv, PDM, Hatch or Poetry tables"
 # THE DOCUMENTED FALSE REDS, in the shapes the reference page lists.
 tr_nox="$(py_repo tr-nox)"
 printf 'import nox\n\n\n@nox.session\ndef tests(session):\n    session.install("pytest")\n    session.run("pytest")\n' \
@@ -696,25 +867,42 @@ assert_eq "py.lockfile fails a repository with none of the five" "fail" \
 assert_contains "...naming all five" \
   "$(cached_detail "$lock_none" py.lockfile)" "uv.lock, poetry.lock, pdm.lock, Pipfile.lock or requirements.lock"
 
-# "COMMITTED" IS CHECKED, not assumed. A lockfile matched by .gitignore is not
-# committed, and the finding has to say something different from "there is no
-# lockfile" because the fix is different. Both directions on one pair of
-# fixtures, or "the git check runs" is satisfied by a rule that ignores git
-# entirely.
-lock_ignored="$(py_repo lock-ignored)"
-git -C "$lock_ignored" init -q
-printf 'version = 1\n' >"$lock_ignored/uv.lock"
-printf '*.lock\n' >"$lock_ignored/.gitignore"
-lock_tracked="$(py_repo lock-tracked)"
-git -C "$lock_tracked" init -q
-printf 'version = 1\n' >"$lock_tracked/uv.lock"
-printf '__pycache__/\n' >"$lock_tracked/.gitignore"
-assert_eq "py.lockfile fails a lockfile git is ignoring, and passes one it is not" "fail pass" \
-  "$(cached_status "$lock_ignored" py.lockfile) $(cached_status "$lock_tracked" py.lockfile)"
-assert_contains "...with a finding that says ignored rather than absent" \
-  "$(cached_detail "$lock_ignored" py.lockfile)" "git is ignoring it"
+# "COMMITTED" IS TRACKED, and the test is `git ls-files --error-unmatch`
+# rather than `git check-ignore`. An earlier version asked only whether the
+# file was ignored, which passed a lockfile that was present, not ignored, and
+# simply never added — the commonest way a lockfile is not committed, and
+# exactly what a fresh `uv lock` leaves behind. THREE states, because the
+# check-ignore-only version got two of them right and that was enough to look
+# correct.
+lock_git_repo() { # <name> <gitignore body> <add?> → dir
+  local dir
+  dir="$(py_repo "lock-$1")"
+  git -C "$dir" init -q
+  git -C "$dir" config user.email t@example.invalid
+  git -C "$dir" config user.name t
+  printf 'version = 1\n' >"$dir/uv.lock"
+  printf '%s\n' "$2" >"$dir/.gitignore"
+  if [ "$3" = add ]; then
+    git -C "$dir" add -f uv.lock >/dev/null 2>&1
+  fi
+  printf '%s' "$dir"
+}
+lock_ignored="$(lock_git_repo ignored '*.lock' noadd)"
+lock_never_added="$(lock_git_repo neveradded '__pycache__/' noadd)"
+lock_tracked="$(lock_git_repo tracked '__pycache__/' add)"
+assert_eq "py.lockfile passes only the lockfile git actually tracks" "fail fail pass" \
+  "$(cached_status "$lock_ignored" py.lockfile) $(cached_status "$lock_never_added" py.lockfile) $(cached_status "$lock_tracked" py.lockfile)"
+# The two failures have different causes and different fixes, so the details
+# have to differ — `git add` versus editing .gitignore.
+assert_contains "...saying which, for a gitignored one" \
+  "$(cached_detail "$lock_ignored" py.lockfile)" "ignored by .gitignore"
+assert_contains "...and for one that was simply never added" \
+  "$(cached_detail "$lock_never_added" py.lockfile)" "present but never git-added"
+assert_contains "...both distinguished from the file being absent" \
+  "$(cached_detail "$lock_ignored" py.lockfile)" "git is not tracking it"
 # A repository with no .git at all cannot be asked, and presence is the only
-# honest answer available there.
+# honest answer available there. This is also what keeps the five
+# name-acceptance fixtures above meaningful — none of them is a git repo.
 assert_eq "...and a non-git directory treats presence as enough" "pass" \
   "$(cached_status "$WORK/lock-uv" py.lockfile)"
 
@@ -1011,9 +1199,35 @@ assert_eq "...because the fragment copied verbatim into an empty repo is a valid
 assert_eq "the python fragment declares no repo: local hook" "" \
   "$(yq -r '[.repos[] | select(.repo == "local") | .hooks[].id] | join(",")' \
     "$ASSETS/python/precommit-fragment.yaml")"
-assert_eq "...so core's SKIP list is unchanged by this stack" "SKIP=lint-bash,lint-cfn" \
+# ...but being hosted did NOT exempt it from core's SKIP list, and that is the
+# correction this stack needed. A hook that REWRITES FILES makes
+# `pre-commit run --all-files` exit 1 with "files were modified by this hook",
+# and ruff-format's hit rate on code that has never been linted is
+# essentially 1 — which is the whole population this scaffold lands in.
+# Whether pre-commit can BUILD a hook and whether the hook can FAIL core's job
+# are different questions.
+assert_eq "...but both ruff hooks are still in core's SKIP list, and the legacy alias too" \
+  "SKIP=lint-bash,lint-cfn,ruff,ruff-check,ruff-format" \
   "$(yq -r '[.jobs["pre-commit"].steps[] | .run // ""] | map(select(test("pre-commit run"))) | .[0]' \
     "$ASSETS/core/baseline.yml" | awk '{print $1}')"
+# Derived rather than pinned, so a hook added to the fragment later must be
+# added to core's asset too. This is the guard that the repo: local version
+# would have waved the ruff hooks straight through.
+skip_list="$(yq -r '[.jobs["pre-commit"].steps[] | .run // ""] | map(select(test("pre-commit run"))) | .[0]' \
+  "$ASSETS/core/baseline.yml" | sed -n 's/^SKIP=\([^ ]*\).*/\1/p')"
+missing_skip=""
+while IFS= read -r hid; do
+  [ -n "$hid" ] || continue
+  case ",$skip_list," in
+    *",$hid,"*) ;;
+    *) missing_skip="$missing_skip $hid" ;;
+  esac
+done < <(yq -r '.repos[].hooks[].id' "$ASSETS/python/precommit-fragment.yaml")
+assert_eq "...and every hook id this fragment ships is in that list" "" "${missing_skip# }"
+# The gate is not lost, it moves: the stack's own workflow runs the same two
+# tools in their non-rewriting form, which is what makes skipping free.
+assert_eq "...because python-ci.yml runs both of them as check-only" "yes yes" \
+  "$(grep -q 'uv run ruff check \.' "$ASSETS/python/ci-workflow.yml" && echo yes || echo no) $(grep -q 'uv run ruff format --check \.' "$ASSETS/python/ci-workflow.yml" && echo yes || echo no)"
 # ...and the fragment carries `repos` and nothing else, so append_unique's
 # sibling-key refusal cannot fire on it.
 assert_eq "the fragment carries repos and nothing else" "repos" \

@@ -297,9 +297,20 @@ job in every repository the bash stack is added to, over tools that workflow
 was never meant to have. Simulated on a runner PATH carrying ShellCheck but
 not the other three: three `command not found`, hook exit 1.
 
-**The decision: core's Baseline job skips the stacks' project-local hooks by
+**The decision: core's Baseline job skips every hook the stacks merge in, by
 id, and the stack's own workflow is the gate.** `assets/core/baseline.yml`
-now runs `SKIP=lint-bash,lint-cfn pre-commit run --all-files …`.
+now runs `SKIP=lint-bash,lint-cfn,ruff,ruff-check,ruff-format pre-commit run --all-files …`.
+
+The list started as "the project-local hooks", which encoded *this* stack's
+reason — a missing toolchain — as though it were the only one. The python
+stack falsified that: its ruff hooks are **hosted**, so pre-commit builds
+their environment itself and the toolchain argument does not touch them, and
+they break the job anyway because `pre-commit run --all-files` exits 1 with
+`files were modified by this hook` the moment a formatter rewrites something.
+Whether pre-commit can *build* a hook is a different question from whether
+the hook can *fail* this job, and only the second one decides membership of
+this list. The completeness guard in `tests/docs-claims.test.sh` now walks
+every hook id in every `assets/*/precommit-fragment.yaml`.
 
 Why this shape and not the alternatives:
 
@@ -342,7 +353,7 @@ push after the bash stack is added — loudly, with
 which is the failure mode this design chose over a silent pass. Two ways
 out, either is fine:
 
-- add `SKIP=lint-bash,lint-cfn ` in front of the `pre-commit run` line by
+- add `SKIP=lint-bash,lint-cfn,ruff,ruff-check,ruff-format ` in front of the `pre-commit run` line by
   hand; or
 - `CCG_FORCE=1 ccg-apply` (or `ccg-apply --force`), which lets `copy_asset`
   overwrite the workflow with the current asset. Check the diff first: force
