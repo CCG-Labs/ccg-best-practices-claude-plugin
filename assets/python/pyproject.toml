@@ -20,9 +20,12 @@
 # fails on a repository whose source is not laid out as an importable
 # package — i.e. on most of the repositories this scaffold lands in.
 #
-# `name` is a placeholder and no rule asserts otherwise. See
-# references/python.md, which records a placeholder rule as a candidate
-# rather than pretending one exists.
+# `name` is a placeholder, and py.name-not-placeholder is the rule that says
+# so — a `recommended` finding on any repository still carrying this exact
+# value. Core polices its two placeholder-bearing assets the same way
+# (docs.readme-not-placeholder, agent.claude-md-not-placeholder); this was
+# the third and it went unpoliced until task 8. Change the value and the
+# finding clears.
 [project]
 name = "changeme"
 version = "0.0.0"

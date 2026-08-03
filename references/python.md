@@ -597,15 +597,46 @@ itself, which fails on a repository whose source is not laid out as an
 importable package — i.e. on most of the repositories this scaffold lands in.
 A repository that publishes to PyPI adds the four lines its backend wants.
 
-**`name = "changeme"` is a placeholder and no rule asserts otherwise.** Core
-has `docs.readme-not-placeholder` and `agent.claude-md-not-placeholder` for
-the two placeholder-bearing assets it ships, and the equivalent here —
-`py.name-not-placeholder` — is recorded as a **candidate for a later task**
-rather than added: the plan's rule table has no row for it, and a baseline
-that quietly widens its own requirements acquires ones its author cannot
-defend. That is the same call `references/typescript.md` records against
-`preinstall` and `references/cloudformation.md` against the `reason`-presence
-check.
+### `name = "changeme"`, and the rule that now catches it
+
+**`py.name-not-placeholder` is `recommended`, and it is the third placeholder
+rule in this baseline rather than the first.** Core ships two
+placeholder-bearing assets and polices both — `docs.readme-not-placeholder`
+and `agent.claude-md-not-placeholder`. This stack ships the third and, until
+task 8, policed nothing: a scaffolded `pyproject.toml` scored green on
+`py.pyproject` while declaring a distribution literally called `changeme`.
+Task 7 recorded the rule as a candidate on the grounds that the plan's table
+had no row for it; task 8 reads the whole `baseline/` tree as one standard,
+and "two of three placeholders are policed" is the kind of incoherence no
+per-stack review could see.
+
+It is a **`query`, not a `command`**, and this is the one shape that makes
+that legal against a TOML target: `!=` over a single field reduces to a
+**boolean**, which is a scalar, so yq's TOML encoder has nothing to refuse.
+Everything above about `command` checks applies to expressions that do not
+reduce that far.
+
+| `pyproject.toml` | verdict |
+|---|---|
+| absent | **skip** — `applies_when: {path_exists: pyproject.toml}`; `py.pyproject` is the rule that reports a missing file |
+| `name = "changeme"` | **fail** |
+| any other `name` | pass |
+| no `[project]` table at all | pass — `// ""` makes an absent name a non-placeholder, and nothing here asks a repository to declare packaging metadata it does not have |
+| present but unparseable | fail, with `<query error>` — the same `file_matches` limitation `py.requires-python` has, and for the same reason |
+
+**`recommended` is structural, not a judgement about severity.** The remedy
+can only be `manual`: nothing can invent a project's distribution name. A
+`required` rule whose only remedy is `manual` is a rule no `ccg-apply` can
+clear, so it would take every scaffolded Python repository *out* of
+scaffold-to-green on the very pass that created the file. Core's two
+placeholder rules are `recommended` for exactly that reason, and this one
+follows them.
+
+The two other candidate rules recorded by this plan are **not** added.
+`references/typescript.md` records the call against `preinstall` and
+`references/cloudformation.md` against the `reason`-presence check; both are
+about *widening what the baseline demands*, whereas this one is about the
+baseline keeping its own scaffold honest.
 
 ## The scaffolded CI workflow
 

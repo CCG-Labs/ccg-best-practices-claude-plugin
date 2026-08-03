@@ -812,6 +812,51 @@ rules:
       a repository ends up with ruff rewriting code to 3.12 syntax while CI
       runs 3.9.
 
+  # THE THIRD PLACEHOLDER-BEARING ASSET THIS BASELINE SHIPS, and until task 8
+  # the only one nothing policed. Core has docs.readme-not-placeholder and
+  # agent.claude-md-not-placeholder for its two; assets/python/pyproject.toml
+  # ships `name = "changeme"` and scored green on py.pyproject forever.
+  # references/python.md recorded the rule as a candidate rather than adding
+  # it, on the grounds that the plan's table had no row for it; task 8 owns
+  # the whole baseline as one standard, and "two of three placeholders are
+  # policed" is exactly the incoherence it exists to catch.
+  #
+  # A `query`, not a `command`, and this is the rare TOML target where that
+  # works: `!=` over one field reduces to a BOOLEAN, which is a scalar, so
+  # yq's TOML encoder has nothing to refuse. See the header's constraint 2.
+  #
+  # `recommended` rather than `required`, and the reason is structural rather
+  # than a judgement about how bad the placeholder is. The remedy can only be
+  # `manual` — nothing can invent this project's package name — and a
+  # `required` rule whose only remedy is manual is a rule no `ccg-apply` can
+  # clear, which would take every scaffolded Python repository out of
+  # scaffold-to-green on the pass that created the file. Core's two
+  # placeholder rules are `recommended` for the same reason.
+  - id: py.name-not-placeholder
+    category: quality
+    severity: recommended
+    applies_when: {path_exists: pyproject.toml}
+    check:
+      type: file_matches
+      path: pyproject.toml
+      query: '((.project.name // "") | tostring) != "changeme"'
+      expect: "true"
+    remedy:
+      type: manual
+      text: >-
+        Set `name` in pyproject.toml's `[project]` table to this project's
+        real distribution name. The scaffolded file ships `name = "changeme"`,
+        which is not a name any index will accept.
+    rationale: >-
+      `assets/python/pyproject.toml` is scaffolded with `name = "changeme"`,
+      and every tool that reads the file takes that literally: uv and pip
+      build and install a distribution called `changeme`, an editable install
+      registers that name in site-packages, and a `uv publish` uploads it. A
+      scaffolded file nobody edited is the normal state of a fresh repository,
+      so the placeholder needs a rule for the same reason the README and
+      CLAUDE.md placeholders do — the scaffold is only a starting point if
+      something says when it has not been moved from.
+
   # A NEGATIVE ASSERTION ON A PLAIN-TEXT TARGET, so a `command` check, per
   # baseline/SCHEMA.md — and the explicit `if`/`exit 1` form rather than a
   # bare `!`, so the finding names the file and the reason.

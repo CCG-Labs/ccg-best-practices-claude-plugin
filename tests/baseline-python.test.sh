@@ -46,7 +46,7 @@ cache_init "$WORK/audit-cache"
 readonly PY_RULE_IDS=(
   py.pyproject py.ruff-config py.ruff-format py.mypy-config py.mypy-strict
   py.test-runner py.ci-runs-tests py.lockfile py.requires-python
-  py.no-setup-py py.dependabot py.precommit-hook
+  py.no-setup-py py.dependabot py.precommit-hook py.name-not-placeholder
 )
 
 # py_repo <name> [pyproject.toml body] → the repo dir. A repo detect_stacks
@@ -255,12 +255,13 @@ bare_expect py.no-setup-py pass
 # third. One problem, one finding.
 bare_expect py.ruff-format skip
 bare_expect py.requires-python skip
+bare_expect py.name-not-placeholder skip
 bare_expect py.dependabot skip
 # ...and the gate is the declared one rather than a shell guard, per
 # baseline/SCHEMA.md.
-assert_eq "the three gated rules declare their precondition in applies_when" \
-  "pyproject.toml pyproject.toml .github/dependabot.yml" \
-  "$(for id in py.ruff-format py.requires-python py.dependabot; do
+assert_eq "the four gated rules declare their precondition in applies_when" \
+  "pyproject.toml pyproject.toml pyproject.toml .github/dependabot.yml" \
+  "$(for id in py.ruff-format py.requires-python py.name-not-placeholder py.dependabot; do
     printf '%s ' "$(id="$id" yq -r '.rules[] | select(.id == strenv(id)) | .applies_when.path_exists' "$MANIFEST")"
   done | sed 's/ $//')"
 
@@ -333,10 +334,27 @@ assert_eq "...on a nested project that would pass every one of them at the root"
 
 echo "Testing python stack — the compliant fixture"
 
+# py.name-not-placeholder is the one rule this fixture cannot pass, and that
+# is the point of it rather than a gap in the fixture. py-compliant is a
+# VERBATIM copy of the shipped assets (asserted at the end of this file), and
+# the shipped pyproject.toml declares `name = "changeme"` — so a repository
+# one ccg-apply old carries exactly one recommended finding, which is this
+# one. Editing the fixture's name to make the loop uniform would break the
+# verbatim guard and hide the finding a real scaffolded repo gets.
 for id in "${PY_RULE_IDS[@]}"; do
+  [ "$id" = "py.name-not-placeholder" ] && continue
   assert_eq "$id passes on the compliant fixture" "pass" \
     "$(cached_status "$DATA/py-compliant" "$id")"
 done
+assert_eq "py.name-not-placeholder is the one rule the verbatim-scaffold fixture fails" \
+  "fail recommended" \
+  "$(cached_status "$DATA/py-compliant" py.name-not-placeholder) $(id=py.name-not-placeholder yq -r '.rules[] | select(.id == strenv(id)) | .severity' "$MANIFEST")"
+# ...and it is the ONLY one, derived from the report rather than from the loop
+# above, so a second rule the scaffold cannot satisfy cannot hide behind the
+# `continue`.
+assert_eq "...and no other python rule fails on it, at any severity" "py.name-not-placeholder" \
+  "$(cached_audit "$DATA/py-compliant" |
+    jq -r '[.results[] | select(.stack == "python" and .status == "fail") | .id] | sort | join(" ")')"
 assert_eq "no required PYTHON rule fails on the compliant fixture" "" \
   "$(cached_audit "$DATA/py-compliant" |
     jq -r '[.results[] | select(.stack == "python" and .severity == "required"
@@ -350,8 +368,16 @@ severity_of() {
 assert_eq "the four decidable-and-non-negotiable rules are required" \
   "required required required required" \
   "$(severity_of py.pyproject) $(severity_of py.ruff-config) $(severity_of py.test-runner) $(severity_of py.precommit-hook)"
-assert_eq "...and nothing else in the stack is" "8" \
+assert_eq "...and nothing else in the stack is" "9" \
   "$(yq -r '[.rules[] | select(.severity == "recommended")] | length' "$MANIFEST")"
+# py.name-not-placeholder is recommended for a STRUCTURAL reason, not a
+# judgement about how bad the placeholder is: its only possible remedy is
+# manual, and a required rule with a manual remedy is one no ccg-apply can
+# clear. Asserted alongside core's two placeholder rules, which are
+# recommended on the same argument.
+assert_eq "the three placeholder rules agree on severity and on having no unattended remedy" \
+  "recommended recommended recommended manual" \
+  "$(id=docs.readme-not-placeholder yq -r '.rules[] | select(.id == strenv(id)) | .severity' "$BASELINE/core.yaml") $(id=agent.claude-md-not-placeholder yq -r '.rules[] | select(.id == strenv(id)) | .severity' "$BASELINE/core.yaml") $(severity_of py.name-not-placeholder) $(id=py.name-not-placeholder yq -r '.rules[] | select(.id == strenv(id)) | .remedy.type' "$MANIFEST")"
 # THE DEMOTION. The brief for this task asked for py.ci-runs-tests at
 # `required`; it ships `recommended` because it decides by matching a command
 # line, and Python has more spellings of "run the tests" than any other stack
@@ -924,6 +950,49 @@ assert_eq "...and fails when it is absent, empty, or there is no [project] table
   "fail fail fail" \
   "$(cached_status "$rp_absent" py.requires-python) $(cached_status "$rp_empty" py.requires-python) $(cached_status "$rp_noproject" py.requires-python)"
 
+echo "Testing python stack — py.name-not-placeholder"
+
+# The third placeholder-bearing asset this baseline ships, and the last to get
+# a rule. Every row of the verdict table in references/python.md, plus the one
+# that makes the rule legal at all: `!=` over one TOML field reduces to a
+# BOOLEAN, so yq's TOML encoder has nothing to refuse. A query returning the
+# name itself would fail closed on a correct file.
+nnp_placeholder="$(py_repo nnp-placeholder '[project]
+name = "changeme"')"
+nnp_real="$(py_repo nnp-real '[project]
+name = "real-project"')"
+nnp_noproject="$(py_repo nnp-noproject '[tool.ruff]
+line-length = 100')"
+nnp_broken="$(py_repo nnp-broken '[project')"
+assert_eq "py.name-not-placeholder fails on the scaffolded name and passes on a real one" \
+  "fail pass" \
+  "$(cached_status "$nnp_placeholder" py.name-not-placeholder) $(cached_status "$nnp_real" py.name-not-placeholder)"
+# A pyproject.toml with no [project] table declares no name to be a
+# placeholder. `// ""` is what makes that a pass rather than a report against
+# a repository that never claimed to be a distribution.
+assert_eq "...passes a pyproject.toml with no [project] table" "pass" \
+  "$(cached_status "$nnp_noproject" py.name-not-placeholder)"
+# The file_matches limitation, stated rather than hidden: an unparseable file
+# is a fail whose detail names the query, not the problem. Same as
+# py.requires-python, which is why the stack's other reads are commands.
+assert_eq "...and an unparseable pyproject.toml is a fail with the query-path detail" "fail" \
+  "$(cached_status "$nnp_broken" py.name-not-placeholder)"
+assert_contains "...saying <query error> rather than naming the parse failure" \
+  "$(cached_detail "$nnp_broken" py.name-not-placeholder)" "<query error>"
+# The measurement that makes this a `query` at all. The rule's OWN query is
+# run against a real TOML file on this yq: it must exit 0 and yield a scalar.
+# A query returning `.project.name` unquoted would too — the discriminator is
+# the sequence below, which is what the rule must never become.
+nnp_probe="$WORK/nnp-probe.toml"
+printf '[project]\nname = "changeme"\ndependencies = ["httpx"]\n' >"$nnp_probe"
+nnp_q="$(id=py.name-not-placeholder yq -r '.rules[] | select(.id == strenv(id)) | .check.query' "$MANIFEST")"
+nnp_rc=0
+yq -r "$nnp_q" "$nnp_probe" >/dev/null 2>&1 || nnp_rc=$?
+nnp_seq_rc=0
+yq -r '.project.dependencies' "$nnp_probe" >/dev/null 2>&1 || nnp_seq_rc=$?
+assert_eq "its query reduces to a scalar, where a sequence-valued one would fail closed" \
+  "0 false 1" "$nnp_rc $(yq -r "$nnp_q" "$nnp_probe" 2>/dev/null) $nnp_seq_rc"
+
 echo "Testing python stack — py.no-setup-py is narrower than its name"
 
 nsp_absent="$(py_repo nsp-absent '[project]
@@ -1256,6 +1325,13 @@ assert_eq "py.lockfile is still failing, with a manual remedy" "fail manual fals
   "$(cached_status "$applied" py.lockfile) $(cached_audit "$applied" | jq -r '.results[] | select(.id == "py.lockfile") | "\(.remedy.type) \(.remedy_available)"')"
 assert_eq "...and nothing wrote a lockfile" "no" \
   "$([ -e "$applied/uv.lock" ] && echo yes || echo no)"
+# The second recommended rule a scaffold cannot clear, and it is the scaffold
+# itself that causes it: copy_asset wrote `name = "changeme"`. That is the
+# rule doing its job — a scaffolded file nobody edited is the state it exists
+# to report — and it is why py.name-not-placeholder cannot be `required`.
+assert_eq "py.name-not-placeholder is failing after the scaffold, with a manual remedy" \
+  "fail manual false changeme" \
+  "$(cached_status "$applied" py.name-not-placeholder) $(cached_audit "$applied" | jq -r '.results[] | select(.id == "py.name-not-placeholder") | "\(.remedy.type) \(.remedy_available)"') $(yq -r '.project.name' "$applied/pyproject.toml")"
 
 # SCAFFOLDING THIS STACK DOES NOT MAKE THE REPO A BASH REPO, unlike the
 # CloudFormation stack, whose remedy writes a *.sh and whose honest headline
