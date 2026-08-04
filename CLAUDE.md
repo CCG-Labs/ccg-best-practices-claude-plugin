@@ -1,34 +1,25 @@
 # CLAUDE.md
 
-Guidance for Claude Code (and any other agent) working in this repository.
+## What this is
 
-## Project purpose
+The `ccg` Claude Code plugin: CCG Labs repository best practices, written as
+skills and commands that Claude reads and acts on. There is no engine here —
+if a change would add a script, a manifest format, or a scoring system, that
+is the wrong shape for this repo.
 
-A Claude Code plugin (`ccg`) that encodes the CCG Labs repository standard as
-a declarative baseline manifest, then enforces it: `ccg-audit` scores any
-repo against it and `ccg-apply` fixes what it can.
+## Where things go
 
-## Architecture
-
-- `bin/ccg-audit` / `bin/ccg-apply` — the engine; `bin/lib/*.sh` holds
-  manifest loading, checks, remedies, and stack detection, sourced by both.
-- `baseline/core.yaml` — stack-independent rules; `baseline/stacks/*.yaml` —
-  rules loaded only when that stack is detected. `baseline/SCHEMA.md` is the
-  normative schema reference — read it before touching either.
-- `assets/` — files `copy_asset`/`merge_asset` remedies scaffold into a repo.
-- `tests/*.test.sh` — fixture-based assertions against `tests/testdata/`.
-
-## Commands
-
-- `bash tests/run-all.sh` — the full test suite.
-- `shellcheck bin/ccg-audit bin/ccg-apply bin/lib/*.sh tests/*.sh` and
-  `shfmt -d -i 2 -ci` on the same files — required before every commit.
-- `bin/ccg-audit --offline --format text` — audit this repo against its own
-  baseline; CI runs this ungated, so it must stay green.
+- `commands/<name>.md` — slash commands, invoked as `/ccg:<name>`.
+- `skills/<name>/SKILL.md` — skills, with `name` and `description`
+  frontmatter; the description is what decides whether Claude loads it.
+- `agents/<name>.md` — subagents.
+- `hooks/hooks.json` — hooks.
+- `.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json` — the two
+  manifests; keep `version` identical in both.
 
 ## Conventions
 
 - Conventional Commits (`feat:`, `fix:`, `docs:`, `chore:`, ...).
-- TDD: extend fixtures and assertions first, confirm red, then implement.
-- Mutation-test new assertions — break the thing they cover and confirm the
-  assertion goes red before trusting it.
+- Prose over process: write the guidance directly, don't build machinery to
+  enforce it.
+- Don't document what doesn't exist yet.
