@@ -8,8 +8,8 @@
   "plugins": [
     {
       "name": "ccg",
-      "description": "CCG Labs repository baseline: scaffold, audit, and remediate repos against a non-negotiable standard",
-      "version": "0.1.0",
+      "description": "CCG Labs Claude Code plugin",
+      "version": "0.0.1",
       "source": "./"
     }
   ]

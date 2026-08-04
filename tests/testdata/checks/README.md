@@ -1,3 +1,0 @@
-# Fixture
-
-Some content.
